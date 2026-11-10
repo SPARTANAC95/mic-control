@@ -1,4 +1,5 @@
 """Sound logic for Mic Control: settings, the plugin library, and the Equalizer APO config it writes.
+Also the Sound modes (Movie, Night, Game...) for what you hear; see the end of this file.
 
 Signal flow (mic):  boost -> rumble cut -> AI noise removal (RNNoise) -> gate (ReaGate)
                     -> tone EQ (Equalizer APO's own filters) -> warmth (TDR SlickEQ "Deep" stage)
@@ -26,6 +27,10 @@ GATE_DLL = "reagate-standalone.dll"   # Cockos ReaGate: proven gate, set by para
 COMP_DLL = "reacomp-standalone.dll"   # Cockos ReaComp: zero-latency compressor for the guitar (playing feel)
 GATE_RANGE_MUTE = 60                  # a gate range at the top of the slider means fully closed
 MAX_RACK = 8                          # effects per rack
+
+# Where Auto level puts your speaking voice (RMS while you talk, after Mic boost). The built-in presets are
+# balanced for a voice at this level (tools/balance.py), so they all come out equally loud.
+LEVEL_TARGET = -22.0
 
 ROUTES = ("in1", "in2", "mix", "stereo", "guitar")
 DENOISE = {"light": 0.0, "medium": 0.5, "strong": 0.85}  # RNNoise voice-activity threshold per strength
@@ -196,14 +201,16 @@ def _num(text):
 
 
 # ----------------------------------------------------------------------------- settings
-def _clamp_number(src, lo, hi):
+def _clamp_number(src, lo, hi, precision=2):
+    if isinstance(src, bool):
+        return None
     try:
         v = float(src)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if v != v:
+    if not math.isfinite(v):
         return None
-    return round(min(hi, max(lo, v)), 2)
+    return round(min(hi, max(lo, v)), precision)
 
 
 def sanitize_rack(raw, lib):
@@ -217,12 +224,14 @@ def sanitize_rack(raw, lib):
         values = {}
         raw_values = slot.get("values") if isinstance(slot.get("values"), dict) else {}
         for name, v in raw_values.items():
-            n = _clamp_number(v, 0, 1)
+            n = _clamp_number(v, 0, 1, precision=6)
             if name in known and n is not None:
                 values[name] = n
         uid = re.sub(r"[^a-zA-Z0-9-]", "", str(slot.get("uid") or ""))[:24] or "fx"
-        while uid in seen:  # the UI finds slots by uid, so they must be unique
-            uid = f"{uid[:20]}-{len(seen)}"
+        base, suffix = uid[:20], 1
+        while uid in seen:  # increment even if a user already supplied a suffixed id
+            uid = f"{base}-{suffix}"
+            suffix += 1
         seen.add(uid)
         rack.append({"uid": uid, "plugin": slot["plugin"], "on": bool(slot.get("on", True)), "values": values})
         if len(rack) >= MAX_RACK:
@@ -233,23 +242,32 @@ def sanitize_rack(raw, lib):
 def migrate(raw, lib):
     """Older settings (version 1): ReaComp compressor/limiter keep their numbers on the new plugins,
     and the old built-in reverb/delay become rack effects."""
-    if not isinstance(raw, dict) or raw.get("version", 1) >= 2:
+    if not isinstance(raw, dict):
+        return raw
+    version = _clamp_number(raw.get("version", 1), 1, 2)
+    if version is None or version >= 2:
         return raw
     raw = copy.deepcopy(raw)
     raw["version"] = 2
 
     def to_rack(rack_key, holder, reverb, delay):
-        rack = holder.setdefault(rack_key, [])
+        rack = holder.get(rack_key)
+        if not isinstance(rack, list):
+            rack = holder[rack_key] = []
         if isinstance(reverb, dict) and reverb.get("on") and lib.has("df-room"):
             rack.append({"uid": "migrated-reverb", "plugin": "df-room", "on": True, "values": {
                 "Dry Level": lib.norm("df-room", "Dry Level", 100),
-                "Late Level": lib.norm("df-room", "Late Level", float(reverb.get("mix", 20))),
-                "Decay": lib.norm("df-room", "Decay", float(reverb.get("decay", 1.2)))}})
+                "Late Level": lib.norm("df-room", "Late Level", legacy_number(reverb, "mix", 20)),
+                "Decay": lib.norm("df-room", "Decay", legacy_number(reverb, "decay", 1.2))}})
         if isinstance(delay, dict) and delay.get("on") and lib.has("supermassive"):
             rack.append({"uid": "migrated-delay", "plugin": "supermassive", "on": True, "values": {
-                "Mix": lib.norm("supermassive", "Mix", float(delay.get("mix", 18))),
-                "Delay_Ms": lib.norm("supermassive", "Delay_Ms", float(delay.get("time", 320))),
-                "Feedback": lib.norm("supermassive", "Feedback", float(delay.get("feedback", 30)))}})
+                "Mix": lib.norm("supermassive", "Mix", legacy_number(delay, "mix", 18)),
+                "Delay_Ms": lib.norm("supermassive", "Delay_Ms", legacy_number(delay, "time", 320)),
+                "Feedback": lib.norm("supermassive", "Feedback", legacy_number(delay, "feedback", 30))}})
+
+    def legacy_number(holder, key, default):
+        value = _clamp_number(holder.get(key), -1e6, 1e6)
+        return default if value is None else value
 
     to_rack("rack", raw, raw.pop("reverb", None), raw.pop("delay", None))
     g = raw.get("guitar")
@@ -290,7 +308,7 @@ def sanitize(raw, lib):
             target["on"] = bool(src["on"])
     g = raw.get("guitar") if isinstance(raw.get("guitar"), dict) else {}
     s["guitar"]["mute"] = bool(g.get("mute", False))
-    if isinstance(raw.get("denoise"), dict) and raw["denoise"].get("strength") in DENOISE:
+    if isinstance(raw.get("denoise"), dict) and isinstance(raw["denoise"].get("strength"), str) and raw["denoise"]["strength"] in DENOISE:
         s["denoise"]["strength"] = raw["denoise"]["strength"]
     s["rack"] = sanitize_rack(raw.get("rack"), lib)
     s["guitar"]["rack"] = sanitize_rack(g.get("rack"), lib)
@@ -413,20 +431,20 @@ def guitar_lines(g, lib, plugin_dir):
 
 def guitar_latency_ms(s, lib):
     """Delay the guitar's plugins add (what a player feels on top of the monitor itself)."""
-    if s["route"] != "guitar":
+    if s["route"] != "guitar" or not s["enabled"]:
         return 0.0
-    ids = [slot["plugin"] for slot in s["guitar"]["rack"] if slot["on"]]
+    ids = [slot["plugin"] for slot in s["guitar"]["rack"] if slot["on"] and lib.usable(slot["plugin"])]
     if s["limiter"]["on"]:
         ids.append("loudmax")
     total = 0.0
     for slot in s["guitar"]["rack"]:
-        if slot["on"] and slot["plugin"] == "slickeq":  # SlickEQ's delay depends on its Quality setting
+        if slot["on"] and slot["plugin"] == "slickeq" and lib.usable("slickeq"):  # Quality changes latency
             q = lib.plugins["slickeq"]["byname"].get("Quality")
             pos = slot["values"].get("Quality", q["default"] if q else 0)
             near = min(q["choices"], key=lambda c: abs(c["value"] - pos))["text"] if q else "Full"
             total += {"Full": 3.81, "Eco": 0.33, "Live": 0.0}.get(near, 3.81)
             ids.remove("slickeq")
-    return round(total + sum(lib.latency_ms(i) for i in ids if lib.has(i)), 1)
+    return round(total + sum(lib.latency_ms(i) for i in ids if lib.usable(i)), 1)
 
 
 def render(s, lib, pattern, plugin_dir, bypass=False):
@@ -467,10 +485,12 @@ def render(s, lib, pattern, plugin_dir, bypass=False):
     return "\n".join(lines) + "\n"
 
 
-def chain_latency_ms(s, lib):
+def chain_latency_ms(s, lib, rate=48000):
     """Delay the plugins add to the voice (shown in the app; Discord etc. never notice under ~30 ms)."""
+    if not s["enabled"]:
+        return 0.0
     ids = []
-    if s["denoise"]["on"]:
+    if s["denoise"]["on"] and rate == 48000:
         ids.append("rnnoise")
     if s["deesser"]["on"]:
         ids.append("nova")
@@ -479,7 +499,7 @@ def chain_latency_ms(s, lib):
     ids += [slot["plugin"] for slot in s["rack"] if slot["on"]]
     if s["limiter"]["on"]:
         ids.append("loudmax")
-    return round(sum(lib.latency_ms(i) for i in ids if lib.has(i)), 1)
+    return round(sum(lib.latency_ms(i, rate) for i in ids if lib.usable(i)), 1)
 
 
 def builtin_presets(lib):
@@ -491,22 +511,37 @@ def builtin_presets(lib):
             else:
                 s[k] = v
         return s
+    # Built for a voice at LEVEL_TARGET (Auto level puts yours there), so none of them carries a Mic boost: the
+    # boost and the gate threshold belong to your mic and room, and the app keeps yours when you pick one.
+    # Thresholds sit a fixed distance under that level: about 5 dB of compression on normal speech for the
+    # podcast sounds, 2 dB for Natural, 7 dB where being understood matters more than dynamics. The makeup
+    # gains are measured, not guessed: tools/balance.py runs speech through Equalizer APO's own engine and
+    # every preset lands on the same loudness (-17 LUFS), so switching changes the sound, not the volume.
     return {
-        "Podcast Deep": p(gain=4, lowcut={"on": True, "freq": 75}, denoise={"on": True, "strength": "light"},
+        "Podcast Deep": p(lowcut={"on": True, "freq": 75}, denoise={"on": True, "strength": "light"},
                           gate={"on": True, "thresh": -48, "range": 25}, bass={"gain": 4, "freq": 140, "q": 0.8},
                           mud={"gain": -4, "freq": 380, "q": 1.2}, presence={"gain": 2.5, "freq": 3800, "q": 0.9},
-                          deesser={"on": True, "freq": 6500, "thresh": -32, "q": 1.0},
-                          comp={"on": True, "thresh": -26, "ratio": 3, "attack": 8, "release": 140, "knee": 6, "makeup": 7}),
-        "Broadcast Clear": p(gain=4, lowcut={"on": True, "freq": 90}, denoise={"on": True, "strength": "medium"},
-                             gate={"on": True, "thresh": -46, "range": 30}, bass={"gain": 2, "freq": 120, "q": 0.7},
+                          deesser={"on": True, "freq": 6500, "thresh": -36, "q": 1.0},
+                          comp={"on": True, "thresh": -29, "ratio": 3, "attack": 8, "release": 140, "knee": 6, "makeup": 9}),
+        "Broadcast Clear": p(lowcut={"on": True, "freq": 90}, denoise={"on": True, "strength": "medium"},
+                             gate={"on": True, "thresh": -48, "range": 30}, bass={"gain": 2, "freq": 120, "q": 0.7},
                              mud={"gain": -3, "freq": 320, "q": 1.2}, presence={"gain": 4, "freq": 4500, "q": 0.9},
-                             air={"gain": 2, "freq": 11000, "q": 0.7}, deesser={"on": True, "freq": 7000, "thresh": -30, "q": 1.0},
-                             comp={"on": True, "thresh": -24, "ratio": 3.5, "attack": 6, "release": 120, "knee": 6, "makeup": 7}),
-        "Gaming Chat": p(gain=4, lowcut={"on": True, "freq": 110}, denoise={"on": True, "strength": "strong"},
+                             air={"gain": 2, "freq": 11000, "q": 0.7}, deesser={"on": True, "freq": 7000, "thresh": -34, "q": 1.0},
+                             comp={"on": True, "thresh": -29, "ratio": 3.5, "attack": 6, "release": 120, "knee": 6, "makeup": 9.5}),
+        "Radio Host": p(lowcut={"on": True, "freq": 80}, denoise={"on": True, "strength": "light"},
+                        gate={"on": True, "thresh": -48, "range": 30}, bass={"gain": 5, "freq": 110, "q": 0.7},
+                        mud={"gain": -3, "freq": 320, "q": 1.2}, presence={"gain": 3, "freq": 4200, "q": 0.9},
+                        air={"gain": 2, "freq": 11000, "q": 0.7}, warmth={"on": True, "drive": 8},
+                        deesser={"on": True, "freq": 6800, "thresh": -36, "q": 1.0},
+                        comp={"on": True, "thresh": -32, "ratio": 4, "attack": 4, "release": 90, "knee": 6, "makeup": 12}),
+        "Gaming Chat": p(lowcut={"on": True, "freq": 110}, denoise={"on": True, "strength": "strong"},
                          mud={"gain": -4, "freq": 300, "q": 1.2}, presence={"gain": 5, "freq": 3500, "q": 1.0},
-                         comp={"on": True, "thresh": -24, "ratio": 3, "attack": 10, "release": 120, "knee": 6, "makeup": 6}),
+                         comp={"on": True, "thresh": -31, "ratio": 4, "attack": 5, "release": 100, "knee": 6, "makeup": 11}),
+        "Meeting": p(lowcut={"on": True, "freq": 100}, denoise={"on": True, "strength": "medium"},
+                     mud={"gain": -2, "freq": 300, "q": 1.2}, presence={"gain": 3, "freq": 3200, "q": 0.9},
+                     comp={"on": True, "thresh": -28, "ratio": 2.5, "attack": 10, "release": 150, "knee": 8, "makeup": 7.5}),
         "Natural": p(lowcut={"on": True, "freq": 70}, denoise={"on": True, "strength": "light"},
-                     comp={"on": True, "thresh": -22, "ratio": 2, "attack": 15, "release": 150, "knee": 8, "makeup": 3}),
+                     comp={"on": True, "thresh": -26, "ratio": 2, "attack": 15, "release": 150, "knee": 8, "makeup": 5.5}),
         "Flat": p(lowcut={"on": False, "freq": 80}),
     }
 
@@ -545,3 +580,137 @@ def builtin_guitar_presets(lib):
                      bass=1.0, treble=2.0, tonecut=9000.0, comp={"on": True, "sustain": 5.0}),
         "Dry": g(comp={"on": False, "sustain": 0.0}),
     }
+
+
+# ----------------------------------------------------------------------------- sound modes (what you hear)
+# Sound modes process what plays on your outputs (headphones, speakers), the way a TV's sound modes do.
+# They are dynamics only, no EQ: the mix keeps its tone (steady pink noise: every audible 1/3 octave within
+# 0.5 dB in every mode), only the jumps in loudness change.
+#
+# Movies, games and calls arrive at very different levels (a Blu-ray mix sits ~6 dB under a streaming one,
+# game captures are 9 dB apart), so most modes start with a slow leveler: Cockos ReaComp averaging over a full
+# second of RMS, detector high-passed at 200 Hz (it follows dialogue, not explosions), 500 ms attack and
+# 3 s release, so it never reacts to single words. The next stage (TDR Kotelnikov) then knows where dialogue
+# sits and only compresses what is far above it ("null band", like Dolby's night mode) and carries the makeup
+# gain. LoudMax ends every mode with a -1 dBTP ceiling, so nothing clips, even mixes that go over full scale.
+#
+# Tuned and checked on 22 real recordings (tools: see the README): Rogue One (Blu-ray 7.1) and Nocturne (Apple TV+
+# 5.1) downmixed to stereo, the GTA VI Extended Look, 11 songs from 1978 to 2023, the user's voice, and GTA V,
+# CS2, RUST and FiveM captures.
+SOUND_FILES = {"reacomp": "SoundModes-ReaComp.dll",        # own copies, so a crash names the sound modes,
+               "kotelnikov": "SoundModes-Kotelnikov.dll",   # never the mic chain
+               "loudmax": "SoundModes-LoudMax64.dll"}
+SOUND_SOURCES = {"reacomp": COMP_DLL}  # plugins that aren't in the catalog: their file in plugins/
+
+
+def sound_source(lib, pid):
+    """File name of a sound-mode plugin in plugins/ (None when it isn't installed)."""
+    name = lib.plugins[pid]["file"] if lib.has(pid) else SOUND_SOURCES.get(pid)
+    return name if name and lib.has_file(name) else None
+
+
+def _k(threshold, ratio, attack, release_peak, release_rms, knee, crest, makeup, sc_low=False):
+    v = {"Threshold": threshold, "Ratio": ratio, "Attack": attack, "Release Peak": release_peak, "Release RMS": release_rms,
+         "Soft Knee": knee, "Peak Crest": crest, "Makeup": makeup, "Quality": "Precise"}
+    if sc_low:  # detector hears the whole low end, so explosions (mostly bass) are what triggers it
+        v.update({"SC HP Freq": 25, "SC HP Slope": "Flat"})
+    return ("kotelnikov", v)
+
+
+def _level(threshold, ratio):
+    """The slow leveler (ReaComp, no delay). Its makeup gain lives in the next stage."""
+    return ("reacomp", {"Thresh": threshold, "Ratio": ratio, "Attack": 500, "Release": 3000, "RMS size": 1000,
+                        "Knee": 18, "Hipass": 200, "Lowpass": 20000, "Pre-comp": 0, "Dry": -150, "Wet": 0, "AutoMkUp": 0})
+
+
+def _limit(drive):
+    return ("loudmax", {"Thresh": -drive, "Output": -1.0, "ISP Detection": "ON"})
+
+
+SOUND_MODES = {
+    "off": {"name": "Off", "desc": "The original sound, untouched.", "effect": "Exactly as mixed", "stages": []},
+    "movie": {"name": "Movie", "desc": "Voices stay natural, explosions stop jumping out, quiet movies come up to a normal level.",
+              "effect": "Explosions 6-10 dB tamer · voices stay natural",
+              "stages": [_level(-44, 2.0), _k(-28, 7.0, 15, 200, 800, 8, 6, 10, sc_low=True), _limit(2)]},
+    "night": {"name": "Night", "desc": "Movie for low volume late at night: much smaller jumps, dialogue right up front.",
+              "effect": "Explosions 7-11 dB tamer · dialogue up front",
+              "stages": [_level(-46, 2.0), _k(-31, 7.0, 10, 150, 700, 8, 5, 12, sc_low=True), _limit(5)]},
+    "game": {"name": "Game", "desc": "GTA and open worlds: keeps the punch, catches sudden bangs, quiet details come forward.",
+             "effect": "Quiet sounds 4-9 dB closer · punch kept",
+             "stages": [_level(-44, 1.6), _k(-24, 3.5, 3, 50, 200, 6, 2, 6, sc_low=True), _limit(2)]},
+    "competitive": {"name": "Competitive", "desc": "Shooters: footsteps and reloads up front, gunfire held back. Not for cinematic games.",
+                    "effect": "Footsteps and quiet sounds 9-15 dB closer to gunfire",
+                    "stages": [_level(-44, 2.0), _k(-30, 7.0, 1, 40, 150, 8, 1, 10), _limit(5)]},
+    "voice": {"name": "Voice", "desc": "Discord, calls and streams: quiet and loud people even out, shouting is caught.",
+              "effect": "Loud vs quiet friend 16 dB → 5 dB · shouts 11 dB tamer",
+              "stages": [_k(-36, 3.5, 30, 300, 1000, 12, 8, 8), _k(-20, 7.0, 5, 60, 200, 6, 3, 0), _limit(3)]},
+    "music": {"name": "Music", "desc": "Only very loud masters come down, slowly, so the beat keeps its punch.",
+              "effect": "Quiet verse vs big chorus about 3 dB closer · punch kept",
+              "stages": [_k(-18, 2.8, 120, 600, 2000, 12, 12, 2), _limit(0)]},
+}
+SOUND_ORDER = tuple(SOUND_MODES)
+# changes whenever a recipe changes, so the player knows its clips need rendering again
+SOUND_VERSION = __import__("hashlib").sha1(json.dumps({k: m["stages"] for k, m in SOUND_MODES.items()}, sort_keys=True).encode()).hexdigest()[:10]
+
+
+def sound_mode(raw):
+    return raw if raw in SOUND_MODES else "off"
+
+
+def reacomp_norm(name, value):
+    """ReaComp's real units -> its 0..1 controls (measured with vsthost: Thresh/Dry/Wet are linear amplitude)."""
+    amp = lambda db: 0.0 if db <= -150 else min(1.0, 10 ** (db / 20))
+    return {"Thresh": amp, "Ratio": lambda r: (r - 1) / 99, "Attack": lambda ms: ms / 500, "Release": lambda ms: ms / 5000,
+            "RMS size": lambda ms: ms / 1000, "Knee": lambda db: db / 24, "Hipass": lambda hz: hz / 20000,
+            "Lowpass": lambda hz: hz / 20000, "Pre-comp": lambda ms: ms / 250, "Dry": amp, "Wet": amp,
+            "AutoMkUp": lambda on: 1.0 if on else 0.0}[name](value)
+
+
+def _sound_norm(lib, pid, name, value):
+    if pid == "reacomp":
+        return reacomp_norm(name, value)
+    q = lib.plugins[pid]["byname"][name]
+    if isinstance(value, str) and q["kind"] == "number":  # a word at the end of a scale, e.g. Peak Crest "RMS"
+        return q["shown"].index(value) / (len(q["shown"]) - 1)
+    return lib.norm(pid, name, value)
+
+
+def sound_lines(lib, mode, plugin_dir):
+    """VSTPlugin lines for one sound mode, using the sound modes' own copies of the plugins."""
+    lines = []
+    for pid, values in SOUND_MODES[sound_mode(mode)]["stages"]:
+        if not sound_source(lib, pid):
+            continue
+        dll = Path(plugin_dir) / SOUND_FILES[pid]
+        if pid == "reacomp":  # set by parameter names (ReaComp has no chunk)
+            lines.append(vst_names_line(dll, {n: reacomp_norm(n, v) for n, v in values.items()}))
+            continue
+        p = lib.plugins[pid]
+        full = {q["name"]: q["default"] for q in p["params"]}
+        full.update({name: _sound_norm(lib, pid, name, v) for name, v in values.items()})
+        if p["route"] == "names":
+            lines.append(f'VSTPlugin: Library "{dll}" ' + " ".join(f'"{n}" {v:.6f}' for n, v in full.items()))
+        else:
+            lines.append(f'VSTPlugin: Library "{dll}" ChunkData "{lib.chunk(pid, full)}"')
+    return lines
+
+
+def render_sound(lib, mode, plugin_dir):
+    """The whole sound.txt. Stereo outputs only: the plugins are stereo, and a surround output (a TV over
+    HDMI set to 5.1) would otherwise be processed in unlinked pairs."""
+    mode = sound_mode(mode)
+    lines = ["# Written by Mic Control (Sound modes). Changes made here by hand are overwritten.",
+             f"# Mode: {SOUND_MODES[mode]['name']}", "Stage: post-mix", "Device: all", "Channel: all"]
+    body = sound_lines(lib, mode, plugin_dir)
+    if body:
+        lines += ["If: outputChannelCount == 2", *body, "EndIf:"]
+    return "\n".join(lines) + "\n"
+
+
+def sound_latency_ms(lib, mode, rate=48000):
+    return round(sum(lib.latency_ms(pid, rate) for pid, _ in SOUND_MODES[sound_mode(mode)]["stages"]
+                     if lib.has(pid) and sound_source(lib, pid)), 1)  # ReaComp adds no delay
+
+
+def sound_public():
+    return [{"id": k, "name": m["name"], "desc": m["desc"], "effect": m["effect"]} for k, m in SOUND_MODES.items()]

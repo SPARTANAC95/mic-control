@@ -7,10 +7,11 @@ echo  Mic Control setup
 echo  =================
 echo.
 
-where python >nul 2>nul
+python --version >nul 2>nul
 if errorlevel 1 (
   echo Python is missing, installing it with winget...
   winget install -e --id Python.Python.3.12
+  if errorlevel 1 goto :failed
   echo Close this window and run setup.bat again, so Windows finds Python.
   pause
   exit /b
@@ -20,6 +21,7 @@ dotnet --list-runtimes 2>nul | findstr /c:"Microsoft.WindowsDesktop.App 9." >nul
 if errorlevel 1 (
   echo The .NET 9 Desktop Runtime is missing ^(needed for the monitor and the tray icon^), installing it...
   winget install -e --id Microsoft.DotNet.DesktopRuntime.9
+  if errorlevel 1 goto :failed
 )
 
 reg query "HKLM\SOFTWARE\EqualizerAPO" /v InstallPath >nul 2>nul
@@ -32,8 +34,18 @@ if errorlevel 1 (
 
 echo Downloading the plugins from their makers' websites...
 python tools\get_plugins.py
+if errorlevel 1 goto :failed
 
-powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Mic Control.lnk'); $s.TargetPath = '%~dp0Mic Control.bat'; $s.WorkingDirectory = '%~dp0'; $s.WindowStyle = 7; $s.Save()"
+set "MICCONTROL_SETUP_DIR=%~dp0"
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Mic Control.lnk'); $s.TargetPath = Join-Path $env:MICCONTROL_SETUP_DIR 'Mic Control.bat'; $s.WorkingDirectory = $env:MICCONTROL_SETUP_DIR; $s.WindowStyle = 7; $s.Save()"
+if errorlevel 1 goto :failed
 echo.
 echo Done. Open "Mic Control" from your desktop.
 pause
+exit /b 0
+
+:failed
+echo.
+echo Setup did not finish. Check the error above, then run setup.bat again.
+pause
+exit /b 1

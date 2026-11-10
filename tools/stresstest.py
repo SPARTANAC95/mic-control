@@ -31,11 +31,12 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
+sys.path.insert(0, str(APP / "tools"))
 import chain as C  # noqa: E402
-from server import apo_paths, write_atomic  # noqa: E402
+from apobench import Bench, wav  # noqa: E402
 
 PORT = 47828
-INSTALL, REAL_CFG = apo_paths()
+session = Bench("stress", copy_plugins=False)  # the configs under test load the throwaway copy's own plugins
 WORK = Path(tempfile.mkdtemp(prefix="miccontrol-stress-"))
 HOME, APO = WORK / "home", WORK / "apo"
 results = []
@@ -124,39 +125,34 @@ def random_settings(lib):
 
 
 def bench_check(text, lib):
-    """Run a config through Equalizer APO's engine with a loud two-tone input."""
-    bench = INSTALL / "Benchmark.exe"
+    """Run a config through Equalizer APO's engine with a loud two-tone input (only its own Benchmark device
+    gets the config: the live mic keeps its processing, see tools/apobench.py)."""
     src = WORK / "in.wav"
     if not src.exists():
         n = 48000
-        L = [0.9 * math.sin(2 * math.pi * 440 * i / 48000) for i in range(n)]
-        R = [0.9 * math.sin(2 * math.pi * 196 * i / 48000) for i in range(n)]
-        data = struct.pack(f"<{2 * n}f", *[v for pair in zip(L, R) for v in pair])
-        src.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, 2, 48000, 384000, 8, 32) + b"data" + struct.pack("<I", len(data)) + data)
-    write_atomic(REAL_CFG / "MicControl" / "stress.txt", text.replace("Stage: capture", "Stage: post-mix").replace("Device: ", "Device: all\n# "))
-    out = WORK / "out.wav"
-    r = subprocess.run([str(bench), "-i", str(src), "-o", str(out), "--nopause", "-v"], capture_output=True, text=True, errors="replace", timeout=300)
-    log = r.stdout + r.stderr
-    errors = [l.strip() for l in log.splitlines() if ("rror" in l or "crash" in l) and "notification" not in l]
-    d = out.read_bytes()
-    body = d[d.find(b"data") + 8:]
-    v = struct.unpack(f"<{len(body) // 2}h", body[:len(body) // 2 * 2])
-    L, R = v[0::2], v[1::2]
-    peak = 20 * math.log10(max(abs(x) for x in L) / 32768 + 1e-12)
-    return errors, max(abs(a - b) for a, b in zip(L, R)) <= 1, peak
+        wav(src, [[0.9 * math.sin(2 * math.pi * 440 * i / 48000) for i in range(n)],
+                  [0.9 * math.sin(2 * math.pi * 196 * i / 48000) for i in range(n)]])
+    (L, R), errors, _, _ = session.run(text, src, out=WORK / "out.wav")
+    peak = 20 * math.log10(max(abs(x) for x in L) + 1e-12)
+    return errors, max(abs(a - b) for a, b in zip(L, R)) <= 1 / 32768, peak
 
 
 def main():
+    try:  # the running app's self-repair would put config.txt back in the middle of the Benchmark runs
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:47820/api/ping", headers={"Host": "127.0.0.1:47820"}), timeout=1)
+        print("Mic Control is running. Quit it from the tray icon first (it changes config.txt while this runs).")
+        return 2
+    except OSError:
+        pass
     lib = C.Library()
     HOME.mkdir(); APO.mkdir()
     print("Mic Control stress test\n", flush=True)
     proc = start()
     mem0 = memory_mb(proc.pid)
-    config, saved = REAL_CFG / "config.txt", (REAL_CFG / "config.txt").read_text(encoding="utf-8")
+    session.__enter__()  # swaps config.txt for the Benchmark runs; put back in the finally below
     try:
         # ------------------------------------------------------------------ 1 + 2
         print("1-2. Fuzzing 1500 settings (every 75th through Equalizer APO itself)", flush=True)
-        write_atomic(config, "Include: MicControl\\stress.txt\n")
         codes, times, bench_bad = {}, [], []
         for i in range(1500):
             t = time.perf_counter()
@@ -239,9 +235,18 @@ def main():
         victim = APO / "MicControl" / "plugins" / "DragonflyRoom.dll"
         victim.unlink()
         (APO / "MicControl" / "mic.txt").unlink()
+        call("/api/sound", {"mode": "movie"})
+        sound_victim = APO / "MicControl" / "sound" / "SoundModes-Kotelnikov.dll"
+        sound_victim.unlink()
+        (APO / "MicControl" / "sound.txt").unlink()
         time.sleep(7)
-        healed = "MicControl\\mic.txt" in (APO / "config.txt").read_text(encoding="utf-8")
+        cfg = (APO / "config.txt").read_text(encoding="utf-8")
+        healed = "MicControl\\mic.txt" in cfg and "MicControl\\sound.txt" in cfg
         check("config.txt rewritten by another program -> reconnected", healed)
+        check("deleted sound mode plugin -> reinstalled", sound_victim.exists())
+        snd = APO / "MicControl" / "sound.txt"
+        check("deleted sound.txt -> rewritten in the same mode", snd.exists() and snd.read_text(encoding="utf-8").count("VSTPlugin") == 3)
+        call("/api/sound", {"mode": "off"})
         check("deleted plugin -> reinstalled", victim.exists())
         check("deleted mic.txt -> rewritten", (APO / "MicControl" / "mic.txt").exists())
         mem1 = memory_mb(proc.pid)
@@ -282,11 +287,10 @@ def main():
         time.sleep(2)
         check("engine killed -> monitor quits by itself", monitor_children(pid) == 0)
     finally:
-        write_atomic(config, saved.replace("\r\n", "\n"))
-        (REAL_CFG / "MicControl" / "stress.txt").unlink(missing_ok=True)
+        session.__exit__(None, None, None)
         proc.terminate()
         proc.wait(10)
-    check("real config.txt restored", config.read_text(encoding="utf-8").replace("\r\n", "\n") == saved.replace("\r\n", "\n"))
+    check("real config.txt restored", session.restored())
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} passed" + (f"; FAILED: {failed}" if failed else ""))
     shutil.rmtree(WORK, ignore_errors=True)

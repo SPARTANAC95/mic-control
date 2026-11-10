@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound Modes Player</title>
+<style>
+  @font-face { font-family: "Lexend"; src: url("/fonts/Lexend.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
+  @font-face { font-family: "Lexend Exa"; src: url("/fonts/LexendExa.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
+  :root {
+    --bg: #000; --rail: #0b0b0b; --card: #131313; --card-2: #1a1a1a; --line: #232323; --line-2: #2f2f2f;
+    --text: #fff; --muted: #b7b7b7; --dim: #8e8e8e; --faint: #555;
+    --yellow: #ffdd00; --red: #ff2643; --green: #00ea95;
+    --radius: 10px; --ease: cubic-bezier(.2, .8, .2, 1);
+    --font: "Lexend", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --title: "Lexend Exa", "Lexend", "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 400 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+
+  .app { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100vh; }
+  aside { background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 22px 20px 14px; }
+  .brand h1 { font: 500 17px/1.2 var(--title); letter-spacing: .4px; margin: 0; }
+  .brand p { margin: 4px 0 0; color: var(--dim); font-size: 12.5px; }
+  .clips { flex: 1; overflow: auto; padding: 4px 10px 10px; display: grid; gap: 4px; align-content: start; }
+  .clip { position: relative; text-align: left; border: 0; background: none; border-radius: 8px; padding: 10px 34px 10px 12px; display: grid; gap: 2px; color: var(--muted); transition: background .15s; }
+  .clip:hover { background: #161616; }
+  .clip[aria-current="true"] { background: var(--card-2); color: var(--text); }
+  .clip b { font-weight: 500; color: var(--text); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .clip span { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .clip .x { position: absolute; right: 6px; top: 8px; width: 24px; height: 24px; border-radius: 6px; border: 0; background: none; color: var(--faint); opacity: 0; display: grid; place-items: center; }
+  .clip:hover .x { opacity: 1; }
+  .clip .x:hover { background: #2a2a2a; color: var(--text); }
+  .job { padding: 10px 12px; border-radius: 8px; background: #111; font-size: 12.5px; color: var(--muted); display: grid; gap: 6px; }
+  .job.bad { background: #1d0709; color: #ff9aa6; }
+  .bar { height: 4px; background: #262626; border-radius: 4px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--text); transition: width .3s; }
+  .side-foot { padding: 12px; border-top: 1px solid var(--line); }
+
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; padding: 22px 28px 20px; gap: 14px; }
+  .head { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+  .head > div { flex: 1; min-width: 220px; }
+  .head h2 { font: 500 22px/1.2 var(--title); margin: 0; overflow-wrap: anywhere; }
+  .head p { margin: 4px 0 0; color: var(--dim); font-size: 13px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 99px; background: #161616; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .chip.on::before { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .chip.hold::before { background: var(--yellow); box-shadow: 0 0 8px var(--yellow); }
+
+  .card { background: var(--card); border-radius: var(--radius); padding: 18px 20px; }
+  .graph { position: relative; height: 230px; padding: 0; overflow: hidden; cursor: pointer; }
+  .graph canvas { width: 100%; height: 100%; display: block; }
+  .legend { position: absolute; right: 16px; top: 12px; display: flex; gap: 14px; font-size: 12px; color: var(--dim); pointer-events: none; }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+
+  .transport { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 8px; border: 0; background: #262626; color: var(--muted); font-weight: 500; font-size: 13.5px; white-space: nowrap; transition: background .15s, color .15s, transform .1s; }
+  .btn:hover:not(:disabled) { background: #303030; color: var(--text); }
+  .btn:active:not(:disabled) { transform: scale(.97); }
+  .btn:disabled { opacity: .35; cursor: default; }
+  .btn.white { background: var(--text); color: #000; }
+  .btn.white:hover:not(:disabled) { background: #dcdcdc; color: #000; }
+  .btn.round { width: 46px; height: 46px; border-radius: 50%; padding: 0; }
+  .btn svg { width: 18px; height: 18px; }
+  .time { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 96px; }
+  .grow { flex: 1; }
+  .tgl { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; background: none; border: 0; padding: 6px 4px; }
+  .tgl i { width: 34px; height: 19px; border-radius: 99px; background: #3a3a3a; position: relative; transition: background .2s; }
+  .tgl i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); }
+  .tgl[aria-checked="true"] i { background: var(--green); }
+  .tgl[aria-checked="true"] i::after { transform: translateX(15px); }
+  .tgl:hover { color: var(--text); }
+
+  .modes { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+  .mode { border: 0; border-radius: 10px; background: var(--card-2); padding: 12px 10px; display: grid; gap: 3px; text-align: center; color: var(--muted); transition: background .15s, color .15s, transform .1s; }
+  .mode:hover { background: #232323; color: var(--text); }
+  .mode:active { transform: scale(.97); }
+  .mode b { font-weight: 500; font-size: 14px; color: var(--text); }
+  .mode small { font-size: 11px; color: var(--dim); }
+  .mode[aria-pressed="true"] { background: var(--text); }
+  .mode[aria-pressed="true"] b { color: #000; }
+  .mode[aria-pressed="true"] small { color: #444; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  .stat { background: var(--card-2); border-radius: 8px; padding: 12px 14px; }
+  .stat span { display: block; color: var(--dim); font-size: 12px; }
+  .stat b { font-weight: 500; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .stat em { font-style: normal; color: var(--green); }
+  .hint { color: var(--faint); font-size: 12px; }
+  .hint kbd { font: inherit; color: var(--dim); background: #161616; border-radius: 4px; padding: 1px 6px; }
+  .empty { margin: auto; text-align: center; max-width: 420px; color: var(--dim); }
+  .empty h2 { color: var(--text); font: 500 20px var(--title); margin: 0 0 8px; }
+
+  dialog { background: var(--card); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 22px 24px; width: min(480px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(0,0,0,.7); }
+  dialog h3 { font: 500 17px var(--title); margin: 0 0 6px; }
+  dialog p { color: var(--dim); font-size: 13px; margin: 0 0 14px; }
+  .field { display: grid; gap: 6px; margin-bottom: 12px; }
+  .field label { color: var(--muted); font-size: 12.5px; }
+  .field input { height: 36px; border-radius: 8px; border: 1px solid var(--line-2); background: #0e0e0e; padding: 0 12px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .picked { background: var(--card-2); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+  #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(12px); opacity: 0; transition: .25s var(--ease); background: #1f1f1f; padding: 10px 16px; border-radius: 8px; pointer-events: none; font-size: 13.5px; z-index: 9; max-width: calc(100vw - 40px); }
+  #toast.show { opacity: 1; transform: translateX(-50%); }
+  @media (max-width: 900px) { .app { grid-template-columns: 1fr; } aside { max-height: 34vh; } .modes { grid-template-columns: repeat(4, minmax(0, 1fr)); } main { padding: 16px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><h1>Sound Modes Player</h1><p>Hear every mode next to the original, on your own clips.</p></div>
+    <div class="clips" id="clips"></div>
+    <div class="side-foot"><button class="btn white" id="addBtn" style="width:100%">Add a clip</button></div>
+  </aside>
+  <main id="main">
+    <div class="empty" id="empty" hidden><h2>No clips yet</h2><p>Add a scene from a movie, a game recording or a song. Each Sound mode is rendered with the exact plugins and settings your PC uses.</p><button class="btn white" data-add>Add a clip</button></div>
+    <div id="view" hidden style="display:contents">
+      <div class="head">
+        <div><h2 id="clipName"></h2><p id="clipSource"></p></div>
+        <span class="chip" id="live"></span>
+      </div>
+      <div class="card graph" id="graph"><canvas id="cv"></canvas><div class="legend"><span><i style="background:#5a5a5a"></i>Original</span><span id="legendNow"><i style="background:#fff"></i>Now playing</span></div></div>
+      <div class="transport">
+        <button class="btn" id="back" title="Back 5 s (←)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M11 7 6 12l5 5M18 7l-5 5 5 5"/></svg></button>
+        <button class="btn white round" id="play" title="Play / pause (Space)"></button>
+        <button class="btn" id="fwd" title="Forward 5 s (→)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m13 7 5 5-5 5M6 7l5 5-5 5"/></svg></button>
+        <span class="time" id="time">0:00 / 0:00</span>
+        <span class="grow"></span>
+        <button class="tgl" id="matchTg" role="switch" aria-checked="true" title="Plays every version at the original's loudness, so no mode wins just by being louder (L)"><i></i>Match loudness</button>
+        <button class="tgl" id="blindTg" role="switch" aria-checked="false" title="Hides the names in a random order, for a fair listen (B)"><i></i>Blind test</button>
+        <button class="btn" id="reveal" hidden>Reveal</button>
+      </div>
+      <div class="modes" id="modes"></div>
+      <div class="stats" id="stats"></div>
+      <p class="hint"><kbd>Space</kbd> play / pause · <kbd>1</kbd>-<kbd>7</kbd> switch version mid-play · <kbd>←</kbd> <kbd>→</kbd> 5 s · <kbd>L</kbd> match loudness · <kbd>B</kbd> blind test. Click the graph to jump. While this plays, your live Sound mode pauses so nothing is processed twice.</p>
+    </div>
+  </main>
+</div>
+
+<dialog id="dlg">
+  <h3>Add a clip</h3>
+  <p>Pick a movie, episode, game recording or song, then the moment to cut. Up to 3 minutes.</p>
+  <div class="picked" id="picked">No file chosen.</div>
+  <div class="actions" style="justify-content:flex-start;margin:-4px 0 14px"><button class="btn" id="pickBtn">Choose file…</button></div>
+  <div class="field"><label for="nameIn">Name</label><input id="nameIn" maxlength="80" placeholder="e.g. Rogue One, the beach battle"></div>
+  <div class="row2">
+    <div class="field"><label for="startIn">Start at (h:mm:ss)</label><input id="startIn" value="0:00" inputmode="numeric"></div>
+    <div class="field"><label for="lenIn">Length (seconds)</label><input id="lenIn" value="60" type="number" min="5" max="180"></div>
+  </div>
+  <div class="actions"><button class="btn" id="cancelBtn">Cancel</button><button class="btn white" id="goBtn" disabled>Add and render</button></div>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (t) => { t = Math.max(0, Math.floor(t)); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(s).padStart(2, '0')}`; };
+const PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>';
+const PAUSE = '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>';
+let toastTimer;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200); }
+async function api(path, body, timeout = 12000) {
+  const opts = { headers: { 'X-Mic-Control': '1' } };
+  if (body !== undefined) { opts.method = 'POST'; opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  if (timeout) opts.signal = AbortSignal.timeout(timeout);
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+// ------------------------------------------------------------------ state
+let S = null, clip = null, active = 'original', match = true, blind = false, revealed = false, order = [];
+const store = { get(k, d) { try { const v = localStorage.getItem('player.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+                set(k, v) { try { localStorage.setItem('player.' + k, JSON.stringify(v)); } catch {} } };
+match = store.get('match', true);
+
+// ------------------------------------------------------------------ audio: every version plays at once, only one is heard
+const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
+const master = ctx.createGain(); master.connect(ctx.destination);
+let buffers = {}, nodes = {}, playing = false, startedAt = 0, offset = 0, loadSeq = 0, listenTimer = null;
+const duration = () => buffers.original ? buffers.original.duration : 0;
+const position = () => Math.min(duration(), playing ? ctx.currentTime - startedAt : offset);
+function levelGain(v) {
+  const vs = clip?.versions || {};
+  if (!match || !vs[v] || !vs.original) return 1;
+  return Math.pow(10, (vs.original.lufs - vs[v].lufs) / 20);
+}
+async function loadClip(c) {
+  pause(); offset = 0; buffers = {};
+  const seq = ++loadSeq;
+  render();
+  $('#stats').innerHTML = '<div class="stat"><span>Loading</span><b>Decoding every version…</b></div>';
+  try {
+    const got = await Promise.all(S.versions.map(async (v) => {
+      const r = await fetch(`/player/clip/${c.id}/${v}.flac`);
+      if (!r.ok) throw new Error('A version of this clip is missing. Delete it and add it again.');
+      return [v, await ctx.decodeAudioData(await r.arrayBuffer())];
+    }));
+    if (seq !== loadSeq) return;
+    buffers = Object.fromEntries(got);
+  } catch (e) { if (seq === loadSeq) toast(e.message); }
+  render();
+}
+function play() {
+  if (!buffers.original || playing) return;
+  ctx.resume();
+  if (offset >= duration() - 0.05) offset = 0;
+  const at = ctx.currentTime + 0.06;
+  nodes = {};
+  for (const v of S.versions) {
+    const src = ctx.createBufferSource(); src.buffer = buffers[v];
+    const g = ctx.createGain(); g.gain.value = v === active ? levelGain(v) : 0;
+    src.connect(g).connect(master); src.start(at, offset);
+    nodes[v] = { src, g };
+  }
+  startedAt = at - offset; playing = true;
+  listen(true);
+  render();
+}
+function pause() {
+  if (!playing) return;
+  offset = position();
+  for (const n of Object.values(nodes)) { try { n.src.stop(); } catch {} }
+  nodes = {}; playing = false;
+  listen(false);
+  render();
+}
+function seek(t) { const was = playing; pause(); offset = Math.max(0, Math.min(duration(), t)); if (was) play(); else render(); }
+function select(v) {
+  active = v;
+  if (playing) for (const [k, n] of Object.entries(nodes)) n.g.gain.setTargetAtTime(k === v ? levelGain(k) : 0, ctx.currentTime, 0.006);
+  render();
+}
+function regain() { if (playing) for (const [k, n] of Object.entries(nodes)) n.g.gain.setTargetAtTime(k === active ? levelGain(k) : 0, ctx.currentTime, 0.006); }
+// while this plays, the live Sound mode on your outputs pauses (heartbeat; it comes back by itself 15 s after the last one)
+function listen(on) {
+  clearInterval(listenTimer);
+  api('/api/player/listen', { on }).then(updateLive).catch(() => {});
+  if (on) listenTimer = setInterval(() => api('/api/player/listen', { on: true }).then(updateLive).catch(() => {}), 5000);
+}
+window.addEventListener('pagehide', () => { if (playing) fetch('/api/player/listen', { method: 'POST', keepalive: true, headers: { 'X-Mic-Control': '1', 'Content-Type': 'application/json' }, body: '{"on":false}' }); });
+
+// ------------------------------------------------------------------ drawing
+function draw() {
+  const cv = $('#cv'), r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (!r.width) return;
+  if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height);
+  const curves = clip?.curve?.values; if (!curves) return;
+  const step = clip.curve.step, len = clip.length;
+  const shift = (v) => (match && clip.versions[v] ? clip.versions.original.lufs - clip.versions[v].lufs : 0);
+  const series = [['original', curves.original, 0]]; if (active !== 'original') series.push([active, curves[active], shift(active)]);
+  const all = series.flatMap(([, c, sh]) => c.filter((x) => x > -69).map((x) => x + sh));
+  const hi = Math.ceil(Math.max(...all, -10) / 5) * 5 + 2, lo = Math.max(hi - 40, Math.floor(Math.min(...all, hi - 20) / 5) * 5);
+  const pad = { l: 44, r: 14, t: 36, b: 22 }, W = r.width - pad.l - pad.r, H = r.height - pad.t - pad.b;
+  const X = (t) => pad.l + (t / len) * W, Y = (db) => pad.t + (1 - (Math.max(lo, Math.min(hi, db)) - lo) / (hi - lo)) * H;
+  g.font = '11px Lexend, Segoe UI, sans-serif'; g.fillStyle = '#555'; g.strokeStyle = '#1e1e1e'; g.lineWidth = 1;
+  for (let db = Math.ceil(lo / 10) * 10; db <= hi; db += 10) { g.beginPath(); g.moveTo(pad.l, Y(db)); g.lineTo(pad.l + W, Y(db)); g.stroke(); g.fillText(`${db}`, 8, Y(db) + 4); }
+  g.fillText('LUFS', 8, pad.t - 14);
+  for (const [v, c, sh] of series) {
+    g.beginPath(); g.lineWidth = v === 'original' ? 1.5 : 2; g.strokeStyle = v === 'original' ? '#5a5a5a' : '#ffffff';
+    c.forEach((x, i) => { const px = X(i * step), py = Y(x + sh); i ? g.lineTo(px, py) : g.moveTo(px, py); });
+    g.stroke();
+  }
+  const p = X(position()); g.strokeStyle = '#ffdd00'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(p, pad.t - 6); g.lineTo(p, pad.t + H); g.stroke();
+}
+function loop() {
+  if (playing && position() >= duration() - 0.02) { pause(); offset = 0; render(); }
+  $('#time').textContent = `${fmt(position())} / ${fmt(duration() || clip?.length || 0)}`;
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ------------------------------------------------------------------ rendering the page
+const label = (v) => blind && !revealed ? `Version ${String.fromCharCode(65 + order.indexOf(v))}` : S.names[v];
+function stats() {
+  if (!clip?.versions?.original) return '';
+  const o = clip.versions.original, v = clip.versions[active] || o, c = clip.curve?.values || {};
+  const jump = (arr) => { if (!arr?.length) return 0; const s = [...arr].filter((x) => x > -69).sort((a, b) => a - b); return s[s.length - 1] - s[Math.floor(s.length / 2)]; };
+  const jo = jump(c.original), jv = jump(c[active]);
+  const hide = blind && !revealed;
+  const arrow = (a, b, unit) => active === 'original' || hide ? `<b>${a.toFixed(1)} ${unit}</b>` : `<b>${a.toFixed(1)} → <em>${b.toFixed(1)}</em> ${unit}</b>`;
+  return `<div class="stat"><span>Loudest moment above typical</span>${arrow(jo, jv, 'dB')}</div>
+    <div class="stat"><span>Loudness range (EBU)</span>${arrow(o.lra, v.lra, 'LU')}</div>
+    <div class="stat"><span>${match ? 'Played level-matched' : 'Loudness'}</span><b>${match ? (active === 'original' || hide ? 'Yes' : `${(o.lufs - v.lufs).toFixed(1)} dB to match`) : `${v.lufs.toFixed(1)} LUFS`}</b></div>
+    <div class="stat"><span>${hide ? 'Mode' : 'What it does'}</span><b style="font-size:13px">${hide ? 'Hidden until you reveal' : esc(active === 'original' ? 'The sound as mixed' : S.effects[active] || '')}</b></div>`;
+}
+function render() {
+  if (!S) return;
+  const jobs = Object.entries(S.jobs || {});
+  $('#clips').innerHTML = jobs.map(([id, j]) => `<div class="job ${j.error ? 'bad' : ''}"><b>${esc(j.name || 'Clip')}</b>${j.error ? `<span>${esc(j.error)}</span><button class="btn" data-dismiss="${id}" style="height:28px">OK</button>` : `<span>${esc(j.step)}…</span><div class="bar"><i style="width:${Math.round(j.progress * 100)}%"></i></div>`}</div>`).join('')
+    + S.clips.map((c) => `<button class="clip" data-clip="${c.id}" aria-current="${clip?.id === c.id}"><b>${esc(c.name)}</b><span>${esc(c.source)} · ${fmt(c.start)} · ${Math.round(c.length)} s</span><span class="x" data-del="${c.id}" title="Delete this clip" role="button">✕</span></button>`).join('');
+  const has = !!clip;
+  $('#empty').hidden = has;
+  if (!has) {
+    const html = S.clips.length ? '<h2>Pick a clip</h2><p>Choose one on the left, or add a new one.</p>'
+      : '<h2>No clips yet</h2><p>Add a scene from a movie, a game recording or a song. Each Sound mode is rendered with the exact plugins and settings your PC uses.</p><button class="btn white" data-add>Add a clip</button>';
+    if ($('#empty').dataset.html !== html) { $('#empty').innerHTML = html; $('#empty').dataset.html = html; }
+  }
+  $('#view').hidden = !has;
+  if (!has) return;
+  $('#clipName').textContent = clip.name;
+  $('#clipSource').textContent = `${clip.source} · from ${fmt(clip.start)} · ${Math.round(clip.length)} s`;
+  const vs = blind ? order : S.versions;
+  $('#modes').innerHTML = vs.map((v, i) => `<button class="mode" data-v="${v}" aria-pressed="${v === active}"><b>${esc(label(v))}</b><small>${i + 1}</small></button>`).join('');
+  $('#play').innerHTML = playing ? PAUSE : PLAY;
+  $('#play').disabled = !buffers.original;
+  $('#matchTg').setAttribute('aria-checked', String(match));
+  $('#blindTg').setAttribute('aria-checked', String(blind));
+  $('#reveal').hidden = !blind; $('#reveal').textContent = revealed ? 'Hide names' : 'Reveal';
+  $('#legendNow').hidden = active === 'original';
+  $('#legendNow').lastChild.textContent = blind && !revealed ? 'Now playing' : S.names[active];
+  if (buffers.original) $('#stats').innerHTML = stats();
+}
+function updateLive(r) {
+  const mode = r?.soundMode ?? r?.mode, held = r?.soundHeld ?? r?.held;
+  if (mode === undefined) return;
+  const name = S?.names?.[mode] || (mode === 'off' ? 'Off' : mode);
+  const el = $('#live');
+  el.className = 'chip ' + (held ? 'hold' : mode !== 'off' ? 'on' : '');
+  el.textContent = held ? `Live sound mode paused while this plays` : mode === 'off' ? 'Live sound mode: Off' : `Live sound mode: ${name}`;
+}
+
+// ------------------------------------------------------------------ events
+document.addEventListener('click', async (e) => {
+  const del = e.target.closest('[data-del]');
+  if (del) {
+    e.stopPropagation();
+    const c = S.clips.find((x) => x.id === del.dataset.del);
+    if (c && confirm(`Delete "${c.name}"?`)) {
+      if (clip?.id === c.id) { pause(); clip = null; buffers = {}; }
+      S = await api('/api/player/delete', { id: c.id }); render();
+    }
+    return;
+  }
+  const ce = e.target.closest('[data-clip]');
+  if (ce) { const c = S.clips.find((x) => x.id === ce.dataset.clip); if (c && c.id !== clip?.id) { clip = c; store.set('clip', c.id); loadClip(c); } return; }
+  const m = e.target.closest('[data-v]'); if (m) { select(m.dataset.v); return; }
+  const d = e.target.closest('[data-dismiss]'); if (d) { S = await api('/api/player/dismiss', { id: d.dataset.dismiss }); render(); return; }
+  if (e.target.closest('[data-add]')) openAdd();
+});
+$('#play').addEventListener('click', () => (playing ? pause() : play()));
+$('#back').addEventListener('click', () => seek(position() - 5));
+$('#fwd').addEventListener('click', () => seek(position() + 5));
+$('#graph').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); seek(((e.clientX - r.left - 44) / (r.width - 58)) * duration()); });
+$('#matchTg').addEventListener('click', () => { match = !match; store.set('match', match); regain(); render(); });
+function shuffle() { order = [...S.versions]; for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; } }
+$('#blindTg').addEventListener('click', () => { blind = !blind; revealed = false; if (blind) { shuffle(); toast('Names hidden in a random order. Listen, pick a favourite, then Reveal.'); } render(); });
+$('#reveal').addEventListener('click', () => { revealed = !revealed; render(); });
+document.addEventListener('keydown', (e) => {
+  if ($('#dlg').open || e.target.closest('input')) return;
+  if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
+  else if (e.key === 'ArrowLeft') seek(position() - 5);
+  else if (e.key === 'ArrowRight') seek(position() + 5);
+  else if (/^[1-7]$/.test(e.key) && clip) { const vs = blind ? order : S.versions; const v = vs[Number(e.key) - 1]; if (v) select(v); }
+  else if (e.key.toLowerCase() === 'l') $('#matchTg').click();
+  else if (e.key.toLowerCase() === 'b') $('#blindTg').click();
+});
+
+// add a clip
+let picked = null;
+function openAdd() {
+  if (S && !S.ffmpeg) { toast('ffmpeg is needed to cut clips. Install it (winget install Gyan.FFmpeg) and reopen the player.'); return; }
+  picked = null; $('#picked').textContent = 'No file chosen.'; $('#goBtn').disabled = true; $('#nameIn').value = ''; $('#startIn').value = '0:00'; $('#lenIn').value = '60';
+  $('#dlg').showModal();
+}
+$('#addBtn').addEventListener('click', openAdd);
+$('#cancelBtn').addEventListener('click', () => $('#dlg').close());
+$('#pickBtn').addEventListener('click', async () => {
+  $('#pickBtn').disabled = true; $('#pickBtn').textContent = 'Pick a file in the Open window…';
+  try {
+    const r = await api('/api/player/pick', {}, 0);
+    if (r.timedOut) toast('The Open window closed after 5 minutes. Click Choose file again.');
+    if (r.path) { picked = r; $('#picked').innerHTML = `<b>${esc(r.name)}</b><br><span style="color:var(--dim)">${fmt(r.duration)} long · sound: ${esc(r.codec)}</span>`; if (!$('#nameIn').value) $('#nameIn').value = r.name; $('#goBtn').disabled = false; }
+  } catch (e) { toast(e.message); }
+  $('#pickBtn').disabled = false; $('#pickBtn').textContent = 'Choose file…';
+});
+function parseTime(s) { const p = String(s).trim().split(':').map(Number); if (p.some((x) => !Number.isFinite(x) || x < 0)) return NaN; return p.reduce((a, x) => a * 60 + x, 0); }
+$('#goBtn').addEventListener('click', async () => {
+  const start = parseTime($('#startIn').value), length = Number($('#lenIn').value);
+  if (!Number.isFinite(start)) { toast('Start looks like 1:23:45 or 12:30.'); return; }
+  if (picked && start >= picked.duration) { toast(`The file is only ${fmt(picked.duration)} long.`); return; }
+  try {
+    S = await api('/api/player/add', { path: picked.path, start, length, name: $('#nameIn').value.trim() || picked.name });
+    $('#dlg').close(); render(); poll();
+  } catch (e) { toast(e.message); }
+});
+
+// keep the list fresh while clips render; keep the engine alive
+let pollTimer = null;
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const before = new Set(S.clips.map((c) => c.id));
+    S = await api('/api/player/state');
+    for (const c of S.clips) if (!before.has(c.id)) toast(`"${c.name}" is ready.`);
+    if (clip) clip = S.clips.find((c) => c.id === clip.id) || clip;
+    else if (S.clips.length) { clip = S.clips[0]; loadClip(clip); }
+    render();
+  } catch {}
+  if (Object.values(S?.jobs || {}).some((j) => !j.error)) pollTimer = setTimeout(poll, 800);
+}
+setInterval(() => api('/api/ping').then(updateLive).catch(() => {}), 10000);
+
+(async function init() {
+  for (let i = 0; i < 30 && !S; i++) { try { S = await api('/api/player/state'); } catch { await new Promise((r) => setTimeout(r, 500)); } }
+  if (!S) { document.body.innerHTML = '<p style="padding:40px;color:#aaa">Mic Control isn\'t running. Open it, then the player again.</p>'; return; }
+  api('/api/ping').then(updateLive).catch(() => {});
+  const last = S.clips.find((c) => c.id === store.get('clip', '')) || S.clips[0];
+  render();
+  if (last) { clip = last; loadClip(last); }
+  poll();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

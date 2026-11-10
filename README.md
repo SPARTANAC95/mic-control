@@ -9,10 +9,17 @@ even while this window is closed.
   de-esser, compressor and a true-peak limiter
 - Effects rack: reverbs (Valhalla Supermassive, Dragonfly), voice FX (Graillon), drive (TSE 808)
 - Guitar on Input 2 with its own chain, mute and presets
-- Presets, live preview with Apply / Revert, A/B against the untouched mic
+- **Auto level**: talk for a few seconds and it sets the Mic boost and noise gate for your voice and room
+- Presets that are measured to be equally loud, live preview with Apply / Revert, undo and redo,
+  A/B against the untouched mic
 - Low-latency "hear yourself" monitor (native WASAPI, ~17-30 ms)
 - Tray icon: minimize or close the window and it keeps running; mute and monitor from the tray
+- **Mute from anywhere**: a global shortcut (you pick it) mutes the mic in any app or game, with a small
+  on-screen label so you know it worked
 - Crash guard: a plugin that crashes Windows audio gets switched off automatically
+- Backup and restore of your sound and presets; a damaged settings file is replaced by the last good copy
+- **Sound modes** for what you *hear* (Movie, Night, Game, Competitive, Voice, Music): no more riding
+  the volume between quiet dialogue and loud explosions, in every app
 
 ## Install
 
@@ -22,17 +29,137 @@ even while this window is closed.
    for example `Documents\MicControl`.
 3. Double-click **`setup.bat`**. It installs Python and the .NET 9 Desktop Runtime if they're missing,
    downloads the plugins from their makers' websites, and puts a **Mic Control** shortcut on your desktop.
-4. Open **Mic Control**. Pick your mic in *Settings*, then choose a preset on the *Mic* page.
+4. Open **Mic Control**. Pick your mic in *Settings*. On the *Mic* page click **Auto level** and talk for
+   a few seconds, then choose a preset and click **Apply**.
 
-Using a Focusrite (or another 2-input interface)? In Windows sound settings, set the input to
-**2 channels, 48000 Hz**, so the guitar on Input 2 gets its own channel.
+Using a 2-input audio interface? In Windows sound settings, set the input to **2 channels, 48000 Hz**,
+so the guitar on Input 2 gets its own channel.
+
+## Auto level and presets
+
+**Auto level** listens to 3 seconds of your room and 6 seconds of your voice with the effects off. It then
+sets the Mic boost so your speaking voice sits at -22 dBFS, and the noise gate 6 dB above your room's
+loudest moments (always well under your voice). A noisy room also gets stronger noise suppression.
+Nothing is final until you click Apply. Run it again when you change the gain knob or your distance.
+
+The built-in presets (Podcast Deep, Broadcast Clear, Radio Host, Gaming Chat, Meeting, Natural) are tuned
+for a voice at that level and measured, through Equalizer APO's own engine, to come out at the same
+loudness (-17 LUFS within 0.2 LU on speech with a quiet and a shouted passage; `python tools/balance.py`).
+Switching presets changes the sound, not the volume. They keep your Mic boost and gate threshold;
+your own saved sounds restore everything.
 
 ## Tips
 
 - Leave the Windows recording level at 100% and turn off "automatically adjust microphone" in Discord.
-- For the best sound, record a raw sample of your voice and tune from there. Distance to the mic
-  changes everything: a dynamic mic at 30 cm sounds thin, at 5-10 cm full and deep.
+- Distance to the mic changes everything: a dynamic mic at 30 cm sounds thin, at 5-10 cm full and deep.
 - The status bar's **Monitor** button lets you hear yourself; use headphones.
+- **Meter** starts/stops the live input meter and EQ spectrum. **Test** records five seconds, plays them
+  back on your selected output and tells you whether the level is healthy.
+- Edits are live previews. **Apply** (Ctrl+S) saves them; **Revert** restores your last applied sound.
+  **Ctrl+Z / Ctrl+Y** undo and redo an edit, **Ctrl+M** mutes, **Ctrl+B** is A/B. Double-click resets a control.
+- **Settings → Mute from anywhere** sets a shortcut that works in every app (needs the tray icon).
+  **Settings → Backup** saves your sound and presets to a file and restores them, also on another PC.
+- Hover a saved preset for **Update** (store the sound you hear now), **Rename** and **Delete**.
+
+## Sound modes
+
+Like a TV's sound modes, for your headphones and speakers, in every app (browsers, Discord, players,
+games). Pick one on the **Sound modes** page, from the status bar, or from the tray's *Sound mode* menu.
+They only change jumps in loudness, never the tone, and stay on with the window closed.
+
+| Mode | For | Measured (through Equalizer APO's own engine) |
+|---|---|---|
+| Off | The original sound | Untouched |
+| Movie | Films and series | Rogue One / Nocturne: loudest moments 12-14.5 dB -> 4.7-6.7 dB above the scene; voices move 0.5-0.6 dB (1.1 in a whisper-quiet scene) |
+| Night | Late, low volume | Same scenes: loudest moments -> 3.7-5.5 dB; loudness range up to 17.6 -> 5.6 LU |
+| Game | GTA, open worlds | GTA V / CS2 / RUST / FiveM captures: quiet sounds 4-9 dB closer to the loud ones, punch kept |
+| Competitive | Shooters | Same captures: footsteps and quiet sounds 9-15 dB closer to gunfire |
+| Voice | Discord, calls, streams | Your raw vs processed takes: quiet speech 14 dB closer; loud vs quiet friend 16 dB -> 5 dB |
+| Music | Music | 11 songs (1970s-2026): pumping 0.2-0.4 dB, crest factor kept or higher, tone within 0.4 dB |
+
+How they work: a slow leveler (Cockos ReaComp: 1 s RMS window, detector high-passed at 200 Hz, 500 ms
+attack, 3 s release, no delay) first brings quiet and loud sources to a common dialogue level, so a Blu-ray
+mix and a streaming mix both come out right, without reacting to single words. TDR Kotelnikov then only
+compresses what is far above dialogue (the "null band" idea behind Dolby's night mode) and carries the
+makeup gain, and LoudMax ends every mode with a -1 dBTP ceiling. 5 ms of delay (Voice 9 ms), about 4% of
+one CPU core (Voice 8%).
+
+Checked on 22 real recordings (132 renders: worst true peak -1.0 dBTP, no NaN, no dropouts), 84 hostile
+inputs inside Equalizer APO (full-scale square, +6 dBFS overs, impulses, DC, 44.1/48/96 kHz, mono, 5.1:
+0 problems), steady pink noise (every audible 1/3 octave within 0.15 dB in every mode, so no EQ), and 120
+live mode switches on a real output while audio played (Windows audio never crashed, no memory growth).
+
+**Setup:** in Equalizer APO's *Device Selector*, tick your headphones/speakers under **Playback
+devices**, OK, restart the PC once. Leave the output you use for Monitor unticked. Stereo outputs only:
+a surround output (a TV over HDMI set to 5.1) is skipped and plays untouched.
+
+### Sound Modes Player
+
+**Sound Modes Player** (desktop shortcut, or *Compare in the player* on the Sound modes page) plays a clip
+from any movie, episode, game recording or song in every mode at once, sample-aligned, so `1`-`7` switches
+mid-play with no gap. **Match loudness** (on by default) plays every version at the original's loudness, so
+no mode wins by being louder; **Blind test** hides the names. The graph shows short-term loudness of the
+original and the version you hear. While it plays, the live sound mode pauses so nothing is processed twice.
+
+Clips are cut with ffmpeg (downmixed to stereo, Dolby's own night mode off) and rendered in a child process
+through the same plugin DLLs and settings Equalizer APO uses; they're kept in `player/` (not in git).
+
+The modes load their own renamed plugin copies (`config\MicControl\sound\SoundModes-*.dll`), so if one
+ever crashes Windows audio, the crash guard switches the sound mode off and never touches your mic.
+
+## Soundboard
+
+The large pads start in **Listen here** mode (private preview). Switch to **Send to chat**
+after enabling **Voice-chat setup**. Click a pad again to stop; **Escape** or the red
+**Stop all** button stops every clip and cancels queued pad triggers.
+
+Turn on **Hear sent sounds** and choose your headphones under **Hear through** to hear
+each clip while sending it to Discord or your game. This also works with global hotkeys.
+The headphone copy follows the clip's effects and loop setting. Pressing Send again,
+Stop, or disabling chat output stops both copies. Your microphone is not played back.
+Enabling this option or changing headphones takes effect on the next sound; disabling
+it stops headphone copies immediately without stopping chat playback. The choice is saved.
+If headphones disconnect, sending continues and the app reports the playback problem.
+
+- **Reaction pack** adds six original synthesized sounds: Air horn, Fail slide, Censor beep,
+  Level up, Crickets and Suspense. Adding it again does not duplicate existing pack sounds.
+- Drop several audio files onto the board or choose **Add sounds**. A bad file does not stop
+  the rest of the batch; failures are listed by filename.
+- Search, star favorites, or use **Random** to play from the currently visible sounds.
+- With the soundboard open, **1–9** play the visible pads in the selected mode. Typing in
+  fields does not trigger sounds. Global Ctrl+Alt shortcuts always send to chat.
+- Clip edits show **Saving / Saved / Not saved**. Failed recording saves can be retried;
+  **Discard capture** releases an unusable capture while retaining its original file.
+
+Open **Soundboard** in the sidebar. Import WAV, MP3, M4A, AAC, FLAC, AIFF or WMA
+(supported Windows codecs, maximum 25 MB / 2 minutes per file), or **Record audio** from
+the output where you hear people. **Stop & save clip** adds the recording to the board.
+Capture includes everything playing on that output; it does not separate individual voices.
+Recording stops at two minutes; press **Stop & save clip** to keep it. A silent output may
+produce no usable samples. Original imported and captured files stay in `soundboard-data/`.
+
+- Select **Edit** on a pad to rename, trim, enable **Loop**, or assign Ctrl+Alt+1–9.
+- **Preview** plays on your listening device. **Send** plays into the configured voice-chat output.
+- A second press toggles that pad off; **Stop all sounds** or Ctrl+Alt+0 stops clips immediately.
+- Pitch (without speed changes), robot, echo, reverb, distortion, telephone filtering and volume
+  change live during playback, including loops. Effects are saved per clip; original audio is retained.
+- **Also apply these live effects to my outgoing mic** affects the microphone in the virtual mix.
+  Selecting another clip or restarting the output resets this additional mic effect rack.
+- Enable **Global hotkeys** for shortcuts outside the window. Mic Control must remain running
+  (the tray is fine). Voice-chat output must be enabled for hotkeys to send clips.
+
+For voice chat, choose a virtual playback endpoint and your physical microphone, then enable output.
+Select the matching virtual **recording** endpoint in Discord/FiveM/your game. For example,
+VB-CABLE playback is **CABLE Input**, and the input selected in Discord is **CABLE Output**.
+The physical microphone keeps its existing Equalizer APO processing. Routing is off after a restart
+and never changes Windows defaults automatically. Capture can run while your microphone stays live:
+choose your listening headphones as the capture source, separate from the outgoing virtual cable.
+Use headphones for preview.
+
+The native helper uses NAudio 2.2.1 (MIT; license in `soundboard/lib/NAudio-LICENSE.txt`).
+Build offline with `dotnet publish soundboard/Soundboard.csproj -c Release -o soundboard/bin`.
+Run DSP checks with `soundboard/bin/MicSoundboard.exe --selftest`, and library/API checks with
+`python -m unittest discover -s tools -p test_soundboard.py -v`.
 
 ## Plugins
 
@@ -60,4 +187,20 @@ Fonts: Lexend, SIL Open Font License (`fonts/OFL.txt`).
 - `chain.py`: settings and the Equalizer APO config it generates
 - `index.html`: the app UI
 - `monitor/`, `tray/`: the native monitor and tray icon (.NET 9; `dotnet publish -c Release -o bin`)
-- `tools/selftest.py`, `tools/stresstest.py`: tests (they swap Equalizer APO's config for a few seconds)
+- `tools/selftest.py`, `tools/stresstest.py`: tests through Equalizer APO's own engine (`Benchmark.exe`).
+  The config under test only reaches the Benchmark device (`tools/apobench.py`): your mic keeps its
+  processing while they run, the Sound modes pause, and `config.txt` is restored afterwards.
+- `tools/balance.py`: measures every built-in preset on speech through the real engine (`--fit` prints
+  the makeup that puts each one on target, `--check` fails when one drifts more than 1 LU).
+- `python -m unittest discover -s tools -p test_regressions.py -v`: regression checks for settings recovery
+  and backup, effect IDs, persistence, routing state, API validation, the single-instance lock and the
+  watchdog. These use temporary folders and do not touch the live microphone.
+- Only one engine runs per port (a named mutex plus an exclusive socket). `settings.backup.json` is the
+  last settings file that loaded fine and is used automatically when `settings.json` is damaged.
+- For an isolated UI test, set `MICCONTROL_HOME` and `MICCONTROL_APO_CONFIG` to temporary folders, then run `python server.py --no-window --no-tray --port 47827`.
+- With that server open in a Playwright CLI session: `playwright-cli run-code --filename tools/ui_smoke.js` checks layouts, saving, failed/delayed requests, tray state and keyboard access. `tools/audio_smoke.js` checks the meter and recording with synthetic audio, including missing-device and playback errors.
+- Soundboard UI checks: `tools/soundboard_smoke.js` and `tools/soundboard_easy_smoke.js` run
+  against isolated port 47827. The latter uses `output/soundboard-tone.wav` (valid audio),
+  `output/soundboard-broken.wav` (invalid audio) and `output/soundboard-wrong.txt` (unsupported format).
+  `tools/soundboard_audio_check.py` verifies synthetic playback, live pitch, capture and stop
+  through the installed VB-CABLE / AudioRelay devices without recording a physical mic.

@@ -1,0 +1,2 @@
+# cmd.exe needs CRLF: with Unix line endings 'goto' and labels can silently misfire
+*.bat text eol=crlf

@@ -9,6 +9,7 @@ import copy
 import ctypes
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -23,8 +24,11 @@ import winreg
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit, parse_qs
 
 import chain
+import player
+import soundboard
 
 APP_DIR = Path(__file__).resolve().parent
 # MICCONTROL_HOME / MICCONTROL_APO_CONFIG let a test copy run against throwaway folders instead of the
@@ -33,28 +37,41 @@ DATA_DIR = Path(os.environ.get("MICCONTROL_HOME") or APP_DIR)
 APO_CONFIG_OVERRIDE = os.environ.get("MICCONTROL_APO_CONFIG")
 STATE_FILE = DATA_DIR / "settings.json"
 LOG_FILE = DATA_DIR / "mic-control.log"
-CODE_FILES = (Path(__file__).resolve(), APP_DIR / "index.html", APP_DIR / "chain.py")
+CODE_FILES = (Path(__file__).resolve(), APP_DIR / "index.html", APP_DIR / "chain.py", APP_DIR / "player.py")
+SOUNDBOARD_FILES = (APP_DIR / 'soundboard.py', APP_DIR / 'soundboard' / 'bin' / 'MicSoundboard.dll')
 PORT = 47820
 URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
+PAGES = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"),
+         "/player": ("player.html", "text/html; charset=utf-8"),
+         "/soundboard.js": ("soundboard.js", "text/javascript; charset=utf-8"),
+         "/soundboard.css": ("soundboard.css", "text/css; charset=utf-8")}
+PAGE_FILES = ("index.html", "soundboard.js", "soundboard.css")  # the window reloads itself when one of these changes
 MIME = {".woff2": "font/woff2", ".ttf": "font/ttf", ".svg": "image/svg+xml", ".png": "image/png"}
+PLAYER_TITLE = "Sound Modes Player"
+PLAYER_HOLD = 15  # seconds the live sound mode stays paused after the player's last "still playing"
 
 HKLM = winreg.HKEY_LOCAL_MACHINE
 APO_KEY = r"SOFTWARE\EqualizerAPO"
 CAPTURE_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
+RENDER_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
 PKEY_ENDPOINT_NAME = "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
 PKEY_ADAPTER_NAME = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
 PKEY_DEVICE_FORMAT = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0"  # shared-mode WAVEFORMATEX(TENSIBLE) blob
 
-# config.txt gets two managed blocks: one before the user's own lines that keeps them (e.g. a Peace
-# headphone EQ set to "Device: all") off the mic, and one after them that pulls in the mic chain.
+# config.txt gets managed blocks: one before the user's own lines that keeps them (e.g. a Peace
+# headphone EQ set to "Device: all") off the mic, and after them one that pulls in the mic chain and one
+# that pulls in the Sound modes for the outputs (post-mix, so they can never touch the mic).
 MARK_BEGIN = "# >>> Mic Control"
 MARK_END = "# <<< Mic Control"
 MIC_SUBDIR = "MicControl"
 INCLUDE_LINE = rf"Include: {MIC_SUBDIR}\mic.txt"
+SOUND_INCLUDE_LINE = rf"Include: {MIC_SUBDIR}\sound.txt"
+SOUND_SUBDIR = "sound"  # the sound modes' own plugin copies (see chain.SOUND_FILES)
 MAX_PRESETS = 60
 MAX_BODY = 262144  # the biggest real request (8 effects with every control) is ~20 KB
+MAX_RESTORE = 4 << 20  # a backup file holds up to 120 presets
 RELOAD_GAP = 0.3  # seconds between Equalizer APO reloads, at least
 MONITOR_EXE = APP_DIR / "monitor" / "bin" / "MicMonitor.exe"
 TRAY_EXE = APP_DIR / "tray" / "bin" / "MicTray.exe"
@@ -65,7 +82,7 @@ LOCK_STUCK_AFTER = 20   # seconds the settings may be held before the engine cou
 MONITOR_MODES = ("auto", "exclusive", "shared")
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 MONITOR_ERRORS = {  # Windows audio errors the monitor can hit, in words
-    "0x8007054F": "Windows can't open the Focusrite right now (its driver is stuck). Unplug it and plug it back in, or restart the PC.",
+    "0x8007054F": "Windows can't open your audio interface right now (its driver is stuck). Unplug it and plug it back in, or restart the PC.",
     "0x88890004": "The mic or output went away (unplugged or switched off). It reconnects by itself when it's back.",
     "0x8889000A": "Another app has the output to itself. Pick another output or close that app.",
     "0x88890008": "That output doesn't accept this format. Pick Shared mode or another output.",
@@ -83,17 +100,57 @@ def log(msg):
 
 
 def write_atomic(path, text):
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\r\n")
-    # Equalizer APO re-reads its config the moment the folder changes, and while it has the file
-    # open Windows refuses the replace. That lasts milliseconds, so retry for up to a second.
-    for _ in range(40):
+    # The temp name carries the process id: two engines (or a test copy) can never trip over each other's file.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8", newline="\r\n")
+        # Equalizer APO re-reads its config the moment the folder changes, and while it has the file
+        # open Windows refuses the replace. That lasts milliseconds, so retry for up to a second.
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(0.025)
+        os.replace(tmp, path)
+    finally:
         try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            time.sleep(0.025)
-    os.replace(tmp, path)
+            tmp.unlink(missing_ok=True)  # only still there when the write failed
+        except OSError:
+            pass
+
+
+def load_settings():
+    """(settings, restored): settings.json, or the last copy that loaded fine when the file is damaged
+    (power cut or full disk mid-write, a hand edit). A damaged file is kept next to it, never overwritten."""
+    backup = STATE_FILE.with_name("settings.backup.json")  # the last settings.json that loaded fine
+    for path in (STATE_FILE, backup):
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict):
+                raise ValueError("not a settings object")
+        except (OSError, ValueError) as e:
+            if path == STATE_FILE:
+                broken = STATE_FILE.with_name(f"settings.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
+                try:
+                    shutil.copyfile(STATE_FILE, broken)
+                except OSError:
+                    pass
+                log(f"settings.json unreadable ({e}); kept a copy as {broken.name}")
+            else:
+                log(f"the settings backup is unreadable too ({e}); starting fresh")
+            continue
+        if path == STATE_FILE:
+            try:
+                shutil.copyfile(STATE_FILE, backup)  # this one loads: it is the new last good copy
+            except OSError:
+                pass
+            return data, False
+        log("restored the settings from settings.backup.json")
+        return data, True
+    return {}, False
 
 
 def file_hash(path):
@@ -110,6 +167,24 @@ def code_version(path):
         return hashlib.sha1(path.read_bytes()).hexdigest()[:12]
     except OSError:
         return None
+
+
+def page_version():
+    return "|".join(code_version(APP_DIR / name) or "-" for name in PAGE_FILES)
+
+
+def diagnostics():
+    """The end of the log plus what's installed where: what someone helping you would ask for first."""
+    try:
+        with LOG_FILE.open("rb") as f:
+            f.seek(max(0, LOG_FILE.stat().st_size - 24000))
+            tail = f.read().decode("utf-8", "replace").splitlines()[-150:]
+    except OSError:
+        tail = []
+    return {"log": "\n".join(tail), "python": sys.version.split()[0], "engine": app.engine_version,
+            "apoInstall": str(app.install_dir or ""), "apoConfig": str(app.config_dir or ""),
+            "monitorExe": MONITOR_EXE.exists(), "trayExe": TRAY_EXE.exists(), "tray": tray.alive(),
+            "ffmpeg": bool(shutil.which("ffmpeg"))}
 
 
 def key_mtime(subkey):
@@ -135,7 +210,7 @@ def apo_paths():
             config = winreg.QueryValueEx(k, "ConfigPath")[0]
         return Path(install), Path(APO_CONFIG_OVERRIDE or config)
     except OSError:
-        return None, None
+        return None, Path(APO_CONFIG_OVERRIDE) if APO_CONFIG_OVERRIDE else None
 
 
 def apo_device_ids():
@@ -156,10 +231,23 @@ def apo_device_ids():
 
 
 def capture_devices():
+    devices = endpoints(CAPTURE_KEY)
+    devices.sort(key=lambda d: ("focusrite" not in d["adapter"].lower(), d["name"].lower()))
+    return devices
+
+
+def playback_devices():
+    """Active outputs, with whether Equalizer APO is attached (only those get the Sound modes)."""
+    devices = endpoints(RENDER_KEY)
+    devices.sort(key=lambda d: (not d["apo"], d["adapter"].lower(), d["name"].lower()))
+    return devices
+
+
+def endpoints(key):
     attached = apo_device_ids()
     devices = []
     try:
-        root = winreg.OpenKey(HKLM, CAPTURE_KEY)
+        root = winreg.OpenKey(HKLM, key)
     except OSError:
         return devices
     with root:
@@ -190,7 +278,6 @@ def capture_devices():
             devices.append({"id": gid, "name": name, "adapter": re.sub(r"^\d+-\s*", "", adapter),
                             "apo": gid in attached, "apoKey": rf"{APO_KEY}\Child APOs\{guid}",
                             "channels": channels, "rate": rate})
-    devices.sort(key=lambda d: ("focusrite" not in d["adapter"].lower(), d["name"].lower()))
     return devices
 
 
@@ -198,13 +285,47 @@ def device_pattern(dev):
     if not dev:
         return "MicControl-no-device-selected"
     # Equalizer APO matches when every word appears in the device name + connection name.
-    return f"{dev['adapter']} {dev['name']}".replace(";", " ")
+    return re.sub(r"[;\r\n]", " ", f"{dev['adapter']} {dev['name']}")
+
+
+HOTKEY_MODS = ("ctrl", "alt", "shift", "win")
+HOTKEY_KEY = re.compile(r"^(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4])|pause|scrolllock|insert|home|end|pageup|pagedown)$")
+
+
+def clean_hotkey(raw):
+    """A global shortcut as "ctrl+alt+m" (modifiers in a fixed order), or None when it isn't a safe one.
+    At least Ctrl, Alt or Win is required, so a shortcut can never swallow a plain letter while typing."""
+    if not isinstance(raw, str):
+        return None
+    parts = [p.strip() for p in raw.lower().split("+") if p.strip()]
+    mods = {p for p in parts if p in HOTKEY_MODS}
+    keys = [p for p in parts if p not in HOTKEY_MODS]
+    if len(keys) != 1 or not HOTKEY_KEY.match(keys[0]) or not mods & {"ctrl", "alt", "win"}:
+        return None
+    return "+".join([m for m in HOTKEY_MODS if m in mods] + keys)
+
+
+def clean_level(raw):
+    """What Auto level measured: {speech, noise, peak (dBFS), gain (dB), when}. None unless complete."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key, lo, hi in (("speech", -90, 0), ("noise", -120, 0), ("peak", -90, 6), ("gain", -12, 24)):
+        v = chain._clamp_number(raw.get(key), lo, hi, precision=1)
+        if v is None:
+            return None
+        out[key] = v
+    out["when"] = str(raw.get("when") or time.strftime("%Y-%m-%d %H:%M"))[:16]
+    return out
 
 
 def clamp_volume(v, fallback=1.0):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         return fallback  # junk never jumps the volume up
-    return min(1.5, max(0.0, float(v)))
+    try:
+        return min(1.5, max(0.0, float(v))) if math.isfinite(v) else fallback
+    except OverflowError:
+        return fallback
 
 
 class Monitor:
@@ -226,23 +347,36 @@ class Monitor:
         self.retry_at = 0
         self.outputs = []
         self.outputs_at = 0
+        self.listing = False
         self.lock = threading.Lock()
 
     def settings(self):
         return {"output": self.output, "volume": self.volume, "mode": self.mode}
 
     def list_outputs(self, max_age=10):
+        """The outputs Windows has right now. Asking Windows means starting MicMonitor.exe, so the answer is
+        cached and refreshed in the background: nothing that holds the settings ever waits for it (only the
+        very first call does, once)."""
         if time.time() - self.outputs_at > max_age and MONITOR_EXE.exists():
-            try:
-                out = subprocess.run([str(MONITOR_EXE), "--list"], capture_output=True, text=True, timeout=5,
-                                     creationflags=NO_WINDOW).stdout
-                found = json.loads(out)
-                if isinstance(found, list):
-                    self.outputs = found
-            except (OSError, ValueError, subprocess.SubprocessError) as e:
-                log(f"couldn't list outputs: {e}")
-            self.outputs_at = time.time()
+            if not self.outputs_at:
+                self._list()
+            elif not self.listing:
+                self.listing = True
+                threading.Thread(target=self._list, daemon=True, name="list-outputs").start()
         return self.outputs
+
+    def _list(self):
+        try:
+            out = subprocess.run([str(MONITOR_EXE), "--list"], capture_output=True, text=True, timeout=5,
+                                 creationflags=NO_WINDOW).stdout
+            found = json.loads(out)
+            if isinstance(found, list):
+                self.outputs = [o for o in found if isinstance(o, dict) and isinstance(o.get("id"), str)]
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            log(f"couldn't list outputs: {e}")
+        finally:
+            self.outputs_at = time.time()
+            self.listing = False
 
     def target(self, capture_guid):
         """What the process should run with right now: (capture id, output id, exclusive)."""
@@ -272,10 +406,13 @@ class Monitor:
                 self.proc = None
                 if want and self.running_for == want:
                     self.failures += 1
-                    self.retry_at = time.time() + min(30, 2 ** self.failures)
-                    log(f"monitor stopped: {self.error or 'exited'}; retrying in {min(30, 2 ** self.failures)} s")
+                    delay = min(30, 2 ** min(self.failures, 5))
+                    self.retry_at = time.time() + delay
+                    log(f"monitor stopped: {self.error or 'exited'}; retrying in {delay} s")
             if self.on and not MONITOR_EXE.exists():
                 self.error = "The monitor program is missing (monitor\\bin\\MicMonitor.exe)."
+            elif self.on and not capture_guid:
+                self.error = "Choose a connected microphone in Settings."
             if want and time.time() >= self.retry_at:
                 self._start(want)
 
@@ -350,6 +487,7 @@ class TrayIcon:
         self.proc = None
         self.failures = 0
         self.retry_at = 0
+        self.started_at = 0
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -358,11 +496,13 @@ class TrayIcon:
         if self.alive() or not TRAY_EXE.exists() or time.time() < self.retry_at:
             return
         if self.proc is not None:
-            self.failures += 1
+            # A tray icon that keeps dying is retried ever more slowly; one that ran fine for a while starts over.
+            self.failures = self.failures + 1 if time.time() - self.started_at < 60 else 1
             self.retry_at = time.time() + min(60, 2 ** self.failures)
             log("tray icon exited, starting it again")
             self.proc = None
             return
+        self.started_at = time.time()
         try:
             # it reads stdin until it closes, so it exits with this process, however this process ends
             self.proc = subprocess.Popen([str(TRAY_EXE), "--port", str(PORT)], stdin=subprocess.PIPE,
@@ -430,17 +570,19 @@ def audio_crashes(since):
     return found
 
 
-def show_existing_window():
-    """Bring back the Mic Control window (also one hidden in the tray). False if there is none."""
+def show_existing_window(wanted="Mic Control"):
+    """Bring back the Mic Control (or player) window, also one hidden in the tray. False if there is none."""
     user32 = ctypes.windll.user32
     found = []
     proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def check(h, _):
         title, cls = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
-        user32.GetWindowTextW(ctypes.c_void_p(h), title, 256)
         user32.GetClassNameW(ctypes.c_void_p(h), cls, 256)
-        if title.value == "Mic Control" and cls.value.startswith("Chrome_WidgetWin"):
+        if not cls.value.startswith("Chrome_WidgetWin"):
+            return True  # do not send WM_GETTEXT to unrelated in-process helper windows
+        user32.GetWindowTextW(ctypes.c_void_p(h), title, 256)
+        if title.value == wanted:
             found.append(h)
             return False
         return True
@@ -449,8 +591,8 @@ def show_existing_window():
     if not found:
         return False
     h = ctypes.c_void_p(found[0])
-    user32.ShowWindow(h, 5)   # SW_SHOW
-    user32.ShowWindow(h, 9)   # SW_RESTORE
+    user32.ShowWindowAsync(h, 5)   # a hung browser must not block the engine
+    user32.ShowWindowAsync(h, 9)
     user32.SetForegroundWindow(h)
     return True
 
@@ -494,41 +636,45 @@ class MicControl:
     def __init__(self):
         self.lock = WatchedLock()
         self.lib = chain.Library()
-        data = {}
-        if STATE_FILE.exists():
-            try:
-                data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-                if not isinstance(data, dict):
-                    raise ValueError("not a settings object")
-            except (OSError, ValueError) as e:
-                # keep the damaged file instead of overwriting the user's presets on the next save
-                broken = STATE_FILE.with_name(f"settings.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
-                try:
-                    shutil.copyfile(STATE_FILE, broken)
-                except OSError:
-                    pass
-                log(f"settings.json unreadable ({e}); kept a copy as {broken.name}, starting fresh")
-                data = {}
+        data, restored = load_settings()
+        # shown once in the window, then dismissed
+        self.notice = "Your settings file was damaged. Mic Control restored the last good copy." if restored else None
         self.applied = chain.sanitize(data.get("applied"), self.lib)
         self.current = copy.deepcopy(self.applied)
         self.builtin = chain.builtin_presets(self.lib)
         self.builtin_guitar = chain.builtin_guitar_presets(self.lib)
-        self.presets = {str(k)[:40]: chain.sanitize(v, self.lib) for k, v in (data.get("presets") or {}).items()
+        saved_presets = data.get("presets") if isinstance(data.get("presets"), dict) else {}
+        self.presets = {str(k)[:40]: chain.sanitize(v, self.lib) for k, v in list(saved_presets.items())[:MAX_PRESETS]
                         if str(k)[:40] not in self.builtin}
         self.guitar_presets = {}
-        for k, v in (data.get("guitarPresets") or {}).items():
+        saved_guitar = data.get("guitarPresets") if isinstance(data.get("guitarPresets"), dict) else {}
+        for k, v in list(saved_guitar.items())[:MAX_PRESETS]:
             if str(k)[:40] not in self.builtin_guitar:
                 self.guitar_presets[str(k)[:40]] = chain.sanitize({"route": "guitar", "guitar": v}, self.lib)["guitar"]
-        self.device_id = data.get("device")
+        self.device_id = data.get("device") if isinstance(data.get("device"), str) else None
         # name/adapter of the chosen mic, kept so a brief USB dropout doesn't turn the config into "no device"
         info = data.get("deviceInfo")
-        self.device_info = info if isinstance(info, dict) and info.get("id") == self.device_id else None
+        self.device_info = info if (isinstance(info, dict) and info.get("id") == self.device_id
+            and all(isinstance(info.get(k), str) for k in ("id", "name", "adapter"))) else None
         self.monitor = Monitor(data.get("monitor"))
         # crash guard: plugins that crashed the audio service, switched off until the user turns them back on
         guard = data.get("crashGuard") if isinstance(data.get("crashGuard"), dict) else {}
         self.crashed = {pid: str(v)[:40] for pid, v in guard.items() if self.lib.has(pid)}
         self.lib.disabled = set(self.crashed)
         self.crash_checked = time.time()
+        self.crashes_seen = set()  # (time, module) already handled: the log is read with a few seconds of overlap
+        # global shortcut that mutes the mic from any app (registered by the tray icon), e.g. "ctrl+alt+m"
+        self.mute_hotkey = clean_hotkey(data.get("muteHotkey")) or ""
+        self.hotkey_ok = None      # None = not registered yet, True/False = what the tray reported
+        # Auto level: what the last voice check measured (shown in the app; None = never checked)
+        self.level = clean_level(data.get("level"))
+        # Sound modes: one mode for every output Equalizer APO is attached to; kept on when the app closes
+        self.sound = chain.sound_mode(data.get("soundMode"))
+        self.sound_crash = data.get("soundCrash") if isinstance(data.get("soundCrash"), str) else None
+        self.last_sound_text = None
+        self.outputs = []
+        self.hold_until = 0.0   # the player is playing: live sound mode paused (so nothing is processed twice)
+        self.held = False
         self.bypass = False
         self.error = None
         self.last_text = None   # what mic.txt holds now; identical writes are skipped
@@ -540,12 +686,13 @@ class MicControl:
         self.closing_at = None
         self.restart_requested = False
         self.quit_requested = False
-        self.engine_version = "|".join(code_version(p) or "-" for p in (CODE_FILES[0], CODE_FILES[2]))
+        self.engine_version = current_engine_version()
         self.refresh_devices()
 
     # ----- devices -------------------------------------------------------
     def refresh_devices(self):
         self.devices = capture_devices()
+        self.outputs = playback_devices()
         if not self.device_id and self.devices:
             self.device_id = self.devices[0]["id"]  # first run: pick the Focusrite (sorted first)
 
@@ -568,6 +715,39 @@ class MicControl:
     @property
     def plugin_dir(self):
         return self.config_dir / MIC_SUBDIR / "plugins" if self.config_dir else None
+
+    @property
+    def sound_file(self):
+        return self.config_dir / MIC_SUBDIR / "sound.txt" if self.config_dir else None
+
+    @property
+    def sound_plugin_dir(self):
+        return self.config_dir / MIC_SUBDIR / SOUND_SUBDIR if self.config_dir else None
+
+    def sound_plugins_ok(self):
+        d = self.sound_plugin_dir
+        return bool(d) and all((d / dst).exists() for pid, dst in chain.SOUND_FILES.items() if chain.sound_source(self.lib, pid))
+
+    def install_sound_plugins(self):
+        """The Sound modes load their own renamed copies, so a crash report names them and never the mic's."""
+        target = self.sound_plugin_dir
+        if not target:
+            return
+        target.mkdir(parents=True, exist_ok=True)
+        for pid, name in chain.SOUND_FILES.items():
+            source = chain.sound_source(self.lib, pid)
+            if not source:
+                continue
+            src, dst = APP_DIR / "plugins" / source, target / name
+            if not src.exists():
+                continue
+            if dst.exists() and dst.stat().st_size == src.stat().st_size and file_hash(dst) == file_hash(src):
+                continue
+            try:
+                shutil.copyfile(src, dst)
+                log(f"installed {dst.name}")
+            except OSError as e:
+                log(f"couldn't update {dst.name} yet: {e}")
 
     def plugins_ok(self):
         d = self.plugin_dir
@@ -598,7 +778,8 @@ class MicControl:
             text = (self.config_dir / "config.txt").read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             return False
-        return INCLUDE_LINE.lower() in text.lower()
+        low = text.lower()
+        return INCLUDE_LINE.lower() in low and SOUND_INCLUDE_LINE.lower() in low
 
     def hook(self):
         """Insert the managed blocks into config.txt, keeping everything else the user has."""
@@ -619,7 +800,9 @@ class MicControl:
                 kept.append(line)
         body = "\n".join(kept).strip("\n")
         head = [f"{MARK_BEGIN}: keep the lines below off the mic >>>", "Stage: post-mix", f"{MARK_END} <<<"]
-        tail = [f"{MARK_BEGIN}: mic chain >>>", "Device: all", "Stage: capture", INCLUDE_LINE, f"{MARK_END} <<<"]
+        tail = [f"{MARK_BEGIN}: mic chain >>>", "Device: all", "Stage: capture", INCLUDE_LINE, f"{MARK_END} <<<",
+                f"{MARK_BEGIN}: sound modes for your outputs >>>", "Device: all", "Stage: post-mix", SOUND_INCLUDE_LINE,
+                f"{MARK_END} <<<"]
         out = "\n".join(head) + "\n" + (body + "\n" if body else "") + "\n".join(tail) + "\n"
         write_atomic(cfg, out)
         log("hooked config.txt")
@@ -654,11 +837,63 @@ class MicControl:
             self.error = f"Couldn't write the mic config: {e}"
             log(self.error + "\n" + traceback.format_exc())
 
-    def check_crashes(self):
+    def write_sound(self):
+        """Write sound.txt for the current Sound mode (identical writes skipped: each one reloads every plugin)."""
+        if not self.sound_file:
+            return
+        try:
+            text = chain.render_sound(self.lib, "off" if self.held else self.sound, self.sound_plugin_dir)
+            while self.lib.failures:
+                log("plugin state failed, using its defaults: " + self.lib.failures.pop())
+            if text == self.last_sound_text and self.sound_file.exists():
+                return
+            wait = self.last_write + RELOAD_GAP - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)  # rare (a mode click), so simply keep reloads apart
+            self.sound_file.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(self.sound_file, text)
+            self.last_sound_text, self.last_write = text, time.monotonic()
+        except Exception as e:  # noqa: BLE001 - surface any failure in the app instead of dying
+            self.error = f"Couldn't write the sound mode: {e}"
+            log(self.error + "\n" + traceback.format_exc())
+
+    def hold_sound(self, on):
+        """While the player plays, the live sound mode pauses: the player's versions are already processed."""
+        self.hold_until = time.monotonic() + PLAYER_HOLD if on else 0.0
+        if bool(on) != self.held:
+            self.held = bool(on)
+            self.write_sound()
+
+    def check_hold(self):
+        if self.held and time.monotonic() > self.hold_until:
+            self.held = False
+            self.write_sound()
+
+    def set_sound(self, mode):
+        mode = chain.sound_mode(mode)
+        if mode != self.sound:
+            log(f"sound mode {self.sound} -> {mode}")
+        self.sound = mode
+        self.write_sound()
+        self.save()
+
+    def find_crashes(self):
+        """New crashes of the Windows audio service. Reading the Windows log can take a moment, so this runs
+        without the settings lock; the log is read with a few seconds of overlap and repeats are dropped."""
+        since, self.crash_checked = self.crash_checked, time.time()
+        fresh = [c for c in audio_crashes(since - 5) if c not in self.crashes_seen]
+        self.crashes_seen = {c for c in self.crashes_seen if c[0] > since - 60} | set(fresh)
+        return fresh
+
+    def check_crashes(self, crashes=None):
         """Crash guard: if a bundled plugin crashed the Windows audio service, switch it off so the sound
         can't keep breaking; the rest of the chain keeps working. Called every CRASH_CHECK_EVERY seconds."""
-        since, self.crash_checked = self.crash_checked, time.time()
-        for when, module in audio_crashes(since - 5):
+        for when, module in self.find_crashes() if crashes is None else crashes:
+            if module.lower() in {f.lower() for f in chain.SOUND_FILES.values()}:
+                log(f"Windows audio crashed in {module} (Sound modes); switching the sound mode off")
+                self.sound_crash = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
+                self.set_sound("off")
+                continue
             pid = self.lib.pid_for_file(module)
             log(f"Windows audio crashed in {module} at {time.strftime('%H:%M:%S', time.localtime(when))}"
                 + (f"; switching {pid} off" if pid and pid not in self.crashed else ""))
@@ -687,6 +922,14 @@ class MicControl:
                 log("plugins missing, reinstalling")
                 self.install_plugins()
                 self.last_text = None
+            if not self.sound_plugins_ok():
+                log("sound mode plugins missing, reinstalling")
+                self.install_sound_plugins()
+                self.last_sound_text = None
+            if not self.sound_file.exists():
+                self.last_sound_text = None
+            if self.last_sound_text is None:
+                self.write_sound()
             if not self.mic_file.exists():
                 self.last_text = None
             if self.last_text is None:
@@ -698,19 +941,71 @@ class MicControl:
     def save(self):
         data = {"applied": self.applied, "presets": self.presets, "guitarPresets": self.guitar_presets,
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
-                "crashGuard": self.crashed}
+                "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
+                "muteHotkey": self.mute_hotkey, "level": self.level}
         write_atomic(STATE_FILE, json.dumps(data, indent=1))
+
+    def export(self):
+        """Everything worth keeping, as one file the user can save and restore (also on another PC)."""
+        return {"app": "Mic Control", "format": 1, "saved": time.strftime("%Y-%m-%d %H:%M"),
+                "applied": self.applied, "presets": self.presets, "guitarPresets": self.guitar_presets}
+
+    def restore(self, data):
+        """Take a backup made by export(): its presets are added (same name = replaced), and its sound becomes
+        an unapplied preview, so nothing is lost until the user clicks Apply. Returns how many presets came in."""
+        if not isinstance(data, dict) or data.get("app") != "Mic Control":
+            raise ValueError("That isn't a Mic Control backup file.")
+        stores = {"presets": dict(self.presets), "guitarPresets": dict(self.guitar_presets)}  # all or nothing
+        count = 0
+        for key, builtin in (("presets", self.builtin), ("guitarPresets", self.builtin_guitar)):
+            incoming = data.get(key) if isinstance(data.get(key), dict) else {}
+            for name, settings in incoming.items():
+                name = str(name).strip()[:40]
+                if not name or name in builtin or not isinstance(settings, dict):
+                    continue
+                if name not in stores[key] and len(stores[key]) >= MAX_PRESETS:
+                    raise ValueError("That's a lot of presets. Delete a few first.")
+                stores[key][name] = (chain.sanitize({"route": "guitar", "guitar": settings}, self.lib)["guitar"] if key == "guitarPresets"
+                                     else chain.sanitize(settings, self.lib))
+                count += 1
+        self.presets, self.guitar_presets = stores["presets"], stores["guitarPresets"]
+        if isinstance(data.get("applied"), dict):
+            new = chain.sanitize(data["applied"], self.lib)
+            # the switches that act like hardware stay as they are (see /api/mixer)
+            new["mute"], new["route"] = self.current["mute"], self.current["route"]
+            new["guitar"]["mute"], new["guitar"]["on"] = self.current["guitar"]["mute"], self.current["route"] == "guitar"
+            if new["route"] != "guitar" and data["applied"].get("route") in ("in1", "in2", "mix", "stereo"):
+                new["route"] = data["applied"]["route"]
+            self.current, self.bypass = new, False
+            self.write_mic(now=True)
+        self.save()
+        return count
+
+    def sweep_temp_files(self):
+        """Half-written files an engine left behind when it was killed mid-write (power cut, hard kill)."""
+        folders = [STATE_FILE.parent] + ([self.config_dir, self.config_dir / MIC_SUBDIR] if self.config_dir else [])
+        for folder in folders:
+            try:
+                for f in folder.glob("*.tmp"):
+                    if re.fullmatch(r"(settings\.json|mic\.txt|sound\.txt|config\.txt)(\.\d+)?\.tmp", f.name) \
+                            and time.time() - f.stat().st_mtime > 60:
+                        f.unlink()
+            except OSError:
+                pass
 
     def startup(self):
         with self.lock:
+            self.sweep_temp_files()
             if self.config_dir:
                 try:
                     self.install_plugins()
+                    self.install_sound_plugins()
                     self.hook()
                 except OSError as e:
                     self.error = f"Couldn't update Equalizer APO's config folder: {e}"
                     log(self.error)
             self.write_mic(now=True)
+            self.write_sound()
             self.save()  # stores migrated settings in the current format
 
     def finalize(self):
@@ -736,15 +1031,26 @@ class MicControl:
         presets += [{"name": n, "builtin": False, "settings": s} for n, s in sorted(self.presets.items())]
         gpresets = [{"name": n, "builtin": True, "settings": g} for n, g in self.builtin_guitar.items()]
         gpresets += [{"name": n, "builtin": False, "settings": g} for n, g in sorted(self.guitar_presets.items())]
+        outputs = []
+        for o in self.outputs:
+            changed = key_mtime(o["apoKey"]) if o["apo"] else None
+            outputs.append({"id": o["id"], "name": o["name"], "adapter": o["adapter"], "apo": o["apo"],
+                            "channels": o["channels"], "restartNeeded": changed is not None and changed > boot_time()})
         return {
             "engine": self.engine_version,
-            "page": code_version(CODE_FILES[1]),
+            "notice": self.notice,
+            "hotkeys": {"mute": self.mute_hotkey, "ok": self.hotkey_ok, "tray": tray.alive()},
+            "level": self.level,
+            "levelTarget": chain.LEVEL_TARGET,
+            "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs, "crash": self.sound_crash,
+                      "latency": chain.sound_latency_ms(self.lib, self.sound), "plugins": self.sound_plugins_ok()},
+            "page": page_version(),
             "current": self.current,
             "applied": self.applied,
             "dirty": self.current != self.applied,
             "bypass": self.bypass,
-            "latency": chain.chain_latency_ms(self.current, self.lib),
-            "guitarLatency": chain.guitar_latency_ms(self.current, self.lib),
+            "latency": 0 if self.bypass else chain.chain_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
+            "guitarLatency": 0 if self.bypass else chain.guitar_latency_ms(self.current, self.lib),
             "monitor": self.monitor.public(),
             "autostart": autostart_enabled(),
             "crashGuard": [{"id": pid, "name": self.lib.plugins[pid]["name"], "when": when} for pid, when in self.crashed.items()],
@@ -759,13 +1065,23 @@ class MicControl:
                 "restartNeeded": restart_needed,
                 "hooked": self.is_hooked(),
                 "plugins": self.plugins_ok(),
+                "missingPlugins": sorted(({p["file"] for p in self.lib.plugins.values()} | {chain.GATE_DLL, chain.COMP_DLL}) - self.lib.files),
                 "error": self.error,
             },
         }
 
     def handle(self, path, body):
+        if path == '/api/open-window':
+            # Window messaging can hang inside another app. Never hold the audio/settings lock.
+            def reveal():
+                if not show_existing_window():
+                    open_window()
+            threading.Thread(target=reveal, daemon=True, name='show-window').start()
+            return {'ok': True}
         with self.lock:
             if path == "/api/preview":
+                if not isinstance(body.get("settings"), dict):
+                    raise ValueError("Settings must be an object.")
                 new = chain.sanitize(body.get("settings"), self.lib)
                 # Mutes and the guitar switch belong to /api/mixer. A window showing an older state
                 # must not undo them just because a slider moved.
@@ -778,13 +1094,20 @@ class MicControl:
                 self.bypass = False
                 self.write_mic()
                 return {"dirty": self.current != self.applied, "error": self.error,
-                        "latency": chain.chain_latency_ms(self.current, self.lib),
+                        "latency": chain.chain_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000),
                         "guitarLatency": chain.guitar_latency_ms(self.current, self.lib)}
             if path == "/api/apply":
-                self.applied = copy.deepcopy(self.current)
                 self.bypass = False
-                self.write_mic()
-                self.save()
+                self.write_mic(now=True)
+                if self.error:
+                    raise ValueError(self.error)
+                previous = self.applied
+                self.applied = copy.deepcopy(self.current)
+                try:
+                    self.save()
+                except OSError:
+                    self.applied = previous
+                    raise
             elif path == "/api/revert":
                 self.current = copy.deepcopy(self.applied)
                 self.bypass = False
@@ -795,6 +1118,8 @@ class MicControl:
             elif path == "/api/mixer":
                 # Mute buttons and the guitar switch act like hardware switches: live and saved at once,
                 # in both the previewed and the applied sound, without touching other unapplied edits.
+                if body.get("micMute") == "toggle":  # the global shortcut: flips whatever it is right now
+                    body = dict(body, micMute=not self.current["mute"])
                 for s in (self.current, self.applied):
                     if "micMute" in body:
                         s["mute"] = bool(body["micMute"])
@@ -813,6 +1138,8 @@ class MicControl:
                     self.write_mic()
                     self.save()
                     self.monitor.sync(self.device_id)
+                else:
+                    raise ValueError("That microphone is no longer connected. Choose another input.")
             elif path == "/api/monitor":
                 m = self.monitor
                 if "output" in body:
@@ -829,6 +1156,8 @@ class MicControl:
                     self.save()
                 return {"monitor": m.public()}
             elif path == "/api/presets/save":
+                if not isinstance(body.get("settings"), dict):
+                    raise ValueError("Settings must be an object.")
                 name = str(body.get("name", "")).strip()[:40]
                 guitar = body.get("kind") == "guitar"
                 if not name or name in (self.builtin_guitar if guitar else self.builtin):
@@ -842,10 +1171,62 @@ class MicControl:
             elif path == "/api/presets/delete":
                 (self.guitar_presets if body.get("kind") == "guitar" else self.presets).pop(str(body.get("name", "")), None)
                 self.save()
+            elif path == "/api/presets/rename":
+                guitar = body.get("kind") == "guitar"
+                store = self.guitar_presets if guitar else self.presets
+                old, new = str(body.get("name", "")), str(body.get("to", "")).strip()[:40]
+                if old not in store:
+                    raise ValueError("That preset is gone.")
+                if not new or (new != old and (new in store or new in (self.builtin_guitar if guitar else self.builtin))):
+                    raise ValueError("Pick a different preset name.")
+                if new != old:
+                    renamed = {(new if k == old else k): v for k, v in store.items()}
+                    previous = store.copy()
+                    store.clear()
+                    store.update(renamed)
+                    try:
+                        self.save()
+                    except OSError:
+                        store.clear()
+                        store.update(previous)
+                        raise
+            elif path == "/api/restore":
+                previous = (self.presets, self.guitar_presets, self.current, self.bypass)
+                try:
+                    count = self.restore(body.get("data"))
+                except (OSError, ValueError):
+                    self.presets, self.guitar_presets, self.current, self.bypass = previous
+                    raise
+                return dict(self.snapshot(), restored=count)
+            elif path == "/api/hotkey":
+                raw = body.get("mute")
+                combo = "" if raw in ("", None) else clean_hotkey(raw)
+                if combo is None:
+                    raise ValueError("Use Ctrl, Alt or Win together with a letter, a digit or an F key.")
+                if combo and re.fullmatch(r"ctrl\+alt\+[0-9]", combo):
+                    raise ValueError("Ctrl + Alt + 0-9 belong to the soundboard. Pick another shortcut.")
+                if combo != self.mute_hotkey:
+                    self.mute_hotkey, self.hotkey_ok = combo, None
+                    self.save()
+            elif path == "/api/hotkey/status":  # the tray icon reports whether Windows gave it the shortcut
+                if body.get("combo") == self.mute_hotkey and isinstance(body.get("ok"), bool):
+                    self.hotkey_ok = body["ok"]
+                return {"ok": True}
+            elif path == "/api/level":
+                level = clean_level(body)
+                if level is None:
+                    raise ValueError("Incomplete level measurement.")
+                self.level = level
+                self.save()
+            elif path == "/api/notice/clear":
+                self.notice = None
             elif path == "/api/hook":
                 self.hook()
                 self.install_plugins()
+                self.install_sound_plugins()
                 self.write_mic(now=True)
+                self.last_sound_text = None
+                self.write_sound()
             elif path == "/api/open-setup":
                 if not self.install_dir:
                     raise ValueError("Equalizer APO is not installed.")
@@ -867,19 +1248,30 @@ class MicControl:
                     self.write_mic(now=True)
                     self.save()
                     log(f"{pid} turned back on")
+            elif path == "/api/sound":
+                if body.get("mode") not in chain.SOUND_MODES:
+                    raise ValueError("Unknown sound mode.")
+                self.set_sound(body["mode"])
+                if self.error:
+                    raise ValueError(self.error)
+            elif path == "/api/player/listen":
+                self.hold_sound(bool(body.get("on")))
+                return {"held": self.held, "mode": self.sound}
+            elif path == "/api/open-player":
+                threading.Thread(target=lambda: show_existing_window(PLAYER_TITLE) or open_window("player"), daemon=True).start()
+                return {"ok": True}
+            elif path == "/api/sound/clear-crash":
+                self.sound_crash = None
+                self.save()
             elif path == "/api/quit":
                 self.quit_requested = True
-                return {"ok": True}
-            elif path == "/api/open-window":
-                if not show_existing_window():
-                    open_window()
                 return {"ok": True}
             elif path == "/api/autostart":
                 set_autostart(bool(body.get("on")))
                 return {"autostart": autostart_enabled()}
             else:
                 return None
-            return self.snapshot(refresh=path in ("/api/device", "/api/hook"))
+            return self.snapshot(refresh=path in ("/api/device", "/api/hook", "/api/sound"))
 
 
 app = None
@@ -887,15 +1279,20 @@ server = None
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def log_message(self, *args):
         pass
 
-    def _send(self, code, payload, ctype="application/json", cache=False):
+    def _send(self, code, payload, ctype="application/json", cache=False, headers=None):
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -909,31 +1306,60 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._trusted():
             return self._send(403, {"error": "forbidden"})
-        if self.path in ("/", "/index.html"):
-            return self._send(200, (APP_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
-        for prefix, folder in STATIC.items():
-            if self.path.startswith(prefix):
-                name = Path(self.path[len(prefix):].split("?")[0]).name  # no folders, no ".."
-                f = folder / name
-                if f.is_file():
-                    return self._send(200, f.read_bytes(), MIME.get(f.suffix, "application/octet-stream"), cache=True)
-                return self._send(404, {"error": "not found"})
-        if self.path == "/api/catalog":
-            return self._send(200, app.lib.public())
-        if self.path == "/api/state":
-            with app.lock:
-                return self._send(200, app.snapshot(refresh=True))
-        if self.path == "/api/debug/threads":  # lock-free: what every engine thread is doing right now
-            frames = sys._current_frames()
-            dump = {t.name: "".join(traceback.format_stack(frames[t.ident])[-6:]) for t in threading.enumerate() if t.ident in frames}
-            return self._send(200, {"lockHeld": app.lock.locked(), "threads": dump})
-        if self.path == "/api/ping":
+        try:
+            self._get(urlsplit(self.path))
+        except (BrokenPipeError, ConnectionError):
+            pass  # the window went away mid-answer
+        except (ValueError, OSError) as e:
+            self._send(400, {"error": str(e)[:300]})
+        except Exception:  # noqa: BLE001 - one bad request must never take a thread down silently
+            log(traceback.format_exc())
+            self._send(500, {"error": "Internal error, see mic-control.log"})
+
+    def _get(self, url):
+        path = url.path
+        if path in PAGES:
+            name, ctype = PAGES[path]
+            return self._send(200, (APP_DIR / name).read_bytes(), ctype)
+        if path == "/api/ping":
             app.last_ping = time.time()
             # the window reloads itself when either version changes
             m = app.monitor.public()
-            return self._send(200, {"ok": True, "engine": app.engine_version, "page": code_version(CODE_FILES[1]),
-                                    "muted": bool(app.current["mute"]), "tray": tray.alive(),
+            return self._send(200, {"ok": True, "engine": app.engine_version, "page": page_version(),
+                                    "muted": bool(app.current["mute"]), "tray": tray.alive(), "soundMode": app.sound, "soundHeld": app.held,
+                                    "muteHotkey": app.mute_hotkey, "hotkeyOk": app.hotkey_ok,
                                     "monitor": {k: m[k] for k in ("on", "running", "status", "error")}})
+        if path == "/api/state":
+            with app.lock:
+                state = app.snapshot(refresh=True)
+            return self._send(200, state)  # sent after the lock is released: a slow reader can't hold the settings
+        if path == "/api/soundboard/state":
+            return self._send(200, board.snapshot(refresh="refresh=1" in url.query))
+        if path == "/api/player/state":
+            return self._send(200, players.state())
+        if path == "/api/catalog":
+            return self._send(200, app.lib.public())
+        if path == "/api/export":  # the backup file ("Back up" in Settings)
+            with app.lock:
+                data = app.export()
+            return self._send(200, json.dumps(data, indent=1).encode(), "application/json",
+                              headers={"Content-Disposition": f'attachment; filename="mic-control-backup-{time.strftime("%Y%m%d")}.json"'})
+        if path == "/api/diagnostics":
+            return self._send(200, diagnostics())
+        if path == "/api/debug/threads":  # lock-free: what every engine thread is doing right now
+            frames = sys._current_frames()
+            dump = {t.name: "".join(traceback.format_stack(frames[t.ident])[-6:]) for t in threading.enumerate() if t.ident in frames}
+            return self._send(200, {"lockHeld": app.lock.locked(), "threads": dump})
+        m = re.match(r"^/player/clip/([0-9a-f]{12})/([a-z]+)\.flac$", path)
+        if m:
+            f = players.file(m.group(1), m.group(2))
+            return self._send(200, f.read_bytes(), "audio/flac", cache=True) if f else self._send(404, {"error": "not found"})
+        for prefix, folder in STATIC.items():
+            if path.startswith(prefix):
+                f = folder / Path(path[len(prefix):]).name  # no folders, no ".."
+                if f.is_file():
+                    return self._send(200, f.read_bytes(), MIME.get(f.suffix, "application/octet-stream"), cache=True)
+                break
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -943,12 +1369,27 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= MAX_BODY:
+        upload = urlsplit(self.path).path == '/api/soundboard/import'
+        limit = soundboard.MAX_UPLOAD if upload else MAX_RESTORE if self.path == "/api/restore" else MAX_BODY
+        if not 0 <= length <= limit:
             self.close_connection = True  # don't read megabytes of junk; drop the connection after answering
             return self._send(413, {"error": "Request too large."})
         try:
+            if upload:
+                filename = parse_qs(urlsplit(self.path).query).get('name', ['clip.wav'])[0]
+                blob = self.rfile.read(length)
+                if len(blob) != length:
+                    raise ValueError('Upload was interrupted.')
+                return self._send(200, board.add_file(filename, blob))
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}
-            result = app.handle(self.path, body if isinstance(body, dict) else {})
+            if not isinstance(body, dict):
+                raise ValueError("Request must be a JSON object.")
+            if self.path.startswith('/api/soundboard/'):
+                result = board.handle(self.path.removeprefix('/api/soundboard/'), body)
+            elif self.path.startswith('/api/player/') and self.path != '/api/player/listen':
+                result = players.handle(self.path.removeprefix('/api/player/'), body)
+            else:
+                result = app.handle(self.path, body)
         except (ValueError, KeyError, OSError, RecursionError, TypeError) as e:
             return self._send(400, {"error": str(e)[:200]})
         except Exception:  # noqa: BLE001
@@ -961,19 +1402,20 @@ class Handler(BaseHTTPRequestHandler):
 
 restart_after_shutdown = False
 monitor_was_on = False
+players = None
 tray = TrayIcon()
 use_tray = False
 
 
 def current_engine_version():
-    return "|".join(code_version(p) or "-" for p in (CODE_FILES[0], CODE_FILES[2]))
+    return "|".join(code_version(p) or "-" for p in (CODE_FILES[0], CODE_FILES[2], CODE_FILES[3], *SOUNDBOARD_FILES))
 
 
 def watchdog():
     """Shut down once the window is gone (closed, or silent for a long time), and restart into the new
     code when it has been updated - right away if nothing is unapplied, otherwise when asked."""
     global restart_after_shutdown
-    last_tick, ticks = time.time(), 0
+    last_tick, ticks, problems = time.time(), 0, 0
     while True:
         time.sleep(1)
         now = time.time()
@@ -981,29 +1423,41 @@ def watchdog():
         if now - last_tick > 10 and app.last_ping:
             app.last_ping = now  # the PC slept: give the window time to wake up and ping again
         last_tick = now
-        # with the tray icon running, a closed window just means "in the tray": keep going
-        closed = app.closing_at and now - app.closing_at > 4 and (app.last_ping or 0) < app.closing_at and not tray.alive()
-        silent = app.last_ping and now - app.last_ping > 180 and not tray.alive()
-        if use_tray:
-            tray.keep()
-        app.monitor.sync(app.device_id)
-        if not app.lock.acquire(timeout=5):
-            continue
+        if app.quit_requested:  # first, and outside everything that could fail: Quit always quits
+            log("quit from the tray")
+            server.shutdown()
+            return
+        restart = False
         try:
-            if ticks % 5 == 0:
-                app.heal()
-            if ticks % CRASH_CHECK_EVERY == 0:
-                app.check_crashes()
-            updated = current_engine_version() != app.engine_version and "-" not in current_engine_version()
-            restart = app.restart_requested or (updated and app.current == app.applied and not app.bypass)
-        finally:
-            app.lock.release()
+            # with the tray icon running, a closed window just means "in the tray": keep going
+            closed = app.closing_at and now - app.closing_at > 4 and (app.last_ping or 0) < app.closing_at and not tray.alive()
+            silent = app.last_ping and now - app.last_ping > 180 and not tray.alive()
+            if use_tray:
+                tray.keep()
+            app.monitor.sync(app.device_id)
+            # reading the Windows crash log can take a moment: do it before taking the settings lock
+            crashes = app.find_crashes() if ticks % CRASH_CHECK_EVERY == 0 else []
+            if app.lock.acquire(timeout=5):
+                try:
+                    if ticks % 5 == 0:
+                        app.heal()
+                    if crashes:
+                        app.check_crashes(crashes)
+                    app.check_hold()
+                    version = current_engine_version()
+                    updated = version != app.engine_version and "-" not in version
+                    restart = app.restart_requested or (updated and app.current == app.applied and not app.bypass)
+                finally:
+                    app.lock.release()
+        except Exception:  # noqa: BLE001 - the watchdog must outlive anything: it repairs, restarts and quits
+            problems += 1
+            if problems <= 5 or problems % 300 == 0:  # the same failure every second must not flood the log
+                log("watchdog problem (carrying on):\n" + traceback.format_exc())
+            continue
         if restart:
             log("restarting into the updated engine")
             restart_after_shutdown = True
-        if app.quit_requested:
-            log("quit from the tray")
-        if closed or silent or restart or app.quit_requested:
+        if closed or silent or restart:
             server.shutdown()
             return
 
@@ -1051,7 +1505,60 @@ def already_running():
         return False
 
 
-def open_window():
+_instance = None  # the mutex handle: held for as long as this process lives
+
+
+def claim_instance():
+    """True when this is the only engine on this port. A named Windows mutex decides it: two engines started
+    in the same instant (a double-click, autostart racing the desktop shortcut) can both find the port free,
+    and Windows would even let both listen on it. The mutex goes away by itself when the process ends."""
+    global _instance
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    handle = k32.CreateMutexW(None, False, f"Local\\MicControl-engine-{PORT}")
+    if not handle:
+        return True  # Windows wouldn't say: the port still decides
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        k32.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    _instance = handle
+    return True
+
+
+def reveal(which=""):
+    """Ask the engine that is already running to bring its window back (maybe hidden in the tray)."""
+    try:
+        urlopen(Request(URL + ("api/open-player" if which else "api/open-window"), data=b"{}", method="POST",
+                        headers={"Host": f"127.0.0.1:{PORT}", "X-Mic-Control": "1"}), timeout=2).close()
+    except OSError:
+        open_window(which)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True         # a hanging request can never keep the engine from exiting
+    allow_reuse_address = False   # on Windows "reuse" would let a second program listen on our port
+
+    def server_bind(self):
+        import socket
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def listen():
+    """Our port. An engine that is being replaced may need a moment to let go of it."""
+    for attempt in range(40):
+        try:
+            return Server(("127.0.0.1", PORT), Handler)
+        except OSError:
+            if attempt == 39:
+                raise
+            time.sleep(0.25)
+
+
+def open_window(page=""):
+    size = "--window-size=1240,820" if page == "player" else "--window-size=1320,900"
     candidates = [
         r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
         r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
@@ -1061,33 +1568,40 @@ def open_window():
     for exe in candidates:
         path = os.path.expandvars(exe)
         if os.path.exists(path):
-            subprocess.Popen([path, f"--app={URL}", "--window-size=1320,900", "--no-first-run",
+            subprocess.Popen([path, f"--app={URL}{page}", size, "--no-first-run",
                               "--no-default-browser-check"])
             return
-    webbrowser.open(URL)
+    webbrowser.open(URL + page)
 
 
 def main():
-    global app, server, PORT, URL, ALLOWED_HOSTS, monitor_was_on, use_tray
+    global app, board, players, server, PORT, URL, ALLOWED_HOSTS, monitor_was_on, use_tray
     if "--port" in sys.argv:  # for running a second copy side by side, e.g. while testing
         PORT = int(sys.argv[sys.argv.index("--port") + 1])
         URL = f"http://127.0.0.1:{PORT}/"
         ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+    which = "player" if "--player" in sys.argv else ""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     if "--wait-pid" in sys.argv:  # taking over from an engine that is restarting
         wait_for_pid(int(sys.argv[sys.argv.index("--wait-pid") + 1]))
     elif already_running():
-        try:  # bring back the window (maybe hidden in the tray) instead of opening a second one
-            urlopen(Request(URL + "api/open-window", data=b"{}", method="POST",
-                            headers={"Host": f"127.0.0.1:{PORT}", "X-Mic-Control": "1"}), timeout=2).close()
-        except OSError:
-            open_window()
+        return reveal(which)  # bring back the window (maybe hidden in the tray) instead of opening a second one
+    for _ in range(60):  # up to 15 s: the engine we replace is on its way out, or another one is still starting
+        if claim_instance():
+            break
+        if "--wait-pid" not in sys.argv and already_running():
+            return reveal(which)
+        time.sleep(0.25)
+    else:
+        log("another Mic Control engine is running but doesn't answer; not starting a second one")
         return
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    board = soundboard.Soundboard(APP_DIR, DATA_DIR)
+    players = player.Player(APP_DIR, DATA_DIR, log)
     app = MicControl()
     app.startup()
     app.monitor.on = "--monitor-on" in sys.argv
-    ThreadingHTTPServer.daemon_threads = True  # a hanging request can never keep the engine from exiting
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=app.monitor.list_outputs, daemon=True, name="list-outputs").start()  # ready before the window asks
+    server = listen()
     log(f"listening on {URL} (engine {app.engine_version})")
     # test copies (--port) run without one unless asked (--tray)
     use_tray = ("--port" not in sys.argv or "--tray" in sys.argv) and "--no-tray" not in sys.argv
@@ -1096,12 +1610,13 @@ def main():
     threading.Thread(target=watchdog, daemon=True).start()
     threading.Thread(target=stall_guard, daemon=True).start()
     if "--no-window" not in sys.argv:
-        open_window()
+        open_window("player" if "--player" in sys.argv else "")
     try:
         server.serve_forever()
     finally:
         monitor_was_on = app.monitor.on
         app.monitor.shutdown()
+        board.close()
         tray.stop()
         app.finalize()
         server.server_close()

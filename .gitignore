@@ -1,6 +1,8 @@
 # personal: settings and presets, logs, recordings
 settings.json
+settings.backup.json
 settings.broken-*.json
+*.tmp
 *.log
 recordings/
 analyze_recording.py
@@ -16,3 +18,11 @@ obj/
 **/bin/Release/
 **/bin/Debug/
 *.pdb
+
+# local validation artifacts
+.playwright-cli/
+output/
+soundboard-data/
+soundboard/packages/
+# Sound Modes Player clips: cut from your own movies, large and not ours to share
+player/

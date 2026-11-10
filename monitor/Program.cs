@@ -35,7 +35,7 @@ static class Program
             if (Arg(args, "--probe") is string probe) { Console.WriteLine(Probe(probe)); return 0; }
             if (Array.IndexOf(args, "--list") >= 0) { Console.WriteLine(Audio.ListOutputs()); return 0; }
             string capId = Arg(args, "--capture"), renId = Arg(args, "--render");
-            if (float.TryParse(Arg(args, "--volume"), NumberStyles.Float, IC, out var v)) volume = Math.Clamp(v, 0f, 1.5f);
+            if (float.TryParse(Arg(args, "--volume"), NumberStyles.Float, IC, out var v) && float.IsFinite(v)) volume = Math.Clamp(v, 0f, 1.5f);
             if (capId == null) { Console.WriteLine("{\"error\":\"--capture is required\"}"); return 2; }
             new Thread(ReadCommands) { IsBackground = true }.Start();
             bool exclusive = Array.IndexOf(args, "--exclusive") >= 0;
@@ -51,7 +51,7 @@ static class Program
     }
 
     internal static string Arg(string[] a, string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
-    internal static string Json(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", " ").Replace("\r", "") + "\"";
+    internal static string Json(string s) => System.Text.Json.JsonSerializer.Serialize(s);
     internal static float Volume => volume;
     internal static bool Quit => quit;
     internal static void Stop() => quit = true;
@@ -62,7 +62,7 @@ static class Program
         while ((line = Console.ReadLine()) != null)
         {
             if (line == "q") break;
-            if (line.StartsWith("v ") && float.TryParse(line[2..], NumberStyles.Float, IC, out var v)) volume = Math.Clamp(v, 0f, 1.5f);
+            if (line.StartsWith("v ") && float.TryParse(line[2..], NumberStyles.Float, IC, out var v) && float.IsFinite(v)) volume = Math.Clamp(v, 0f, 1.5f);
         }
         quit = true;  // "q", or the parent went away
     }

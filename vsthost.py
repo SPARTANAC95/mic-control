@@ -96,6 +96,8 @@ class Plugin:
         return C.string_at(ptr, n) if n > 0 and ptr.value else b""
 
     def run(self, left, right):
+        if len(left) != len(right):
+            raise ValueError("Input channels must have the same number of samples")
         n = len(left)
         out_l, out_r = [], []
         nin, nout = max(self.ins, 2), max(self.outs, 2)
@@ -108,7 +110,7 @@ class Plugin:
             pout = (C.POINTER(C.c_float) * nout)(*[C.cast(a, C.POINTER(C.c_float)) for a in outs])
             self._proc(self.eff, pin, pout, m)
             out_l += list(outs[0])
-            out_r += list(outs[1] if nout > 1 else outs[0])
+            out_r += list(outs[1] if self.outs > 1 else outs[0])
         return out_l, out_r
 
 
