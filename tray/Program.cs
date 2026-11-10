@@ -30,6 +30,11 @@ static class Program
         int port = 47820;
         int i = Array.IndexOf(args, "--port");
         if (i >= 0 && i + 1 < args.Length) int.TryParse(args[i + 1], out port);
+        // A tray icon lives for weeks. One failed click or a hiccup while drawing must never put up a crash
+        // dialog or take the icon (and the mute shortcut) away: swallow it and carry on.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, _) => { };
+        TaskScheduler.UnobservedTaskException += (_, e) => e.SetObserved();
         ApplicationConfiguration.Initialize();
         using var tray = new Tray(port);
         // the engine holds our stdin; when it closes, the engine is gone and so are we

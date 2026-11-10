@@ -361,7 +361,7 @@ class HardeningTests(unittest.TestCase):
                 fake.quit_requested = True
             raise RuntimeError('monitor exploded')
 
-        fake = SimpleNamespace(last_ping=None, closing_at=None, quit_requested=False, device_id=None,
+        fake = SimpleNamespace(last_ping=None, closing_at=None, quit_requested=False, device_id=None, engine_version='v1',
                                monitor=SimpleNamespace(sync=failing_sync))
         real_sleep = server.time.sleep
         with patch.object(server, 'app', fake), patch.object(server, 'server', SimpleNamespace(shutdown=stopped.set)), \
@@ -388,6 +388,208 @@ class HardeningTests(unittest.TestCase):
                     server.Server(first.server_address, server.Handler)
             finally:
                 first.server_close()
+
+    def test_starting_again_writes_nothing_when_nothing_changed(self):
+        # every write to Equalizer APO's folder restarts all plugins: a gap in the audio of every app
+        (self.cfg / 'config.txt').write_text('Device: all\nPreamp: -3 dB\n')
+        self.make_engine({'applied': {'gain': 4, 'gate': {'on': True}}, 'soundMode': 'movie'}).startup()
+        files = [self.cfg / 'config.txt', self.cfg / 'MicControl' / 'mic.txt', self.cfg / 'MicControl' / 'sound.txt']
+        before = [f.stat().st_mtime_ns for f in files]
+        engine = self.make_engine()
+        engine.startup()
+        self.assertEqual([f.stat().st_mtime_ns for f in files], before)
+        self.assertIsNone(engine.error)
+        engine.handle('/api/mixer', {'micMute': True})  # a real change still gets through
+        self.assertNotEqual(files[1].stat().st_mtime_ns, before[1])
+        self.assertIn('Copy: L=0.0', files[1].read_text())
+
+    def test_disconnect_is_a_real_off_switch_and_self_repair_respects_it(self):
+        cfg = self.cfg / 'config.txt'
+        cfg.write_text('Device: all\nPreamp: -3 dB\n')
+        engine = self.make_engine()
+        engine.startup()
+        self.assertTrue(engine.is_hooked())
+        state = engine.handle('/api/detach', {})
+        self.assertEqual(cfg.read_text(), 'Device: all\nPreamp: -3 dB\n')  # the user's own lines, nothing of ours
+        self.assertTrue(state['apo']['detached'])
+        engine.heal()                                                       # must not sneak the blocks back in
+        self.assertFalse(engine.is_hooked())
+        again = self.make_engine()                                          # and it survives a restart
+        again.startup()
+        self.assertTrue(again.detached)
+        self.assertFalse(again.is_hooked())
+        state = again.handle('/api/hook', {})
+        self.assertTrue(again.is_hooked())
+        self.assertFalse(state['apo']['detached'])
+        self.assertIn('Preamp: -3 dB', cfg.read_text())
+        self.assertFalse(json.loads(server.STATE_FILE.read_text())['detached'])
+
+    def test_daily_copies_are_kept_for_two_weeks_and_can_be_restored(self):
+        engine = self.make_engine({'applied': {'gain': 6}, 'presets': {'Mine': {'gain': 2}}})
+        folder = server.history_dir()
+        folder.mkdir()
+        for day in range(1, 21):
+            (folder / f'settings-2020-01-{day:02d}.json').write_text('{}')
+        (folder / 'notes.txt').write_text('mine')
+        engine.save()
+        copies = sorted(p.name for p in folder.glob('settings-*.json'))
+        self.assertEqual(len(copies), server.HISTORY_DAYS)
+        self.assertEqual(copies[0], 'settings-2020-01-08.json')            # the oldest ones went
+        self.assertTrue((folder / 'notes.txt').exists())
+        today = folder / copies[-1]
+        stamp = today.stat().st_mtime_ns
+        engine.presets.clear()
+        engine.save()                                                       # same day: the copy stays as it was
+        self.assertEqual(today.stat().st_mtime_ns, stamp)
+        result = engine.handle('/api/restore', {'data': json.loads(today.read_text())})
+        self.assertEqual(result['restored'], 1)
+        self.assertIn('Mine', engine.presets)
+
+    def test_settings_are_flushed_to_disk(self):
+        target = self.root / 'durable.json'
+        with patch.object(server.os, 'fsync', wraps=server.os.fsync) as fsync:
+            server.write_atomic(target, '{"a": 1}', durable=True)
+            self.assertEqual(fsync.call_count, 1)
+            server.write_atomic(target, '{"a": 2}')
+            self.assertEqual(fsync.call_count, 1)
+        self.assertEqual(json.loads(target.read_text()), {'a': 2})
+
+    def test_tray_icon_that_keeps_dying_is_not_restarted_forever(self):
+        starts, clock = [], [1000.0]
+        dead = SimpleNamespace(poll=lambda: 1)
+        with patch.object(server, 'TRAY_EXE', Path(sys.executable)), patch.object(server.time, 'monotonic', lambda: clock[0]), \
+                patch.object(server.subprocess, 'Popen', side_effect=lambda *a, **k: starts.append(1) or dead):
+            icon = server.TrayIcon()
+            self.assertIsNone(icon.problem())
+            for _ in range(30):
+                icon.keep()          # starts it (or notices it is gone)
+                clock[0] += 1
+                icon.keep()
+                clock[0] += 100
+            self.assertTrue(icon.gave_up)
+            self.assertEqual(len(starts), server.TrayIcon.GIVE_UP_AFTER)  # e.g. no .NET runtime: one dialog each, then stop
+            self.assertIn('.NET', icon.problem())
+            healthy = server.TrayIcon()                                     # one that runs for a while and then exits is fine
+            for _ in range(12):
+                healthy.keep()
+                clock[0] += 3600
+            self.assertFalse(healthy.gave_up)
+
+    def test_autostart_entry_is_repaired_only_when_it_points_elsewhere(self):
+        for value, repaired in (('"old\\pythonw.exe" "D:\\old\\server.py" --no-window', True), (None, False), (server.autostart_command(), False)):
+            with patch.object(server, 'autostart_value', return_value=value), patch.object(server, 'set_autostart') as write:
+                server.repair_autostart()
+                self.assertEqual(write.called, repaired, value)
+
+    def test_a_crash_loop_is_acted_on_once(self):
+        engine = self.make_engine()
+        now = server.time.time()
+        with patch.object(server, 'audio_crashes', side_effect=[[(now, 'SoundModes-LoudMax64.dll')], [(now + 9, 'SOUNDMODES-LoudMax64.dll')]]):
+            self.assertEqual(len(engine.find_crashes()), 1)
+            self.assertEqual(engine.find_crashes(), [])
+
+    def test_a_failed_start_is_written_down(self):
+        with patch.object(server.sys, 'argv', ['server.py', '--no-window']), patch.object(server, 'server', None):
+            try:
+                raise OSError('Port 47820 on this PC is taken by another program')
+            except OSError as e:
+                server.fatal(e)
+        text = server.LOG_FILE.read_text(encoding='utf-8')
+        self.assertIn('could not start: Port 47820', text)
+        self.assertIn('Traceback', text)
+
+    def test_voice_gate_closes_below_where_it_opens(self):
+        params = chain.gate_params(chain.DEFAULTS['gate'])
+        self.assertAlmostEqual(20 * math.log10(params['Hystrsis']), -4, places=3)
+
+    def test_unreadable_catalog_is_reported_not_fatal(self):
+        (self.root / 'catalog.json').write_text('{broken')
+        for path in (self.root / 'catalog.json', self.root / 'missing.json'):
+            lib = chain.Library(path)
+            self.assertEqual(lib.plugins, {})
+            self.assertTrue(lib.load_error)
+        self.assertIsNone(chain.Library().load_error)
+
+    def test_updated_code_takes_over_only_after_its_files_settle(self):
+        watch = server.UpdateWatch('v1')
+        self.assertIsNone(watch.ready('v1', 0))                 # nothing new
+        self.assertIsNone(watch.ready('v2', 10))                # just changed: may still be written
+        self.assertIsNone(watch.ready('v2', 10 + server.UPDATE_SETTLE - 1))
+        self.assertIsNone(watch.ready('v3', 14))                # changed again: the wait starts over
+        self.assertIsNone(watch.ready('v3', 14 + server.UPDATE_SETTLE - 1))
+        self.assertEqual(watch.ready('v3', 14 + server.UPDATE_SETTLE), 'v3')
+        self.assertEqual(watch.ready('v3', 99), 'v3')           # still wanted while an unapplied preview holds it back
+        self.assertIsNone(watch.ready('v3|-', 200))             # a file is missing right now (mid-copy)
+        watch.reject('v3')
+        self.assertIsNone(watch.ready('v3', 300))               # failed its start check: not tried again
+        self.assertIsNone(watch.ready('v4', 300))
+        self.assertEqual(watch.ready('v4', 300 + server.UPDATE_SETTLE), 'v4')
+
+    def test_the_code_on_disk_passes_its_own_start_check(self):
+        server.STATE_FILE.write_text(json.dumps({'applied': {'gain': 5, 'comp': {'on': True}}, 'presets': {'Mine': {}}}), encoding='utf-8')
+        self.assertIsNone(server.preflight())
+        self.assertEqual(json.loads(server.STATE_FILE.read_text())['applied']['gain'], 5)  # only a copy was used
+
+    def test_code_that_does_not_start_is_reported_not_switched_to(self):
+        failed = SimpleNamespace(returncode=1, stdout='', stderr="Traceback ...\nAttributeError: 'MicControl' object has no attribute 'detached'\n")
+        with patch.object(server.subprocess, 'run', return_value=failed):
+            self.assertIn("no attribute 'detached'", server.preflight())
+        with patch.object(server.subprocess, 'run', side_effect=server.subprocess.TimeoutExpired('python', 90)):
+            self.assertTrue(server.preflight())
+        with self.assertRaises(SystemExit):                      # the check refuses to run on the real setup
+            with patch.dict(server.os.environ, {'MICCONTROL_HOME': ''}):
+                server.selfcheck()
+
+    def test_watchdog_keeps_the_running_engine_when_the_update_fails_its_check(self):
+        versions, stopped = iter(['v1', 'v2'] + ['v2'] * 500), threading.Event()
+        engine = self.make_engine()
+        engine.engine_version = 'v1'
+        engine.monitor = SimpleNamespace(sync=lambda _: None)
+        real_sleep, clock = server.time.sleep, [0.0]
+
+        def tick(_):
+            clock[0] += 1
+            real_sleep(0.005)
+            if clock[0] > 40:
+                engine.quit_requested = True
+
+        with patch.object(server, 'app', engine), patch.object(server, 'server', SimpleNamespace(shutdown=stopped.set)), \
+                patch.object(server, 'use_tray', False), patch.object(server.time, 'sleep', tick), \
+                patch.object(server.time, 'monotonic', lambda: clock[0]), patch.object(server, 'audio_crashes', return_value=[]), \
+                patch.object(server, 'current_engine_version', side_effect=lambda: next(versions)), \
+                patch.object(server, 'preflight', return_value='SyntaxError: half a file') as check:
+            worker = threading.Thread(target=server.watchdog, daemon=True)
+            worker.start()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(check.call_count, 1)                    # checked once, then left alone
+        self.assertFalse(server.restart_after_shutdown)
+        self.assertEqual(engine.update_problem, 'SyntaxError: half a file')
+        self.assertIn("doesn't start, so the running engine stays", server.LOG_FILE.read_text(encoding='utf-8'))
+
+    def test_a_replugged_mic_with_a_new_windows_id_is_followed(self):
+        old = {'id': 'old-guid', 'name': 'Analogue 1 + 2', 'adapter': 'Focusrite USB Audio', 'rate': 48000}
+        new = dict(old, id='new-guid', apo=True, apoKey='x', channels=2)
+        other = dict(new, id='other', name='Microphone', adapter='Webcam')
+        with patch.object(server, 'capture_devices', return_value=[other, new]):
+            engine = self.make_engine({'device': 'old-guid', 'deviceInfo': old})
+            self.assertEqual(engine.device_id, 'new-guid')
+            self.assertEqual(json.loads(server.STATE_FILE.read_text())['device'], 'new-guid')
+        with patch.object(server, 'capture_devices', return_value=[new, dict(new, id='twin')]):
+            engine = self.make_engine({'device': 'old-guid', 'deviceInfo': old})  # two mics with that name: don't guess
+            self.assertEqual(engine.device_id, 'old-guid')
+
+    def test_player_finds_its_clips_again_when_the_list_is_damaged(self):
+        import player
+        folder = self.root / 'player' / 'abcdef012345'
+        folder.mkdir(parents=True)
+        (folder / 'info.json').write_text(json.dumps({'versions': {}, 'recipes': chain.SOUND_VERSION}))
+        (folder / 'job.json').write_text(json.dumps({'path': 'D:\\Movies\\Rogue One.mkv', 'start': 61.5, 'length': 60}))
+        (self.root / 'player' / 'unfinished00').mkdir()
+        (self.root / 'player' / 'clips.json').write_text('{broken')
+        found = player.Player(server.APP_DIR, self.root, lambda message: None)
+        self.assertEqual([(c['id'], c['name'], c['source']) for c in found.clips], [('abcdef012345', 'Rogue One', 'Rogue One.mkv')])
+        self.assertEqual(json.loads((self.root / 'player' / 'clips.json').read_text())[0]['start'], 61.5)
 
     def test_get_requests_answer_even_when_something_breaks(self):
         engine = self.make_engine()

@@ -506,7 +506,7 @@
           <section class="card" style="--i:1">
             <h2>Equalizer APO</h2><p class="desc" style="margin-bottom:16px">The Windows audio engine that runs everything for every app.</p>
             <div class="kv" id="apoInfo"></div>
-            <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="setup">Open Device Selector</button><button class="btn" data-act="hook">Reconnect</button></div>
+            <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="setup">Open Device Selector</button><button class="btn" data-act="hook">Reconnect</button><button class="btn ghost" id="detachBtn" data-act="detach" title="Switch Mic Control off everywhere: every app gets your untouched mic until you reconnect">Disconnect</button></div>
           </section>
           <section class="card" style="--i:2">
             <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Hear yourself, exactly as apps hear you. Plays where you pick here, with the test recording. Use headphones.</p>
@@ -528,8 +528,8 @@
           </section>
           <section class="card" style="--i:4">
             <h2>Backup</h2><p class="desc" style="margin-bottom:16px">Save your sound and all your presets to a file, or bring them back, also on another PC.</p>
-            <div class="btn-row"><button class="btn" id="backupBtn">Back up to a file</button><button class="btn" id="restoreBtn">Restore from a file</button><input type="file" id="restoreFile" accept=".json,application/json" hidden></div>
-            <p class="desc" style="margin-top:12px;font-size:12.5px">Restoring adds the presets from the file and loads its sound as a preview, so nothing changes for good until you click Apply.</p>
+            <div class="btn-row"><button class="btn" id="backupBtn">Back up to a file</button><button class="btn" id="restoreBtn">Restore from a file</button><button class="btn ghost" data-act="backups" title="Opens the folder with the daily copies">Daily copies</button><input type="file" id="restoreFile" accept=".json,application/json" hidden></div>
+            <p class="desc" style="margin-top:12px;font-size:12.5px">Restoring adds the presets from the file and loads its sound as a preview, so nothing changes for good until you click Apply. Mic Control also keeps a copy of your settings for every day they changed, for two weeks; Restore takes those files too.</p>
           </section>
           <section class="card span2" style="--i:4">
             <h2>Tips</h2>
@@ -549,6 +549,7 @@
         <div class="grid">
           <section class="card" style="--i:0"><h2>How it works</h2><p class="desc">Everything here runs inside Windows' audio engine (Equalizer APO) on your selected input. Discord, OBS, games and every other app get the finished sound, even with this window closed.</p></section>
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Changes play live while you tweak. <b>Apply</b> keeps them. <b>Revert</b> or closing the window without Apply puts back the last applied sound. Mute and the Guitar switch work instantly.</p></section>
+          <section class="card" style="--i:1"><h2>Switching it all off</h2><p class="desc"><b>Settings → Equalizer APO → Disconnect</b> takes Mic Control out of Windows' audio engine: every app gets your untouched mic and the Sound modes stop, while your sound and presets are kept. <b>Reconnect</b> switches everything back on. For a quick comparison use <b>A/B original</b> instead.</p></section>
           <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> in the bottom bar plays your mic and guitar, exactly as apps hear them, into your headphones with the lowest delay Windows allows (Settings shows it). <b>Test</b> records 5 seconds and plays it back, which is the best way to judge your sound.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
           <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
@@ -1307,6 +1308,7 @@ function renderStatus() {
   const a = state.apo, dev = currentDevice();
   let lamp = '', text = 'Live in every app', banner = null;
   if (!a.installed) { lamp = 'bad'; text = 'Equalizer APO missing'; banner = ['bad', 'Equalizer APO isn\'t installed', 'Install it from sourceforge.net/projects/equalizerapo, then reopen Mic Control.', null]; }
+  else if (a.detached) { lamp = 'warn'; text = 'Switched off'; banner = ['', 'Mic Control is switched off', 'It is disconnected from Equalizer APO: every app gets your untouched mic, and Sound modes are off. Your sound and presets are kept.', ['hook', 'Reconnect']]; }
   else if (!dev) { lamp = 'warn'; text = 'Mic not found'; banner = ['', 'Your microphone isn\'t connected', 'Reconnect it or choose an available microphone in Settings.', null]; }
   else if (!a.onDevice) { lamp = 'warn'; text = 'Setup needed'; banner = ['', 'One-time setup', `Open Device Selector, tick ${esc(dev.name)} under Capture devices, OK, then restart your PC.`, ['setup', 'Open Device Selector']]; }
   else if (a.restartNeeded) { lamp = 'warn'; text = 'Restart PC'; banner = ['', 'Restart once to switch it on', 'Windows only loads Equalizer APO on a device after a restart.', null]; }
@@ -1318,6 +1320,9 @@ function renderStatus() {
   else if (!cur.enabled) { lamp = 'warn'; text = 'Effects off'; }
   const mono = dev && dev.channels === 1 && (cur.route === 'guitar' || page === 'guitar');
   const html = [banner && `<div class="banner ${banner[0]}"><div><b>${banner[1]}</b><p>${banner[2]}</p></div>${banner[3] ? `<button class="btn white" data-act="${banner[3][0]}">${banner[3][1]}</button>` : ''}</div>`,
+    dev?.rate && dev.rate !== 48000 && cur.denoise.on && cur.enabled && !a.detached && `<div class="banner"><div><b>Noise suppression is paused at ${dev.rate / 1000} kHz</b><p>It only works at 48 kHz. Windows sound settings → Recording → your mic → Properties → Advanced → 48000 Hz.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`,
+    state.updateProblem && `<div class="banner"><div><b>An update of Mic Control couldn't be switched on</b><p>The new files in the app folder don't start, so the version that was already running keeps going. Copy the update again. What it said: ${esc(state.updateProblem)}</p></div></div>`,
+    state.trayProblem && `<div class="banner"><div><b>The tray icon isn't running</b><p>${esc(state.trayProblem)} Until then, closing this window also closes Mic Control (your sound keeps working), and the mute shortcut is off.</p></div></div>`,
     state.notice && `<div class="banner"><div><b>${esc(state.notice)}</b><p>Check that your sound and presets look right. The damaged file was kept next to settings.json.</p></div><button class="btn white" data-act="noticeok">OK</button></div>`,
     ...(state.crashGuard || []).map((c) => `<div class="banner bad"><div><b>${esc(c.name)} crashed Windows audio (${esc(c.when)})</b><p>Mic Control switched it off so your sound can't keep breaking. Everything else keeps working. Turn it back on if it was a one-off.</p></div><button class="btn white" data-act="guard:${esc(c.id)}">Turn back on</button></div>`),
     state.sound?.crash && `<div class="banner bad"><div><b>Sound modes switched off after Windows audio crashed (${esc(state.sound.crash)})</b><p>What you hear is back to the original sound, and your mic was not touched. Pick a mode again if it was a one-off.</p></div><button class="btn white" data-act="soundok">OK</button></div>`,
@@ -1396,7 +1401,8 @@ function renderSettings() {
   const dev = currentDevice(), a = state.apo;
   const yes = (b) => b ? '<b style="color:var(--green)">Yes</b>' : '<b style="color:var(--red)">No</b>';
   $('#devInfo').innerHTML = dev ? `<span>Format</span><div>${dev.channels || '?'} channel${dev.channels === 1 ? '' : 's'}, ${dev.rate ? dev.rate / 1000 + ' kHz' : '?'}</div>` : '<span>Status</span><div>Not connected</div>';
-  $('#apoInfo').innerHTML = `<span>Installed</span><div>${yes(a.installed)}</div><span>On this mic</span><div>${yes(a.onDevice)}${a.restartNeeded ? ' (restart PC)' : ''}</div><span>Connected</span><div>${yes(a.hooked && !a.error)}</div><span>Plugins</span><div>${yes(a.plugins)}</div>`;
+  $('#apoInfo').innerHTML = `<span>Installed</span><div>${yes(a.installed)}</div><span>On this mic</span><div>${yes(a.onDevice)}${a.restartNeeded ? ' (restart PC)' : ''}</div><span>Connected</span><div>${a.detached ? '<b style="color:var(--yellow)">Switched off</b>' : yes(a.hooked && !a.error)}</div><span>Plugins</span><div>${yes(a.plugins)}</div>`;
+  $('#detachBtn').hidden = !a.installed || !!a.detached;
 }
 $('#deviceSel').addEventListener('change', (e) => {
   const id = e.target.value;
@@ -1408,6 +1414,8 @@ document.addEventListener('click', async (e) => {
   try {
     if (act === 'setup') { await api('/api/open-setup', {}); toast('Device Selector opened. It may be behind this window.'); }
     if (act === 'hook') { takeState(await api('/api/hook', {})); toast('Reconnected.'); }
+    if (act === 'detach') { takeState(await api('/api/detach', {})); toast('Switched off. Every app now gets your untouched mic. Reconnect switches it back on.', 6000); }
+    if (act === 'backups') { await api('/api/open-backups', {}); toast('Backups folder opened. It may be behind this window.'); }
     if (act === 'soundok') { takeState(await api('/api/sound/clear-crash', {})); }
     if (act === 'noticeok') { await api('/api/notice/clear', {}); state.notice = null; renderStatus(); }
     if (act === 'player') { await api('/api/open-player', {}); toast('Opening the Sound Modes Player…'); }
@@ -1868,7 +1876,7 @@ $('#diagBtn').addEventListener('click', async () => {
 // ============================================================== misc
 let toastTimer = null;
 function toast(msg, ms = 3200) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms); }
-let misses = 0, versions = null;
+let misses = 0, versions = null, newVersion = null;
 async function ping() {
   try {
     const r = await api('/api/ping');
@@ -1883,8 +1891,11 @@ async function ping() {
     misses = 0; $('#offline').hidden = true;
     if (state?.monitor && r.monitor) { Object.assign(state.monitor, r.monitor); renderMonitor(); }
     if (state?.hotkeys && typeof r.muteHotkey === 'string') { Object.assign(state.hotkeys, { mute: r.muteHotkey, ok: r.hotkeyOk, tray: r.tray }); renderHotkey(); }
+    // Updated: pick it up, but only once two checks in a row saw the same new version. A page that is still
+    // being written (a copy in progress) must not be loaded half-finished.
     const v = `${r.engine}|${r.page}`;
-    if (versions && v !== versions && !state?.dirty && recorder?.state !== 'recording') location.reload();  // updated: pick it up
+    if (versions && v !== versions && !state?.dirty && recorder?.state !== 'recording') { if (v === newVersion) location.reload(); newVersion = v; }
+    else newVersion = null;
     versions = versions || v;
   } catch { if (++misses >= 2) $('#offline').hidden = false; }
 }

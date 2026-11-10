@@ -96,40 +96,66 @@ class Soundboard:
         self.record_id = None
         self.devices = dict(inputs=[], outputs=[])
         self.devices_at = 0
-        self.load_error = None
-        if self.meta.exists():
+        self.notice = None  # shown once in the window after a recovery
+        self.load()
+
+    def parse(self, data):
+        """(clips, hotkeys, listen, listen output) from library metadata, or an exception when it isn't valid."""
+        if not isinstance(data, dict) or not isinstance(data.get('clips'), list) or len(data['clips']) > 100:
+            raise ValueError('Invalid library metadata')
+        listen_output = data.get('listenOutput', '')
+        clips = []
+        for clip in data['clips']:
+            if not isinstance(clip, dict):
+                raise ValueError('Invalid clip metadata')
+            name = clip['file']
+            if not isinstance(name, str) or not isinstance(clip.get('id'), str):
+                raise ValueError('Invalid clip identity')
+            if number(clip['duration'], .01, 120) != clip['duration']:
+                raise ValueError('Invalid clip duration')
+            if Path(name).name != name or '/' in name or '\\' in name:
+                raise ValueError('Invalid clip file')
+            if (self.root / name).is_file():
+                clips.append({**clip, **self.clean(clip, clip)})
+        return clips, data.get('hotkeys') is True, data.get('listen') is True, listen_output if isinstance(listen_output, str) else ''
+
+    def load(self):
+        """library.json, or the last copy that loaded fine when the file is damaged (a write cut short, a hand
+        edit). The damaged file is kept next to it and the audio files are never touched, so nothing is lost
+        and the board keeps working."""
+        backup = self.meta.with_name('library.backup.json')
+        for path in (self.meta, backup):
+            if not path.exists():
+                continue
             try:
-                data = json.loads(self.meta.read_text('utf-8'))
-                if not isinstance(data, dict) or not isinstance(data.get('clips'), list) or len(data['clips']) > 100:
-                    raise ValueError('Invalid library metadata')
-                self.hotkeys = data.get('hotkeys') is True
-                self.listen = data.get('listen') is True
-                self.listen_output = data.get('listenOutput', '')
-                if not isinstance(self.listen_output, str):
-                    self.listen_output = ''
-                for clip in data['clips']:
-                    if not isinstance(clip, dict):
-                        raise ValueError('Invalid clip metadata')
-                    name = clip['file']
-                    if not isinstance(name, str) or not isinstance(clip.get('id'), str):
-                        raise ValueError('Invalid clip identity')
-                    if number(clip['duration'], .01, 120) != clip['duration']:
-                        raise ValueError('Invalid clip duration')
-                    if Path(name).name != name or '/' in name or '\\' in name:
-                        raise ValueError('Invalid clip file')
-                    if (self.root / name).is_file():
-                        clean = self.clean(clip, clip)
-                        self.clips.append({**clip, **clean})
+                self.clips, self.hotkeys, self.listen, self.listen_output = self.parse(json.loads(path.read_text('utf-8-sig')))
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                self.clips = []
-                self.load_error = f'Library could not be loaded; original metadata preserved: {exc}'
+                if path == self.meta:
+                    broken = self.meta.with_name(f"library.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
+                    try:
+                        os.replace(self.meta, broken)  # out of the way, so the next save can't overwrite it
+                    except OSError:
+                        pass
+                    self.notice = (f'Your sound library file was damaged ({exc}). It was kept as {broken.name}, '
+                                   'and your audio files are untouched.')
+                continue
+            if path == self.meta:
+                try:
+                    backup.write_bytes(self.meta.read_bytes())  # this one loads: the new last good copy
+                except OSError:
+                    pass
+            else:
+                self.notice = (self.notice or 'Your sound library file was missing.') + ' The board was restored from the last good copy.'
+            return
+        if self.notice:
+            self.notice += ' There was no earlier copy, so the board starts empty: add your sounds again.'
 
     def save(self):
-        if self.load_error:
-            raise ValueError(self.load_error)
         tmp = self.meta.with_suffix('.tmp')
-        tmp.write_text(json.dumps(dict(clips=self.clips, hotkeys=self.hotkeys,
-                                      listen=self.listen, listenOutput=self.listen_output), indent=2), 'utf-8')
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(dict(clips=self.clips, hotkeys=self.hotkeys, listen=self.listen, listenOutput=self.listen_output), f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())  # after a power cut the library is the old one or the new one, never an empty file
         os.replace(tmp, self.meta)
 
     def start(self):
@@ -184,9 +210,10 @@ class Soundboard:
             if refresh or time.monotonic() - self.devices_at > 15:
                 self.devices = self.call('devices')
                 self.devices_at = time.monotonic()
+            notice, self.notice = self.notice, None  # said once; it stays on screen until the next action
             return dict(clips=copy.deepcopy(self.clips), hotkeys=self.hotkeys, devices=self.devices, status=status,
                         listen=self.listen, listenOutput=self.listen_output,
-                        pendingRecording=bool(self.record_id), error=self.load_error)
+                        pendingRecording=bool(self.record_id), error=notice)
 
     def clean(self, data, clip):
         name = str(data.get('name', clip.get('name', 'Clip'))).strip()[:80] or 'Clip'
@@ -208,8 +235,6 @@ class Soundboard:
 
     def add_file(self, filename, blob):
         with self.lock:
-            if self.load_error:
-                raise ValueError(self.load_error)
             if len(self.clips) >= 100:
                 raise ValueError('Library limit is 100 clips.')
             ext = Path(filename).suffix.lower()
@@ -250,8 +275,8 @@ class Soundboard:
                     if not any(c.get('builtin') == name for c in self.clips):
                         # Save the marker with the clip so retrying never duplicates it.
                         ident = uuid.uuid4().hex
-                        if self.load_error or len(self.clips) >= 100:
-                            raise ValueError(self.load_error or 'Library limit is 100 clips.')
+                        if len(self.clips) >= 100:
+                            raise ValueError('Library limit is 100 clips.')
                         path = self.root / (ident + '.wav')
                         path.write_bytes(starter_audio(name))
                         self.finish_file(ident, path, name, builtin=name)
@@ -335,8 +360,8 @@ class Soundboard:
             elif action == 'record-start':
                 if self.record_id:
                     raise ValueError('Save the current recording first.')
-                if len(self.clips) >= 100 or self.load_error:
-                    raise ValueError(self.load_error or 'Library limit is 100 clips.')
+                if len(self.clips) >= 100:
+                    raise ValueError('Library limit is 100 clips.')
                 ident = uuid.uuid4().hex
                 self.call('record-start', output=str(data.get('output', 'default')), path=str(self.root / (ident + '.wav')))
                 self.record_id = ident

@@ -93,10 +93,13 @@ class Library:
     """The bundled plugins: their controls (from catalog.json) and how to put them in the config."""
 
     def __init__(self, catalog_file=CATALOG_FILE):
+        self.load_error = None
         try:
             self.plugins = json.loads(Path(catalog_file).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.plugins = {}
+            if not isinstance(self.plugins, dict):
+                raise ValueError("not a catalog")
+        except (OSError, ValueError) as e:
+            self.plugins, self.load_error = {}, str(e)
         self.hosts = {}       # plugin id -> loaded VST instance, only for chunk-based plugins
         self.chunk_cache = {}  # (plugin id, values) -> base64 chunk
         self.failures = []     # plugins that couldn't produce their state (logged by the server)
@@ -329,8 +332,10 @@ def vst_names_line(dll, params):
 
 def gate_params(g):
     dry = 0.0 if g["range"] >= GATE_RANGE_MUTE else _amp(-g["range"])
+    # It closes 4 dB below where it opens (hysteresis): the fading end of a word, hovering right at the
+    # threshold, can't flap the gate open and shut.
     return {"Thresh": _amp(g["thresh"]), "Attack": g["attack"] / 500, "Hold": g["hold"] / 1000,
-            "Release": g["release"] / 5000, "Pre-open": 0, "RMS size": 0, "Dry": dry, "Wet": 1 - dry}
+            "Release": g["release"] / 5000, "Pre-open": 0, "RMS size": 0, "Hystrsis": _amp(-4), "Dry": dry, "Wet": 1 - dry}
 
 
 def guitar_gate_params(g):

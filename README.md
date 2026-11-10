@@ -60,6 +60,27 @@ your own saved sounds restore everything.
 - **Settings → Mute from anywhere** sets a shortcut that works in every app (needs the tray icon).
   **Settings → Backup** saves your sound and presets to a file and restores them, also on another PC.
 - Hover a saved preset for **Update** (store the sound you hear now), **Rename** and **Delete**.
+- **Settings → Equalizer APO → Disconnect** is the off-switch: it takes Mic Control out of Equalizer APO's
+  config (your own lines stay), so every app gets the untouched mic until you click **Reconnect**.
+
+## Built to be left alone
+
+- Starting the app writes nothing to Equalizer APO's folder when nothing changed, so opening it (or it
+  starting with Windows) never interrupts your sound.
+- `settings.json` is flushed to disk on every save; `settings.backup.json` is the last copy that loaded
+  fine and takes over when the file is damaged; `backups/` holds one copy per day the settings changed,
+  for two weeks (**Settings → Backup → Daily copies**; Restore takes those files too). The soundboard's
+  library recovers the same way, and the Sound Modes Player finds its clips again from their folders.
+- A mic that comes back under a new Windows id (driver reinstall, another USB port) is followed by name.
+- Only one engine runs at a time; a second start just brings the window back. If the engine can't start
+  (for example its port is taken), it says so in a message box and in `mic-control.log`.
+- The start-with-Windows entry repairs itself when the app folder moved or Python was updated.
+- A tray icon that can't run (no .NET 9 Desktop Runtime) is tried five times, then left alone and
+  reported in the window, instead of putting up a dialog every minute.
+- Timers that pace retries use the monotonic clock: changing the PC's clock can't stall anything.
+- Updating the app while it runs is safe: the engine waits until its files have been unchanged for 5 seconds,
+  then starts the new code in a throwaway process on a copy of your settings (`server.py --selfcheck`).
+  Only code that comes up takes over; otherwise the running version keeps going and the window says why.
 
 ## Sound modes
 

@@ -70,13 +70,14 @@ class Player:
         self.queue = queue.Queue()
         threading.Thread(target=self._worker, daemon=True, name="player-render").start()
         try:
-            self.clips = json.loads(self.index_file.read_text(encoding="utf-8"))
+            self.clips = json.loads(self.index_file.read_text(encoding="utf-8-sig"))
             if not isinstance(self.clips, list):
                 raise ValueError
         except (OSError, ValueError):
-            self.clips = []
-        # a clip whose render never finished (PC off mid-render) is dropped
+            self.clips = self._recover()
+        # a clip whose render never finished (PC off mid-render) is dropped, and so is an entry that lost a field
         self.clips = [c for c in self.clips if isinstance(c, dict) and CLIP_ID.match(str(c.get("id")))
+                      and all(k in c for k in ("name", "source", "start", "length"))
                       and (self.dir / c["id"] / "info.json").exists()]
         # Sound mode recipes changed since a clip was rendered: render it again (in the background), so what the
         # player plays is always exactly what the live modes do.
@@ -85,6 +86,35 @@ class Player:
         for clip in stale:
             self.jobs[clip["id"]] = {"progress": 0.0, "step": "Waiting to update to the new Sound modes", "error": None, "name": clip["name"]}
             self.queue.put((clip, True))
+
+    def _recover(self):
+        """clips.json is missing or damaged: list the clips again from their own folders. Rendered clips are
+        large; without this they would sit on the disk forever, invisible."""
+        found = []
+        try:
+            folders = sorted((p for p in self.dir.iterdir() if p.is_dir() and CLIP_ID.match(p.name)), key=lambda p: p.stat().st_mtime)
+        except OSError:
+            return found
+        for folder in folders:
+            try:
+                if not (folder / "info.json").exists():
+                    continue
+                job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+                source = Path(str(job["path"]))
+                found.append({"id": folder.name, "name": source.stem[:80], "source": source.name, "start": float(job["start"]),
+                              "length": round(float(job["length"]), 2),
+                              "added": time.strftime("%Y-%m-%d %H:%M", time.localtime(folder.stat().st_mtime))})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        found = found[-MAX_CLIPS:]
+        if found:
+            self.log(f"player: the clip list was unreadable; found {len(found)} clip(s) again from their folders")
+            self.clips = found
+            try:
+                self._save()
+            except OSError:
+                pass
+        return found
 
     def _worker(self):
         while True:

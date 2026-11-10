@@ -74,13 +74,40 @@ class LibraryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):self.board.handle('update',{'id':b['id'],**bad})
                 self.assertEqual(self.board.meta.read_bytes(),before)
 
-    def test_corrupt_library_is_preserved(self):
-        for raw in ('{broken','[]','null','{"clips":"bad"}'):
-            self.board.meta.write_text(raw,encoding='utf-8')
-            broken=soundboard.Soundboard(APP,self.tmp.name)
-            with self.assertRaises(ValueError):broken.add_file('test.wav',tone())
-            self.assertEqual(broken.meta.read_text('utf-8'),raw)
-            broken.close()
+    def test_damaged_library_is_kept_aside_and_the_board_recovers(self):
+        clip = self.add()
+        self.board.close()
+        soundboard.Soundboard(APP, self.tmp.name).close()  # a start that saw the library load fine keeps a copy
+        for raw in ('{broken', '[]', 'null', '{"clips":"bad"}'):
+            with self.subTest(raw=raw):
+                self.board.meta.write_text(raw, encoding='utf-8')
+                board = soundboard.Soundboard(APP, self.tmp.name)
+                try:
+                    self.assertEqual([c['id'] for c in board.clips], [clip['id']])  # back from the last good copy
+                    self.assertTrue(any(f.read_text('utf-8') == raw for f in board.root.glob('library.broken-*.json')))
+                    self.assertIn('damaged', board.snapshot()['error'])
+                    self.assertIsNone(board.snapshot()['error'])                    # said once, not every second
+                    self.assertTrue((board.root / clip['file']).is_file())          # the audio is never touched
+                finally:
+                    board.close()
+        board = soundboard.Soundboard(APP, self.tmp.name)
+        try:
+            board.add_file('more.wav', tone())                                      # and the board works again
+            self.assertEqual(len(json.loads(board.meta.read_text('utf-8'))['clips']), 2)
+        finally:
+            board.close()
+
+    def test_damaged_library_without_an_earlier_copy_starts_empty_but_usable(self):
+        self.board.meta.write_text('{broken', encoding='utf-8')
+        board = soundboard.Soundboard(APP, self.tmp.name)
+        try:
+            self.assertEqual(board.clips, [])
+            self.assertIn('starts empty', board.notice)
+            board.add_file('first.wav', tone())
+            self.assertEqual(len(board.clips), 1)
+            self.assertEqual([f.read_text('utf-8') for f in board.root.glob('library.broken-*.json')], ['{broken'])
+        finally:
+            board.close()
 
     def test_write_failure_rolls_back_update(self):
         clip=self.add()

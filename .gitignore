@@ -2,6 +2,7 @@
 settings.json
 settings.backup.json
 settings.broken-*.json
+backups/
 *.tmp
 *.log
 recordings/

@@ -72,12 +72,14 @@ SOUND_SUBDIR = "sound"  # the sound modes' own plugin copies (see chain.SOUND_FI
 MAX_PRESETS = 60
 MAX_BODY = 262144  # the biggest real request (8 effects with every control) is ~20 KB
 MAX_RESTORE = 4 << 20  # a backup file holds up to 120 presets
+HISTORY_DAYS = 14      # daily copies of the settings kept in backups/
 RELOAD_GAP = 0.3  # seconds between Equalizer APO reloads, at least
 MONITOR_EXE = APP_DIR / "monitor" / "bin" / "MicMonitor.exe"
 TRAY_EXE = APP_DIR / "tray" / "bin" / "MicTray.exe"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # per-user "start with Windows" list
 RUN_NAME = "MicControl"
 CRASH_CHECK_EVERY = 15  # seconds between looks at the Windows crash log
+UPDATE_SETTLE = 5       # seconds the app's own files must stay unchanged before updated code may take over
 LOCK_STUCK_AFTER = 20   # seconds the settings may be held before the engine counts as hung and restarts
 MONITOR_MODES = ("auto", "exclusive", "shared")
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
@@ -99,11 +101,17 @@ def log(msg):
         pass
 
 
-def write_atomic(path, text):
+def write_atomic(path, text, durable=False):
+    """Replace a file in one step, so a reader never sees half of it. `durable` also pushes the bytes to the
+    disk before the swap: after a power cut the file is the old one or the new one, never an empty one."""
     # The temp name carries the process id: two engines (or a test copy) can never trip over each other's file.
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        tmp.write_text(text, encoding="utf-8", newline="\r\n")
+        with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(text)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         # Equalizer APO re-reads its config the moment the folder changes, and while it has the file
         # open Windows refuses the replace. That lasts milliseconds, so retry for up to a second.
         for _ in range(40):
@@ -151,6 +159,26 @@ def load_settings():
         log("restored the settings from settings.backup.json")
         return data, True
     return {}, False
+
+
+def history_dir():
+    return STATE_FILE.with_name("backups")
+
+
+def keep_history():
+    """One copy of the settings for every day they changed, as they were when that day began, for two weeks.
+    "My sound was better last week" has an answer: Settings > Backup > Restore takes these files."""
+    today = history_dir() / f"settings-{time.strftime('%Y-%m-%d')}.json"
+    try:
+        if today.exists() or not STATE_FILE.exists():
+            return
+        json.loads(STATE_FILE.read_text(encoding="utf-8-sig"))  # only ever keep a file that loads
+        history_dir().mkdir(exist_ok=True)
+        shutil.copyfile(STATE_FILE, today)
+        for old in sorted(history_dir().glob("settings-????-??-??.json"))[:-HISTORY_DAYS]:
+            old.unlink()
+    except (OSError, ValueError):
+        pass  # a missing history copy must never stop a save
 
 
 def file_hash(path):
@@ -346,8 +374,8 @@ class Monitor:
         self.failures = 0
         self.retry_at = 0
         self.outputs = []
-        self.outputs_at = 0
-        self.listing = False
+        self.outputs_at = None    # when the outputs were last listed (None = never). Timers here use the
+        self.listing = False      # monotonic clock: setting the PC's clock can't stall a retry or a refresh
         self.lock = threading.Lock()
 
     def settings(self):
@@ -357,8 +385,9 @@ class Monitor:
         """The outputs Windows has right now. Asking Windows means starting MicMonitor.exe, so the answer is
         cached and refreshed in the background: nothing that holds the settings ever waits for it (only the
         very first call does, once)."""
-        if time.time() - self.outputs_at > max_age and MONITOR_EXE.exists():
-            if not self.outputs_at:
+        first = self.outputs_at is None
+        if (first or time.monotonic() - self.outputs_at > max_age) and MONITOR_EXE.exists():
+            if first:
                 self._list()
             elif not self.listing:
                 self.listing = True
@@ -375,7 +404,7 @@ class Monitor:
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             log(f"couldn't list outputs: {e}")
         finally:
-            self.outputs_at = time.time()
+            self.outputs_at = time.monotonic()
             self.listing = False
 
     def target(self, capture_guid):
@@ -407,13 +436,13 @@ class Monitor:
                 if want and self.running_for == want:
                     self.failures += 1
                     delay = min(30, 2 ** min(self.failures, 5))
-                    self.retry_at = time.time() + delay
+                    self.retry_at = time.monotonic() + delay
                     log(f"monitor stopped: {self.error or 'exited'}; retrying in {delay} s")
             if self.on and not MONITOR_EXE.exists():
                 self.error = "The monitor program is missing (monitor\\bin\\MicMonitor.exe)."
             elif self.on and not capture_guid:
                 self.error = "Choose a connected microphone in Settings."
-            if want and time.time() >= self.retry_at:
+            if want and time.monotonic() >= self.retry_at:
                 self._start(want)
 
     def _start(self, want):
@@ -483,33 +512,50 @@ class TrayIcon:
     """The tray icon (tray/bin/MicTray.exe). While it runs, closing the window doesn't stop the engine:
     the sound keeps running, the monitor keeps playing, and the window comes back from the tray."""
 
+    GIVE_UP_AFTER = 5  # exits in a row, each within a minute of starting
+
     def __init__(self):
         self.proc = None
         self.failures = 0
         self.retry_at = 0
         self.started_at = 0
+        self.gave_up = False
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
 
+    def problem(self):
+        """In words, why there is no tray icon although there should be one (None when all is well)."""
+        if not TRAY_EXE.exists():
+            return "The tray icon program is missing (tray\\bin\\MicTray.exe)."
+        if self.gave_up:
+            return "The tray icon keeps closing right after it starts. It needs the .NET 9 Desktop Runtime: run setup.bat, then reopen Mic Control."
+        return None
+
     def keep(self):
-        if self.alive() or not TRAY_EXE.exists() or time.time() < self.retry_at:
+        if self.alive() or self.gave_up or not TRAY_EXE.exists() or time.monotonic() < self.retry_at:
             return
         if self.proc is not None:
             # A tray icon that keeps dying is retried ever more slowly; one that ran fine for a while starts over.
-            self.failures = self.failures + 1 if time.time() - self.started_at < 60 else 1
-            self.retry_at = time.time() + min(60, 2 ** self.failures)
-            log("tray icon exited, starting it again")
+            self.failures = self.failures + 1 if time.monotonic() - self.started_at < 60 else 1
             self.proc = None
+            if self.failures >= self.GIVE_UP_AFTER:
+                # e.g. the .NET runtime is missing: Windows shows a dialog on every start, so stop asking for one
+                self.gave_up = True
+                log("the tray icon keeps exiting right after it starts; not trying again until Mic Control restarts "
+                    "(is the .NET 9 Desktop Runtime installed? run setup.bat)")
+                return
+            self.retry_at = time.monotonic() + min(60, 2 ** self.failures)
+            log("tray icon exited, starting it again")
             return
-        self.started_at = time.time()
+        self.started_at = time.monotonic()
         try:
             # it reads stdin until it closes, so it exits with this process, however this process ends
             self.proc = subprocess.Popen([str(TRAY_EXE), "--port", str(PORT)], stdin=subprocess.PIPE,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
         except OSError as e:
             log(f"couldn't start the tray icon: {e}")
-            self.retry_at = time.time() + 60
+            self.retry_at = time.monotonic() + 60
 
     def stop(self):
         proc, self.proc = self.proc, None
@@ -526,12 +572,28 @@ def autostart_command():
     return f'"{pyw if pyw.exists() else sys.executable}" "{CODE_FILES[0]}" --no-window'
 
 
-def autostart_enabled():
+def autostart_value():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            return bool(winreg.QueryValueEx(k, RUN_NAME)[0])
+            return winreg.QueryValueEx(k, RUN_NAME)[0]
     except OSError:
-        return False
+        return None
+
+
+def autostart_enabled():
+    return bool(autostart_value())
+
+
+def repair_autostart():
+    """The login entry holds full paths. If the app folder was moved or Python was updated since it was written,
+    it points at nothing and Mic Control silently stops starting with Windows: put it right."""
+    value = autostart_value()
+    if value and value != autostart_command():
+        try:
+            set_autostart(True)
+            log("updated the start-with-Windows entry (the app or Python moved)")
+        except OSError as e:
+            log(f"couldn't update the start-with-Windows entry: {e}")
 
 
 def set_autostart(on):
@@ -663,6 +725,10 @@ class MicControl:
         self.lib.disabled = set(self.crashed)
         self.crash_checked = time.time()
         self.crashes_seen = set()  # (time, module) already handled: the log is read with a few seconds of overlap
+        self.crash_cooldown = {}   # module -> when it was last acted on
+        # The off-switch (Settings > Equalizer APO > Disconnect): config.txt no longer pulls Mic Control in, so
+        # mic and outputs are untouched in every app, and the self-repair leaves it that way until Reconnect.
+        self.detached = data.get("detached") is True
         # global shortcut that mutes the mic from any app (registered by the tray icon), e.g. "ctrl+alt+m"
         self.mute_hotkey = clean_hotkey(data.get("muteHotkey")) or ""
         self.hotkey_ok = None      # None = not registered yet, True/False = what the tray reported
@@ -685,6 +751,7 @@ class MicControl:
         self.last_ping = None
         self.closing_at = None
         self.restart_requested = False
+        self.update_problem = None  # why updated code on disk was not switched to (shown in the window)
         self.quit_requested = False
         self.engine_version = current_engine_version()
         self.refresh_devices()
@@ -695,6 +762,18 @@ class MicControl:
         self.outputs = playback_devices()
         if not self.device_id and self.devices:
             self.device_id = self.devices[0]["id"]  # first run: pick the Focusrite (sorted first)
+        elif self.device_info and not self.device():
+            # Windows gives a mic a new id when its driver is reinstalled or it moves to another USB port. The
+            # saved one is gone but exactly one connected mic has its name: that is the same mic, follow it.
+            same = [d for d in self.devices if (d["name"], d["adapter"]) == (self.device_info["name"], self.device_info["adapter"])]
+            if len(same) == 1:
+                self.device_id = same[0]["id"]
+                self.device_info = {k: same[0][k] for k in ("id", "name", "adapter", "rate")}
+                log(f"the saved microphone has a new Windows id; following it ({same[0]['name']}, {same[0]['adapter']})")
+                try:
+                    self.save()
+                except OSError:
+                    pass  # followed for now; saved with the next change
 
     def device(self):
         return next((d for d in self.devices if d["id"] == self.device_id), None)
@@ -790,6 +869,20 @@ class MicControl:
         backup = self.config_dir / "config.txt.before-mic-control"
         if not backup.exists() and cfg.exists():
             backup.write_text(text, encoding="utf-8")
+        body = self.own_lines(text)
+        head = [f"{MARK_BEGIN}: keep the lines below off the mic >>>", "Stage: post-mix", f"{MARK_END} <<<"]
+        tail = [f"{MARK_BEGIN}: mic chain >>>", "Device: all", "Stage: capture", INCLUDE_LINE, f"{MARK_END} <<<",
+                f"{MARK_BEGIN}: sound modes for your outputs >>>", "Device: all", "Stage: post-mix", SOUND_INCLUDE_LINE,
+                f"{MARK_END} <<<"]
+        out = "\n".join(head) + "\n" + (body + "\n" if body else "") + "\n".join(tail) + "\n"
+        if out == text:
+            return  # already in place: writing it again would make Equalizer APO restart every plugin for nothing
+        write_atomic(cfg, out)
+        log("hooked config.txt")
+
+    @staticmethod
+    def own_lines(text):
+        """config.txt without Mic Control's blocks: the lines the user (or Peace) put there."""
         kept, skipping = [], False
         for line in text.splitlines():
             if line.startswith(MARK_BEGIN):
@@ -798,14 +891,41 @@ class MicControl:
                 skipping = False
             elif not skipping:
                 kept.append(line)
-        body = "\n".join(kept).strip("\n")
-        head = [f"{MARK_BEGIN}: keep the lines below off the mic >>>", "Stage: post-mix", f"{MARK_END} <<<"]
-        tail = [f"{MARK_BEGIN}: mic chain >>>", "Device: all", "Stage: capture", INCLUDE_LINE, f"{MARK_END} <<<",
-                f"{MARK_BEGIN}: sound modes for your outputs >>>", "Device: all", "Stage: post-mix", SOUND_INCLUDE_LINE,
-                f"{MARK_END} <<<"]
-        out = "\n".join(head) + "\n" + (body + "\n" if body else "") + "\n".join(tail) + "\n"
-        write_atomic(cfg, out)
-        log("hooked config.txt")
+        return "\n".join(kept).strip("\n")
+
+    def unhook(self):
+        """The off-switch: take Mic Control's blocks out of config.txt, leaving the user's own lines as they are.
+        Mic and outputs are then untouched in every app, until hook() puts the blocks back."""
+        if not self.config_dir:
+            return
+        cfg = self.config_dir / "config.txt"
+        text = cfg.read_text(encoding="utf-8-sig", errors="replace") if cfg.exists() else ""
+        body = self.own_lines(text)
+        out = body + "\n" if body else ""
+        if out != text:
+            write_atomic(cfg, out)
+            log("disconnected from Equalizer APO: config.txt no longer pulls in Mic Control")
+
+    def adopt_existing(self):
+        """Starting the app must not interrupt the sound. Every write makes Equalizer APO restart all plugins
+        (a short gap in every app), so when the files already hold exactly what would be written now, they
+        count as written."""
+        def on_disk(path):
+            try:
+                return path.read_text(encoding="utf-8")
+            except OSError:
+                return None
+        try:
+            if self.mic_file:
+                text = chain.render(self.current, self.lib, device_pattern(self.config_device()), self.plugin_dir, self.bypass)
+                if on_disk(self.mic_file) == text:
+                    self.last_text = text
+            if self.sound_file:
+                text = chain.render_sound(self.lib, "off" if self.held else self.sound, self.sound_plugin_dir)
+                if on_disk(self.sound_file) == text:
+                    self.last_sound_text = text
+        except Exception:  # noqa: BLE001 - then the normal write happens and reports whatever is wrong
+            pass
 
     def write_mic(self, now=False):
         """Write mic.txt. Every write makes Equalizer APO restart every plugin (a tiny audible gap, and
@@ -881,7 +1001,15 @@ class MicControl:
         """New crashes of the Windows audio service. Reading the Windows log can take a moment, so this runs
         without the settings lock; the log is read with a few seconds of overlap and repeats are dropped."""
         since, self.crash_checked = self.crash_checked, time.time()
-        fresh = [c for c in audio_crashes(since - 5) if c not in self.crashes_seen]
+        fresh = []
+        for crash in audio_crashes(since - 5):
+            module = crash[1].lower()
+            # the same crash read again, or the same module again within two minutes (a crash loop, or an event
+            # whose time couldn't be read): acting once is enough
+            if crash in self.crashes_seen or time.monotonic() - self.crash_cooldown.get(module, -1e9) < 120:
+                continue
+            self.crash_cooldown[module] = time.monotonic()
+            fresh.append(crash)
         self.crashes_seen = {c for c in self.crashes_seen if c[0] > since - 60} | set(fresh)
         return fresh
 
@@ -912,7 +1040,7 @@ class MicControl:
     def heal(self):
         """Fix what other programs break: Peace or the Equalizer APO editor rewriting config.txt,
         a plugin file deleted, mic.txt removed. Runs every few seconds; cheap when all is fine."""
-        if not self.config_dir:
+        if not self.config_dir or self.detached:  # disconnected on purpose: nothing to keep in place
             return
         try:
             if not self.is_hooked():
@@ -942,8 +1070,9 @@ class MicControl:
         data = {"applied": self.applied, "presets": self.presets, "guitarPresets": self.guitar_presets,
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
-                "muteHotkey": self.mute_hotkey, "level": self.level}
-        write_atomic(STATE_FILE, json.dumps(data, indent=1))
+                "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached}
+        keep_history()
+        write_atomic(STATE_FILE, json.dumps(data, indent=1), durable=True)
 
     def export(self):
         """Everything worth keeping, as one file the user can save and restore (also on another PC)."""
@@ -953,7 +1082,8 @@ class MicControl:
     def restore(self, data):
         """Take a backup made by export(): its presets are added (same name = replaced), and its sound becomes
         an unapplied preview, so nothing is lost until the user clicks Apply. Returns how many presets came in."""
-        if not isinstance(data, dict) or data.get("app") != "Mic Control":
+        # a backup made with "Back up to a file", or a settings file (the daily copies in backups/)
+        if not isinstance(data, dict) or not (data.get("app") == "Mic Control" or isinstance(data.get("applied"), dict)):
             raise ValueError("That isn't a Mic Control backup file.")
         stores = {"presets": dict(self.presets), "guitarPresets": dict(self.guitar_presets)}  # all or nothing
         count = 0
@@ -996,14 +1126,17 @@ class MicControl:
     def startup(self):
         with self.lock:
             self.sweep_temp_files()
+            if self.lib.load_error:
+                log(f"the plugin catalog (plugins\\catalog.json) can't be read, so no plugin effects are available: {self.lib.load_error}")
             if self.config_dir:
                 try:
                     self.install_plugins()
                     self.install_sound_plugins()
-                    self.hook()
+                    self.unhook() if self.detached else self.hook()
                 except OSError as e:
                     self.error = f"Couldn't update Equalizer APO's config folder: {e}"
                     log(self.error)
+            self.adopt_existing()
             self.write_mic(now=True)
             self.write_sound()
             self.save()  # stores migrated settings in the current format
@@ -1040,6 +1173,8 @@ class MicControl:
             "engine": self.engine_version,
             "notice": self.notice,
             "hotkeys": {"mute": self.mute_hotkey, "ok": self.hotkey_ok, "tray": tray.alive()},
+            "trayProblem": tray.problem() if use_tray else None,
+            "updateProblem": self.update_problem,
             "level": self.level,
             "levelTarget": chain.LEVEL_TARGET,
             "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs, "crash": self.sound_crash,
@@ -1064,6 +1199,7 @@ class MicControl:
                 "onDevice": bool(dev and dev["apo"]),
                 "restartNeeded": restart_needed,
                 "hooked": self.is_hooked(),
+                "detached": self.detached,
                 "plugins": self.plugins_ok(),
                 "missingPlugins": sorted(({p["file"] for p in self.lib.plugins.values()} | {chain.GATE_DLL, chain.COMP_DLL}) - self.lib.files),
                 "error": self.error,
@@ -1221,12 +1357,23 @@ class MicControl:
             elif path == "/api/notice/clear":
                 self.notice = None
             elif path == "/api/hook":
+                self.detached = False
                 self.hook()
                 self.install_plugins()
                 self.install_sound_plugins()
                 self.write_mic(now=True)
                 self.last_sound_text = None
                 self.write_sound()
+                self.save()
+            elif path == "/api/detach":
+                self.detached = True
+                self.unhook()
+                self.save()
+                log("disconnected on request; Reconnect in Settings switches everything back on")
+            elif path == "/api/open-backups":
+                history_dir().mkdir(exist_ok=True)
+                os.startfile(str(history_dir()))
+                return {"ok": True}
             elif path == "/api/open-setup":
                 if not self.install_dir:
                     raise ValueError("Equalizer APO is not installed.")
@@ -1411,11 +1558,86 @@ def current_engine_version():
     return "|".join(code_version(p) or "-" for p in (CODE_FILES[0], CODE_FILES[2], CODE_FILES[3], *SOUNDBOARD_FILES))
 
 
+class UpdateWatch:
+    """Decides when updated code on disk may take over from the running engine. Files that are still being
+    written (a new version unzipped over the old one, an editor saving one file after another) are waited
+    out, and a version that failed its start check is not tried again."""
+
+    def __init__(self, running):
+        self.running, self.seen, self.since, self.rejected = running, None, 0.0, set()
+
+    def ready(self, version, now):
+        """The version to switch to, or None. `version` is what is on disk at `now` (monotonic seconds)."""
+        if version == self.running or "-" in version or version in self.rejected:
+            self.seen = None
+            return None
+        if version != self.seen:  # changed (again): the wait starts over
+            self.seen, self.since = version, now
+            return None
+        return version if now - self.since >= UPDATE_SETTLE else None
+
+    def reject(self, version):
+        self.rejected.add(version)
+        self.seen = None
+
+
+def preflight():
+    """Start the code that is on disk now in a throwaway process, on a copy of the settings, and see whether it
+    comes up: everything imports, the settings load and save, the configs render. Returns None when it does,
+    otherwise what went wrong. An engine must never hand over to code that can't start (half-copied files, a
+    broken update): that would leave no engine at all, no tray icon and no window."""
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="miccontrol-check-") as tmp:
+            home, apo = Path(tmp) / "home", Path(tmp) / "apo"
+            home.mkdir()
+            apo.mkdir()
+            if STATE_FILE.exists():
+                shutil.copyfile(STATE_FILE, home / "settings.json")
+            env = dict(os.environ, MICCONTROL_HOME=str(home), MICCONTROL_APO_CONFIG=str(apo))
+            run = subprocess.run([sys.executable, str(CODE_FILES[0]), "--selfcheck", "--no-window"], env=env, cwd=str(APP_DIR),
+                                 capture_output=True, text=True, errors="replace", timeout=90, creationflags=NO_WINDOW)
+            if run.returncode == 0:
+                return None
+            try:  # what the new code wrote down about its own failure
+                said = [line for line in (home / "mic-control.log").read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+            except OSError:
+                said = []
+            said = said or [line for line in (run.stderr or run.stdout or "").splitlines() if line.strip()]
+            return (said[-1].strip() if said else f"exit code {run.returncode}")[:300]
+    except (OSError, subprocess.SubprocessError) as e:
+        return str(e)[:300]
+
+
+def selfcheck():
+    """`--selfcheck`: does this code come up? Loads everything the engine loads at start and does what it
+    does, on throwaway folders (see preflight). Exit code 0 means yes."""
+    global app, board, players
+    if not os.environ.get("MICCONTROL_HOME") or not APO_CONFIG_OVERRIDE:
+        raise SystemExit("--selfcheck needs MICCONTROL_HOME and MICCONTROL_APO_CONFIG: it must never touch the real setup")
+    board = soundboard.Soundboard(APP_DIR, DATA_DIR)
+    players = player.Player(APP_DIR, DATA_DIR, log)
+    app = MicControl()
+    with app.lock:
+        app.hook()
+        app.adopt_existing()
+        app.write_mic(now=True)
+        app.write_sound()
+        app.save()
+        json.dumps(app.snapshot(refresh=True))
+        json.dumps(app.export())
+        if app.error:
+            raise RuntimeError(app.error)
+    board.close()
+
+
 def watchdog():
     """Shut down once the window is gone (closed, or silent for a long time), and restart into the new
-    code when it has been updated - right away if nothing is unapplied, otherwise when asked."""
+    code when it has been updated - once its files have settled and it has shown that it starts, right away
+    if nothing is unapplied, otherwise when asked."""
     global restart_after_shutdown
     last_tick, ticks, problems = time.time(), 0, 0
+    updates = UpdateWatch(app.engine_version)
     while True:
         time.sleep(1)
         now = time.time()
@@ -1439,16 +1661,25 @@ def watchdog():
             crashes = app.find_crashes() if ticks % CRASH_CHECK_EVERY == 0 else []
             if app.lock.acquire(timeout=5):
                 try:
+                    if ticks % 15 == 0:
+                        app.refresh_devices()  # also with the window closed: the monitor and mic.txt follow a replugged mic
                     if ticks % 5 == 0:
                         app.heal()
                     if crashes:
                         app.check_crashes(crashes)
                     app.check_hold()
-                    version = current_engine_version()
-                    updated = version != app.engine_version and "-" not in version
-                    restart = app.restart_requested or (updated and app.current == app.applied and not app.bypass)
+                    candidate = updates.ready(current_engine_version(), time.monotonic())
+                    restart = app.restart_requested or bool(candidate and app.current == app.applied and not app.bypass)
                 finally:
                     app.lock.release()
+            if restart:  # outside the lock: the check takes a few seconds
+                problem = preflight()
+                if problem:
+                    log(f"the updated code on disk doesn't start, so the running engine stays: {problem}")
+                    updates.reject(current_engine_version())
+                    app.update_problem, app.restart_requested, restart = problem, False, False
+                else:
+                    app.update_problem = None
         except Exception:  # noqa: BLE001 - the watchdog must outlive anything: it repairs, restarts and quits
             problems += 1
             if problems <= 5 or problems % 300 == 0:  # the same failure every second must not flood the log
@@ -1551,10 +1782,20 @@ def listen():
     for attempt in range(40):
         try:
             return Server(("127.0.0.1", PORT), Handler)
-        except OSError:
+        except OSError as e:
             if attempt == 39:
-                raise
+                raise OSError(f"Port {PORT} on this PC is taken by another program, so the Mic Control window "
+                              f"can't connect to its engine ({e}). Close that program, or restart the PC.") from e
             time.sleep(0.25)
+
+
+def fatal(error):
+    """The engine couldn't start. It runs without a console (pythonw), so without this it would just vanish:
+    write down why, and tell the person who started it. Your sound itself is unaffected, it runs in Windows."""
+    log(f"{'engine error' if server else 'could not start'}: {error}\n{traceback.format_exc()}")
+    if server is None and "--no-window" not in sys.argv and "--selfcheck" not in sys.argv:  # started by hand, never got going: someone is waiting
+        ctypes.windll.user32.MessageBoxW(None, f"Mic Control couldn't start.\n\n{error}\n\nDetails are in mic-control.log, "
+                                               "in the Mic Control folder.", "Mic Control", 0x10)
 
 
 def open_window(page=""):
@@ -1582,6 +1823,8 @@ def main():
         ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
     which = "player" if "--player" in sys.argv else ""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if "--selfcheck" in sys.argv:
+        return selfcheck()
     if "--wait-pid" in sys.argv:  # taking over from an engine that is restarting
         wait_for_pid(int(sys.argv[sys.argv.index("--wait-pid") + 1]))
     elif already_running():
@@ -1601,6 +1844,8 @@ def main():
     app.startup()
     app.monitor.on = "--monitor-on" in sys.argv
     threading.Thread(target=app.monitor.list_outputs, daemon=True, name="list-outputs").start()  # ready before the window asks
+    if "--port" not in sys.argv and not os.environ.get("MICCONTROL_HOME"):  # the real app, not a test copy
+        repair_autostart()
     server = listen()
     log(f"listening on {URL} (engine {app.engine_version})")
     # test copies (--port) run without one unless asked (--tray)
@@ -1626,4 +1871,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001 - never die silently
+        fatal(e)
+        sys.exit(1)
