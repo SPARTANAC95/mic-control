@@ -5,6 +5,7 @@ whatever it is told to do happens before any app (Discord, OBS, games, browsers)
 This server keeps the settings, writes Equalizer APO's config (see chain.py) and serves the app.
 """
 
+import base64
 import copy
 import ctypes
 import hashlib
@@ -12,6 +13,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import struct
 import subprocess
@@ -23,6 +25,7 @@ import webbrowser
 import winreg
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit, parse_qs
 
@@ -44,7 +47,8 @@ URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
 PAGE_FILES = ("index.html", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
-              "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js")
+              "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js",
+              "voice-lab.js", "voice-lab.css", "voice-analysis.js", "voice-capture.js", "voice-worker.js")
 PAGE_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
 PAGES = {"/" + name: (name, PAGE_TYPES[Path(name).suffix] + "; charset=utf-8") for name in PAGE_FILES}
 PAGES["/"] = PAGES["/index.html"]
@@ -53,6 +57,12 @@ MIME = {".woff2": "font/woff2", ".ttf": "font/ttf", ".svg": "image/svg+xml", ".p
 PLAYER_TITLE = "Sound Modes Player"
 PLAYER_HOLD = 15  # seconds the live sound mode stays paused after the player's last "still playing"
 LEVEL_HOLD = 20   # abandon an Auto level bypass if the window disappears during measurement
+VOICE_HOLD = 30   # hard deadline, even if the browser stops sending requests
+VOICE_MIN_SECONDS, VOICE_MAX_SECONDS = 0.4, 22
+VOICE_BYTES_PER_SECOND = 48000 * 4  # mono float32 at 48 kHz, independent of the Windows device format
+VOICE_HEADER_LIMIT = 48 * 1024
+VOICE_SLOTS = threading.BoundedSemaphore(2)
+VOICE_RENDER_TIMEOUT = 25  # backup for the renderer's own 22 s subprocess timeout
 
 HKLM = winreg.HKEY_LOCAL_MACHINE
 APO_KEY = r"SOFTWARE\EqualizerAPO"
@@ -804,6 +814,14 @@ class RegistrySignal:
             self.event = None
 
 
+class VoiceLease(NamedTuple):
+    token: str
+    expires: float
+    previous: bool
+    device: dict
+    route: str
+
+
 class MicControl:
     def __init__(self):
         self.lock = WatchedLock()
@@ -851,6 +869,7 @@ class MicControl:
         self.outputs = []
         self.player_holds = {}  # per-window expiry for pausing the live mode while a player is active
         self.level_hold = None  # expiry and prior A/B state during an Auto level measurement
+        self.voice_hold = None  # transient only, never saved or exported
         self.bypass = False
         self.mic_error = self.sound_error = self.config_error = None
         self.last_text = None   # what mic.txt holds now; identical writes are skipped
@@ -905,6 +924,9 @@ class MicControl:
                 self.device_id = same[0]["id"]
                 log(f"the saved microphone has a new Windows id; following it ({same[0]['name']}, {same[0]['adapter']})")
         self.config_device()
+        if self.voice_hold and self.device() != self.voice_hold.device:
+            # Unplug, endpoint reassignment, APO removal or format change invalidates this take.
+            self.release_voice()
         if self.device_info != previous:
             # A first plug-in or a renamed endpoint also changes the Device: selector in mic.txt.
             # At cold start, leave the first write to adopt_existing() / startup().
@@ -1078,6 +1100,7 @@ class MicControl:
         """A failed disconnect must not disable self-repair, or vice versa."""
         if not self.config_dir:
             raise ValueError("Equalizer APO is not installed.")
+        self.release_voice()
         if detached:
             self.unhook()
         else:
@@ -1200,8 +1223,79 @@ class MicControl:
                     self.player_holds.pop(session, None)
                 raise ValueError(self.sound_error)
 
+    def release_voice(self, *, write=True):
+        """Give up this temporary bypass before another action takes ownership of the mic.
+        A mixer action can combine the restore with its own immediate write, especially for mute."""
+        hold, self.voice_hold = self.voice_hold, None
+        if hold is None:
+            return False
+        if self.bypass and self.level_hold is None:
+            self.bypass = hold.previous
+            if write:
+                self.write_mic(now=True)
+        return True
+
+    def check_voice(self):
+        hold = self.voice_hold
+        if hold and (time.monotonic() >= hold.expires or not self.bypass or self.level_hold is not None
+                     or not self.mic_connected() or self.device() != hold.device or self.current["route"] != hold.route
+                     or self.current["mute"] or self.monitor.on
+                     or (hold.route == "guitar" and not self.current["guitar"]["mute"])):
+            self.release_voice()
+
+    def begin_voice(self, body):
+        duration, requested = body.get("duration"), body.get("deviceId")
+        if type(duration) not in (int, float) or not VOICE_MIN_SECONDS <= duration <= VOICE_MAX_SECONDS:
+            raise ValueError("Choose a recording length between 0.4 and 22 seconds.")
+        if not isinstance(requested, str) or not requested or requested != self.device_id:
+            raise ValueError("The selected microphone changed. Check your input and try again.")
+        self.check_hold()
+        if self.voice_hold:
+            raise ValueError("Voice Lab is already recording in another window.")
+        if self.level_hold:
+            raise ValueError("Finish Auto level before recording a voice sample.")
+        if self.quit_requested or self.restart_requested:
+            raise ValueError("Mic Control is closing. Reopen it before recording.")
+        self.refresh_devices()
+        self._environment = self.connection_state()
+        if self.device_id != requested or not self.mic_connected():
+            raise ValueError("Connect the selected microphone to Equalizer APO before recording.")
+        if self.current["mute"]:
+            raise ValueError("Unmute the microphone before recording.")
+        if self.monitor.on or self.monitor.activity()["running"]:
+            raise ValueError("Turn off live monitoring before recording.")
+        if self.current["route"] == "guitar" and not self.current["guitar"]["mute"]:
+            raise ValueError("Mute the guitar or turn it off before recording.")
+        previous, token = self.bypass, secrets.token_urlsafe(24)
+        self.bypass = True
+        self.write_mic(now=True)
+        if self.mic_error:
+            self.bypass = previous
+            raise ValueError(self.mic_error)
+        self.voice_hold = VoiceLease(token, time.monotonic() + VOICE_HOLD, previous,
+                                     dict(self.device()), self.current["route"])
+        return {"token": token, "previousBypass": previous}
+
+    def end_voice(self, body):
+        token, hold = body.get("token"), self.voice_hold
+        restored = False
+        if hold and isinstance(token, str) and token.isascii() and secrets.compare_digest(token, hold.token):
+            # Do not certify a take recorded across an unplug or a damaged config. Always release
+            # this lease, even when Windows cannot enumerate the device at the end of the take.
+            try:
+                self.refresh_devices()
+                self._environment = self.connection_state()
+                self.check_voice()
+            finally:
+                restored = self.release_voice() and not self.mic_error
+        rate = (self.device() or {}).get("rate") or 48000
+        return {"restored": restored, "bypass": self.bypass,
+                "latency": 0 if self.bypass else chain.chain_latency_ms(self.current, self.lib, rate),
+                "guitarLatency": 0 if self.bypass else chain.guitar_latency_ms(self.current, self.lib, rate)}
+
     def check_hold(self):
         now = time.monotonic()
+        self.check_voice()
         if self.held:
             self.player_holds = {k: t for k, t in self.player_holds.items() if t > now}
             if not self.held:
@@ -1260,6 +1354,7 @@ class MicControl:
                 self.crashed[pid] = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
                 self._generation += 1  # remains disabled even when saving fails
                 self.lib.disabled = set(self.crashed)
+                self.release_voice(write=False)
                 self.last_text = None  # rewrite without it
                 self.write_mic(now=True)
                 self.save()
@@ -1276,6 +1371,8 @@ class MicControl:
             return
         try:
             needs_hook = not self.is_hooked()
+            if self.voice_hold and (needs_hook or not self.config_matches(self.mic_file, self.last_text)):
+                self.release_voice()
             if not self.plugins_ok():
                 log("plugins missing, reinstalling")
                 self.install_plugins()
@@ -1348,6 +1445,8 @@ class MicControl:
                 stores[key][name] = (chain.sanitize({"route": "guitar", "guitar": settings}, self.lib)["guitar"] if key == "guitarPresets"
                                      else chain.sanitize(settings, self.lib))
                 count += 1
+        if isinstance(data.get("applied"), dict):
+            self.release_voice()
         previous = self.current, self.bypass, self.level_hold
         if isinstance(data.get("applied"), dict):
             new = chain.sanitize(data["applied"], self.lib)
@@ -1406,6 +1505,7 @@ class MicControl:
         with self.lock:
             # The last slider move may return exactly to the applied value while the previous
             # preview is still on disk. Cancelling its trailing write must not strand that sound.
+            self.voice_hold = None
             pending = self.flush_timer is not None
             if pending:
                 self.flush_timer.cancel()
@@ -1458,7 +1558,7 @@ class MicControl:
         # Saves, previews and device changes advance the generation. The remaining independent
         # switches can change without saving. Live monitor counters travel in each ping instead.
         return format(hash((self._generation, self._environment, self.notice, self.update_problem,
-                            self.error, self.mic_connected(), self.bypass, self.held, self.sound, self.sound_crash,
+                            self.error, self.mic_connected(), self.bypass, bool(self.voice_hold), self.held, self.sound, self.sound_crash,
                             self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
                             self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
                             tray.alive(), tray.gave_up, self.monitor.on, self.monitor.output_generation)), "x")
@@ -1471,6 +1571,7 @@ class MicControl:
             self.last_player = self.last_ping
         return {"ok": True, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
                 **self.mixer_status(), "detached": self.detached, "tray": tray.alive(),
+                "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
                 "soundMode": self.sound, "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
                 "muteHotkey": self.mute_hotkey, "hotkeyOk": self.hotkey_ok, "monitor": self.monitor.activity()}
@@ -1513,6 +1614,7 @@ class MicControl:
             "applied": self.applied,
             "dirty": self.current != self.applied,
             "bypass": self.bypass,
+            "voiceMeasuring": bool(self.voice_hold),
             "latency": 0 if self.bypass else chain.chain_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
             "guitarLatency": 0 if self.bypass else chain.guitar_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
             "monitor": self.monitor.public(),
@@ -1545,6 +1647,10 @@ class MicControl:
             threading.Thread(target=reveal, daemon=True, name='show-window').start()
             return {'ok': True}
         with self.lock:
+            if path == "/api/voice/begin":
+                return self.begin_voice(body)
+            if path == "/api/voice/end":
+                return self.end_voice(body)
             if path == "/api/preview":
                 if not isinstance(body.get("settings"), dict):
                     raise ValueError("Settings must be an object.")
@@ -1558,19 +1664,29 @@ class MicControl:
                 new["guitar"]["on"] = new["route"] == "guitar"
                 if new != self.current:
                     self._generation += 1
+                ended_voice = self.release_voice(write=False)
                 self.current = new
                 self.bypass, self.level_hold = False, None
-                self.write_mic()
+                self.write_mic(now=ended_voice)
                 return {**self.mixer_status(), "dirty": self.current != self.applied, "error": self.mic_error or self.config_error,
                         "latency": chain.chain_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000),
                         "guitarLatency": chain.guitar_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000)}
             if path == "/api/apply":
+                self.release_voice(write=False)
                 self.bypass, self.level_hold = False, None
                 self.write_mic(now=True)
                 if self.mic_error or self.config_error:
                     raise ValueError(self.mic_error or self.config_error)
                 self.save_changes(applied=copy.deepcopy(self.current))
             elif path in ("/api/revert", "/api/bypass"):
+                if path == "/api/bypass":
+                    if not isinstance(body.get("on"), bool):
+                        raise ValueError("Choose whether to bypass the effects.")
+                    if body.get("autoLevelEnd") is True and not self.level_hold:
+                        return self.snapshot()  # stale cleanup cannot supersede a new recording or manual A/B
+                    if self.voice_hold and body.get("autoLevel") is True:
+                        raise ValueError("Finish the Voice Lab recording before starting Auto level.")
+                self.release_voice(write=False)
                 before = self.current, self.bypass, self.level_hold
                 if path == "/api/revert":
                     if self.current != self.applied:
@@ -1578,14 +1694,15 @@ class MicControl:
                     self.current = copy.deepcopy(self.applied)
                     self.bypass, self.level_hold = False, None
                 else:
-                    if not isinstance(body.get("on"), bool):
-                        raise ValueError("Choose whether to bypass the effects.")
-                    if body["on"] and body.get("autoLevel") is True:
+                    if body.get("autoLevelEnd") is True:
+                        self.bypass, self.level_hold = self.level_hold[1], None
+                    elif body["on"] and body.get("autoLevel") is True:
                         previous = self.level_hold[1] if self.level_hold else self.bypass
                         self.level_hold = time.monotonic() + LEVEL_HOLD, previous
+                        self.bypass = True
                     else:
                         self.level_hold = None
-                    self.bypass = body["on"]
+                        self.bypass = body["on"]
                 self.write_mic(now=True)
                 if self.mic_error:
                     self.current, self.bypass, self.level_hold = before
@@ -1598,6 +1715,7 @@ class MicControl:
                 switches = {"micMute", "guitarMute", "guitarOn"}.intersection(body)
                 if not switches or not all(isinstance(body[k], bool) for k in switches):
                     raise ValueError("Choose a mute or guitar switch and set it on or off.")
+                self.release_voice(write=False)
                 previous = self.current, self.applied
                 self.current, self.applied = copy.deepcopy(previous)
                 for s in (self.current, self.applied):
@@ -1635,6 +1753,7 @@ class MicControl:
             elif path == "/api/device":
                 self.refresh_devices()
                 if any(d["id"] == body.get("id") for d in self.devices):
+                    self.release_voice(write=False)
                     previous = self.device_id, self.device_info
                     self.device_id = body["id"]
                     self.write_mic(now=True)
@@ -1658,6 +1777,8 @@ class MicControl:
                     raise ValueError("Choose a valid monitor output.")
                 if "mode" in body and body["mode"] not in MONITOR_MODES:
                     raise ValueError("Choose a valid monitor mode.")
+                if body.get("on") and self.release_voice() and self.mic_error:
+                    raise ValueError(self.mic_error)
                 # The watchdog can also call sync(). Keep the old live route until the save succeeds.
                 with m.lock:
                     previous = m.settings()
@@ -1691,6 +1812,12 @@ class MicControl:
                     if not isinstance(body.get("settings"), dict):
                         raise ValueError("Settings must be an object.")
                     name = name.strip()[:40]
+                    if not isinstance(body.get("createOnly", False), bool):
+                        raise ValueError("Choose whether to create a new preset.")
+                    # Make the duplicate check and save atomic across windows, after applying
+                    # the same name limit as normal saves. Explicit overwrite still works.
+                    if body.get("createOnly") and (name in store or name in builtin):
+                        raise ValueError("A preset with that name already exists. Choose another name.")
                     if name in builtin:
                         raise ValueError("Pick a different preset name.")
                     if name not in store and len(store) >= MAX_PRESETS:
@@ -1750,12 +1877,14 @@ class MicControl:
                 self.closing_at = time.monotonic()
                 return {"ok": True}
             elif path == "/api/restart":
+                self.release_voice()
                 self.restart_requested = True
                 return {"ok": True}
             elif path == "/api/crash-guard/clear":
                 pid = body.get("id")
                 if not isinstance(pid, str) or pid not in self.crashed:
                     raise ValueError("Choose a disabled effect.")
+                self.release_voice(write=False)
                 previous = self.crashed
                 self.crashed = {k: v for k, v in previous.items() if k != pid}
                 self.lib.disabled = set(self.crashed)
@@ -1788,6 +1917,7 @@ class MicControl:
             elif path in ("/api/quit", "/api/disconnect-and-quit"):
                 # The regular quit keeps the last saved chain active in Windows.
                 # Only the explicit, confirmed tray action requests a persistent disconnect.
+                self.release_voice()
                 if path == "/api/disconnect-and-quit":
                     self.set_detached(True)
                 self.quit_requested = True
@@ -1805,6 +1935,21 @@ class MicControl:
 
 app = None
 server = None
+
+
+def voice_settings(encoded):
+    """Accept voice controls only. Device routing, plugin paths and crash policy are local."""
+    if not encoded or len(encoded) > VOICE_HEADER_LIMIT:
+        raise ValueError("Missing or oversized Voice Lab settings.")
+    try:
+        raw = json.loads(base64.b64decode(encoded, validate=True).decode("utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError
+        # The take is already mono. A saved guitar mix, microphone mute or a connected
+        # hardware switch must never change the take or the live routing.
+        return chain.sanitize(dict(raw, route="in1", mute=False, guitar={}), app.lib)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Voice Lab settings.") from None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1915,6 +2060,89 @@ class Handler(BaseHTTPRequestHandler):
                 break
         self._send(404, {"error": "not found"})
 
+    def _voice_render(self, length):
+        """In-memory preview of a local take, independent of any live recording lease."""
+        if length % 4 or not VOICE_MIN_SECONDS * VOICE_BYTES_PER_SECOND <= length <= VOICE_MAX_SECONDS * VOICE_BYTES_PER_SECOND:
+            self.close_connection = True
+            return self._send(413 if length > VOICE_MAX_SECONDS * VOICE_BYTES_PER_SECOND else 400,
+                              {"error": "Choose a 0.4 to 22 second mono take at 48 kHz."})
+        if (self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1
+                or len(self.headers.get_all("X-Voice-Settings", [])) != 1):
+            self.close_connection = True
+            raise ValueError("Send one Voice Lab settings header and a fixed-length float32 take.")
+        # Bound uploads as well as workers. A timed-out worker keeps its slot until it exits.
+        slots = VOICE_SLOTS
+        if not slots.acquire(blocking=False):
+            self.close_connection = True
+            return self._send(429, {"error": "Two voice previews are already running. Try again shortly."},
+                              headers={"Retry-After": "1"})
+        started = False
+        try:
+            settings = voice_settings(self.headers["X-Voice-Settings"])
+            deadline = time.monotonic() + self.timeout
+            parts, remaining = [], length
+            while remaining:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                chunk = self.rfile.read1(min(remaining, 128 * 1024))
+                if not chunk:
+                    raise ValueError("The voice sample was interrupted.")
+                parts.append(chunk)
+                remaining -= len(chunk)
+            samples = b"".join(parts)
+            parts.clear()
+            if not all(map(math.isfinite, memoryview(samples).cast("f"))):
+                raise ValueError("The voice sample contains invalid numbers.")
+
+            # Snapshot only the local device rate and crash guard. No audio, plugin work,
+            # network reads or response writes may hold the state lock.
+            if not app.lock.acquire(timeout=2):
+                return self._send(503, {"error": "The audio settings are busy. Try again shortly."})
+            try:
+                rate = (app.device() or {}).get("rate") or 48000
+                disabled = sorted(app.lib.disabled)
+            finally:
+                app.lock.release()
+
+            done, result = threading.Event(), {}
+
+            def process():
+                try:
+                    import voice_render
+                    result["audio"], result["warnings"] = voice_render.render(samples, settings, disabled, rate=rate)
+                except ValueError as error:
+                    result["error"] = str(error)[:200]
+                except Exception:  # Avoid putting take data or renderer internals in the log.
+                    result["error"] = "The local preview failed. Try again with fewer effects."
+                finally:
+                    slots.release()
+                    done.set()
+
+            threading.Thread(target=process, name="voice-preview", daemon=True).start()
+            started = True
+        except TimeoutError:
+            self.close_connection = True
+            return self._send(408, {"error": "The voice sample took too long to arrive."})
+        except (ValueError, OSError):
+            self.close_connection = True
+            raise
+        finally:
+            if not started:
+                slots.release()
+
+        if not done.wait(VOICE_RENDER_TIMEOUT):
+            return self._send(504, {"error": "Voice preview timed out. Try a shorter take or fewer effects."})
+        if "error" in result:
+            raise ValueError(result["error"])
+        audio, warnings = result["audio"], result["warnings"]
+        if (not isinstance(audio, bytes) or len(audio) != length or not isinstance(warnings, list)
+                or not all(isinstance(item, str) for item in warnings)):
+            raise ValueError("The preview returned incomplete audio.")
+        encoded = base64.b64encode(json.dumps(warnings, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        if len(encoded) > VOICE_HEADER_LIMIT:
+            raise ValueError("Too many preview warnings. Try fewer effects.")
+        return self._send(200, audio, "application/octet-stream", headers={"X-Voice-Warnings": encoded})
+
     def do_POST(self):
         if not self._trusted() or self.headers.get("X-Mic-Control") != "1":
             return self._send(403, {"error": "forbidden"})
@@ -1923,11 +2151,15 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         upload = urlsplit(self.path).path == '/api/soundboard/import'
-        limit = soundboard.MAX_UPLOAD if upload else MAX_RESTORE if self.path == "/api/restore" else MAX_BODY
+        voice = self.path == "/api/voice/render"
+        limit = (VOICE_MAX_SECONDS * VOICE_BYTES_PER_SECOND if voice else soundboard.MAX_UPLOAD if upload
+                 else MAX_RESTORE if self.path == "/api/restore" else MAX_BODY)
         if not 0 <= length <= limit:
             self.close_connection = True  # don't read megabytes of junk; drop the connection after answering
             return self._send(413, {"error": "Request too large."})
         try:
+            if voice:
+                return self._voice_render(length)
             if upload:
                 filename = parse_qs(urlsplit(self.path).query).get('name', ['clip.wav'])[0]
                 blob = self.rfile.read(length)
@@ -1961,7 +2193,7 @@ use_tray = False
 
 
 def current_engine_version():
-    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name)
+    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name, "voice_render.py")
     # A standalone tray/monitor upgrade also requires a clean handover. Optional helpers
     # may be absent on a minimal install, so their absence must not prevent Python updates.
     native = [code_version(path.with_suffix(".dll")) or "absent" for path in (TRAY_EXE, MONITOR_EXE)]
@@ -2133,6 +2365,14 @@ def stall_guard():
     while True:
         time.sleep(2)
         stuck = app.lock.held_for()
+        # A background update check can occupy the watchdog for longer than a recording.
+        # Backstop the same lease deadline independently, without blocking the stall detector.
+        hold = app.voice_hold
+        if hold and time.monotonic() >= hold.expires and app.lock.acquire(blocking=False):
+            try:
+                app.check_voice()
+            finally:
+                app.lock.release()
         if stuck > LOCK_STUCK_AFTER:
             monitor_was_on = app.monitor.on  # keep hearing yourself across the restart
             log(f"engine stuck for {stuck:.0f} s, restarting. Where it hangs:\n{app.lock.holder_stack()}")

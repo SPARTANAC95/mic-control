@@ -105,8 +105,112 @@ sealed partial class Monitor
         Require(dst.AsSpan(0, keep * 2).SequenceEqual(Input(limit + huge - keep, keep, 2)), "stale audio after stall");
     }
 
+#if !ORIGINAL_MONITOR
+    static unsafe void CheckSignal()
+    {
+        foreach (int sampleRate in new[] { 44100, 48000, 96000, 192000 })
+        {
+            var m = Synthetic(sampleRate, 2, 96);
+            int span = (int)Math.Round(sampleRate * .008);
+            var output = new float[span * 2];
+            float last = 0;
+            foreach (float target in new[] { 1f, .37f, 0f, .8f })
+            {
+                float start = last;
+                int remaining = span;
+                while (remaining > 0)
+                {
+                    int block = Math.Min(remaining, 73);
+                    Array.Fill(output, 1f);
+                    m.PrepareOutput(output, block, block, target);
+                    for (int f = 0; f < block; f++)
+                    {
+                        float current = output[2 * f];
+                        Require(current == output[2 * f + 1], "gain split stereo image");
+                        Require((target > start ? current >= last : current <= last) &&
+                            Math.Abs(current - last) <= 1.51f / span, "gain jumped or reversed");
+                        last = current;
+                    }
+                    remaining -= block;
+                }
+                Require(last == target && m.gainLeft == 0, "volume ramp missed exact duration or endpoint");
+            }
+            Array.Fill(output, 1f);
+            m.PrepareOutput(output, 31, 31, 0);
+            float before = output[60];
+            Array.Fill(output, 1f);
+            m.PrepareOutput(output, 1, 1, 1);
+            Require(Math.Abs(output[0] - before) < .0001, "retarget jumped");
+            m.PrepareOutput(output, 0, span, 1);
+            Require(output[0] > 0 && output[0] < before && output[^1] == 0, "abrupt starvation or stale tail");
+            Array.Fill(output, 1f);
+            m.PrepareOutput(output, span, span, 1);
+            Require(output[0] < .001 && output[^1] == 1, "missing recovery ramp");
+        }
+
+        var meter = Synthetic(48000, 2, 48);
+        var raw = new[] { float.PositiveInfinity, float.NaN, -.25f, float.NegativeInfinity, .5f, .75f };
+        var converted = new float[6];
+        fixed (float* ptr = raw)
+            meter.ReadCapture(converted, (IntPtr)ptr, 3, 2, true, 32, false);
+        Require(converted.AsSpan().SequenceEqual(new float[] { 0, 0, -.25f, 0, .5f, .75f }) &&
+            meter.invalidFrames == 2, "invalid frames must count once and preserve good channels");
+        meter.ReadCapture(converted, IntPtr.Zero, 3, 2, true, 32, true);
+        Require(converted.AsSpan().SequenceEqual(new float[6]), "silence flag ignored");
+
+        meter.gain = meter.gainGoal = 1;
+        var blockOut = new float[] { 2f, -1.5f, .5f, -.5f };
+        meter.PrepareOutput(blockOut, 2, 2, 1);
+        Require(blockOut[0] == 1 && blockOut[1] == -1, "clip protection");
+        using (var doc = System.Text.Json.JsonDocument.Parse(meter.Status(0, 0)))
+        {
+            var status = doc.RootElement;
+            Require(status.GetProperty("clippedFrames").GetInt32() == 1 &&
+                status.GetProperty("invalidFrames").GetInt32() == 2 &&
+                status.GetProperty("peak").GetDouble() == 2 &&
+                Math.Abs(status.GetProperty("rms").GetDouble() - Math.Sqrt(.625)) < .000001 &&
+                status.GetProperty("transferMs").ValueKind == System.Text.Json.JsonValueKind.Null, "meter statistics");
+        }
+        using (var doc = System.Text.Json.JsonDocument.Parse(meter.Status(0, 0)))
+        {
+            var status = doc.RootElement;
+            Require(status.GetProperty("clippedFrames").GetInt32() == 1 &&
+                status.GetProperty("peak").GetDouble() == 0 && status.GetProperty("rms").GetDouble() == 0,
+                "cumulative and interval meter reset");
+        }
+        var packet = new float[96];
+        Array.Fill(packet, .5f);
+        meter.QueueCapture(packet, 48, 1, 0, 0); // startup flag, no predecessor
+        meter.QueueCapture(packet, 48, 1, 96, 0);
+        Require(meter.micGlitches == 1 && meter.micMissing == 48 && meter.resyncs == 1 &&
+            meter.writePos - meter.readPos == 48, "discontinuity counted twice or stale samples retained");
+        meter.QueueCapture(packet, 48, 4, 1000000, 1);
+        Require(meter.micMissing == 48 && meter.anchorMs == 0, "invalid timestamp counted as missing audio");
+        ulong qpc = (ulong)(Stopwatch.GetTimestamp() * (10000000.0 / Stopwatch.Frequency)) - 50000;
+        meter.QueueCapture(packet, 48, 0, 144, qpc);
+        var dst = new float[96];
+        int got = meter.Pull(dst, 48, 0);
+        meter.PrepareOutput(dst, got, 48, 1);
+        Require(dst[0] > .48 && dst[1] < -.48 && dst[^1] < .03, "hard resync cut or missing ramp");
+        using (var doc = System.Text.Json.JsonDocument.Parse(meter.Status(0, 0)))
+        {
+            var status = doc.RootElement;
+            Require(status.GetProperty("queueMs").GetDouble() == 2 &&
+                status.GetProperty("transferMs").GetDouble() >= 6.99, "timestamp anchor or queue delay");
+        }
+        var noPos = Synthetic(48000, 2, 48);
+        for (int i = 0; i < 10; i++) noPos.QueueCapture(packet, 48, 0, 0, 0);
+        Require(noPos.resyncs == 0 && noPos.Pull(new float[960], 480, 0) == 480,
+            "absent position data caused perpetual rebuffering");
+        Console.WriteLine("PASS: 8 ms ramps, retarget, dropout decay, resync, finite samples, clipping, RMS, timestamp and status");
+    }
+#endif
+
     internal static int CheckBuffer()
     {
+#if !ORIGINAL_MONITOR
+        CheckSignal();
+#endif
         foreach (int channels in new[] { 1, 2, 6, 8 }) CheckPackets(channels);
         CheckSplice(72);
         CheckSplice(-80);

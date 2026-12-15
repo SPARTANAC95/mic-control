@@ -1,0 +1,105 @@
+/* Voice Lab follows the mixer controls. Teal marks the measured input,
+   periwinkle marks the local listening path, amber marks recoverable issues. */
+.lab-tools {display:flex; align-items:center; gap:16px; flex-wrap:wrap; min-width:0}
+#voiceLabBtn {color:#98f4e4; background:#193631; height:31px; padding-inline:12px; font-size:12.5px; border:1px solid #31645c}
+#voiceLabBtn:hover {background:#254b44; color:#c1fff1}
+.vl-warn {color:var(--yellow)!important}
+.vl-ok {color:var(--green)}
+.voice-lab {background:#060810c9; backdrop-filter:blur(8px)}
+.voice-lab .vl {
+  width:min(892px,96vw);max-height:93dvh;overflow:auto;overscroll-behavior:contain;
+  padding:0; border-radius:16px; color:var(--text);font-size:13px;
+  background:#151921;border:1px solid #313747;box-shadow:0 30px 100px #0009;
+  scrollbar-width:thin;scrollbar-color:var(--line-2) var(--rail);font-variant-numeric:tabular-nums
+}
+.vl header,.vl footer,.vl-line,.vl-profile,#vlTransport,.vl-pair {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.vl header,.vl footer {padding:16px 24px;background:#191e28;position:sticky;z-index:2}
+.vl header {border-bottom:1px solid var(--line);top:0}
+.vl footer {border-top:1px solid var(--line);bottom:0;flex-wrap:wrap;row-gap:8px}
+.vl header>div,.vl-profile>* {min-width:0}
+.vl header h3 {letter-spacing:-.65px;font-size:22px}
+#vlDevice,#vlClock,#vlStatus {font-size:12px;color:var(--dim)}
+#vlDevice,.vl-line b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#vlClock {flex:none}
+#vlStatus {flex:1 1 240px;line-height:1.55}
+.vl h4 {font-size:15px;line-height:1.4;margin:0;letter-spacing:-.2px;font-weight:500}
+.vl p,.vl small,.vl-label {line-height:1.6;color:var(--muted);font-size:12px;margin:8px 0 13px}
+.vl small {display:block;color:var(--dim);font-size:11.5px}
+.vl .btn {min-height:34px;font-size:12.5px;justify-content:center}
+.vl input:not([type=range]) {accent-color:var(--green)}
+.vl input[type=checkbox] {width:15px;height:15px;margin:0;cursor:pointer;flex:none}
+.vl select {max-width:100%;min-width:0;font-size:12px}
+.vl-grid {display:grid;grid-template-columns:1.45fr 1fr}
+.vl-main,.vl aside {padding:21px 24px;min-width:0}
+.vl aside {background:#13171f; border-left:1px solid var(--line)}
+.vl hr {margin:22px 0 18px;border:0;border-bottom:1px solid var(--line)}
+#vlAlert {padding:12px 24px;background:#39242e;color:#ffb6c2;line-height:1.5}
+#vlBlocked {color:var(--yellow)}
+.vl-stage {background:#0b1017; border:1px solid #2c3443;border-radius:11px;padding:15px;margin-bottom:19px}
+.vl-stage .vl-line b {font-size:13px;font-weight:500}
+.vl-wave {position:relative;height:100px;overflow:hidden;margin:10px 0 0}
+#vlWave {width:100%;height:100%;display:block}
+#vlChapters {position:absolute;inset:0;display:grid;grid-template-columns:15% auto;color:var(--accent);font-size:11px}
+#vlChapters span {padding:7px 6px}
+#vlChapters span:first-child {color:var(--green);border-right:1px dashed #62deca80}
+#vlPlayhead {position:absolute;left:0;top:0;bottom:0;width:1px;background:#d5dafecc}
+#vlSeek {width:100%;margin:0;height:12px;accent-color:var(--accent);cursor:pointer}
+#vlSeek:disabled {display:none}
+#vlTransport {margin-top:12px;flex-wrap:wrap;justify-content:flex-start;gap:9px}
+#vlTransport label,.vl-label {display:flex;align-items:center;gap:6px;cursor:pointer}
+#vlTransport label {margin-left:auto;font-size:12px}
+#vlTransport #vlPlay {min-width:74px}
+#vlPrep blockquote {color:#e4e9ff;background:#1b2030;border-left:2px solid var(--accent);border-radius:0 8px 8px 0;margin:15px 0 19px;padding:12px 15px;line-height:1.75;font-size:14px}
+#vlPrepare .vl-warn {font-size:12px}
+#vlImport {width:100%;margin-bottom:7px}
+#vlCompare .vl-line {margin-bottom:10px}
+#vlTracks {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#vlTracks button,.vl-pair button {background:#202631;border-radius:8px;border:1px solid var(--line-2);color:var(--text);text-align:left;padding:10px;min-width:0}
+#vlTracks button:enabled:hover,.vl-pair button:hover {background:#2a3343}
+#vlTracks button[aria-pressed=true],.vl-pair button[aria-pressed=true] {border-color:#848fd3;background:#2c3451;color:#e0e4ff}
+#vlTracks button:disabled {opacity:.56;cursor:default}
+#vlTracks b {font-size:13px;font-weight:500}
+#vlTracks small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);margin:3px 0 0}
+#vlTracks+.vl-label {margin:14px 0 6px}
+#vlRevealText {color:var(--green);white-space:pre-wrap}
+.vl-pair {margin:10px 0}
+.vl-pair>* {flex:1}
+.vl-pair button {font-size:24px;text-align:center;min-height:75px}
+#vlStats {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;font-size:12px;color:var(--muted);margin:13px 0 17px}
+#vlStats b {font-weight:500;color:var(--green);text-align:right}
+#vlOptions label {display:flex;gap:9px;padding:10px 0;border-top:1px solid var(--line);cursor:pointer}
+#vlOptions label>span {display:block;min-width:0}
+#vlOptions strong {font-weight:500;font-size:13px}
+#vlOptions b {display:block;color:var(--accent);font-size:12px;margin:4px 0;font-weight:450}
+#vlOptions small {margin:0}
+#vlActions>.btn {width:100%;margin-top:7px;height:auto;white-space:normal}
+.vl-profile {border-top:1px solid var(--line);padding-top:14px}
+.vl-profile input {flex:1;width:100%;border:1px solid var(--line-2);border-radius:7px;background:var(--well);color:var(--text);font:inherit;font-size:12px;padding:8px}
+.vl-profile button {flex:none}
+#vlWarnings p {font-size:11.8px}
+@media(max-width:1090px){
+  .lab-tools {gap:8px}
+  #voiceLabBtn {padding-inline:9px}
+}
+@media(max-width:780px){
+  .vl-grid {grid-template-columns:1fr}
+  .vl-main,.vl aside,.vl header,.vl footer {padding:15px}
+  .vl aside {border-top:1px solid var(--line);border-left:0}
+  .vl footer {position:static}
+  #studioBar .lab-tools {flex:1; justify-content:space-between}
+  #studioBar .snapshots {width:auto}
+  #studioBar .snapshots>span {display:none}
+  #vlTracks {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:440px){
+  #studioBar .lab-tools {gap:5px}
+  .vl-stage {padding:10px}
+  .vl-line {gap:6px}
+  #vlChapters span {padding-inline:2px;font-size:10px}
+  #vlTracks button {padding:8px}
+  #vlTracks b {font-size:12px}
+  #vlTransport label {margin-left:0}
+  .vl-pair {flex-wrap:wrap}
+  .vl-pair select {flex-basis:100%}
+  .vl-wave {height:78px}
+}

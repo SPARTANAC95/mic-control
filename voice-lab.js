@@ -1,0 +1,745 @@
+// Local reference take, offline rendering and calibration. The only operations
+// that affect the live mic are the bounded measurement and an explicit preview.
+const VoiceLab=(()=>{
+  'use strict';
+  const rate=48000, maxSeconds=20;
+  let active=null;
+  const waitText='Stay quiet for three seconds. Then speak at your usual distance, ending with a louder phrase.';
+  const passage='Brate, je l’ me čuješ kako treba? Evo, pričam kao i svako veče kad smo na Discordu. Sad ću malo tiše, čisto da vidiš čuje li se svaka riječ. Čekaj, stani! S lijeve strane su, iza zida!';
+  const labels={original:'Original',current:'Current',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
+  const names=Object.keys(labels);
+  const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
+  const db=x=>x>0?fmt(20*Math.log10(x))+' dBFS':'−∞ dBFS';
+  const hh=s=>'0:'+Math.floor(s).toString().padStart(2,'0');
+  const describe=v=>v===true?'On':v===false?'Off':typeof v==='number'?fmtDb(v):String(v);
+  function monitorStats(s,k) {
+    if(!Number.isFinite(s.queueMs)) return '';
+    const drop=Number(s.underruns||0), glitches=Number(s.micGlitches||0), clipped=Number(s.clippedFrames||0), invalid=Number(s.invalidFrames||0);
+    const warn=drop||glitches||clipped||invalid||s.resyncs;
+    return k('Audio stream',s.rebuffering?'<b class="vl-warn">Refilling buffer</b>':warn?'<b class="vl-warn">Check events below</b>':'<b class="vl-ok">Stable so far</b>')
+      + k('Buffer',fmt(s.queueMs)+' ms queued · '+Number(s.resyncs||0)+' resets')
+      + (Number.isFinite(s.transferMs)?k('Capture to submit',fmt(s.transferMs)+' ms observed'):'')
+      + k('Output level',db(s.rms)+' RMS · '+db(s.peak)+' peak')
+      + k('Capture gaps',glitches+' events · '+fmt(s.micMissingMs||0)+' ms missing')
+      + k('Output events',clipped+' clipped frames · '+invalid+' invalid frames')
+      + k('Since start',Number(s.late||0)+' late buffers');
+  }
+  function markup(){
+    return `<div class="modal-panel vl" role="dialog" aria-modal="true" aria-labelledby="vlTitle">
+      <header><div><h3 id="vlTitle">Voice Lab</h3><div id="vlDevice"></div></div>
+        <button class="btn" id="vlClose">Close</button></header>
+      <div id="vlAlert" role="alert" hidden></div>
+      <div class="vl-grid">
+        <section class="vl-main">
+          <div class="vl-stage">
+            <div class="vl-line"><b id="vlCaption">One take, multiple sounds</b><span id="vlClock">0:00 / 0:20</span></div>
+            <div class="vl-wave"><canvas id="vlWave" aria-hidden="true"></canvas><i id="vlPlayhead"></i>
+              <div id="vlChapters"><span>Room</span><span>Voice</span></div></div>
+            <input id="vlSeek" type="range" aria-label="Position in take" min="0" step=".01" max="20" value="0" disabled>
+            <div id="vlTransport" hidden><button id="vlPlay" class="btn white">Play</button>
+              <button id="vlHome" class="btn" title="Return to the start of speech">Restart</button>
+              <label><input type="checkbox" id="vlLoop">Loop</label>
+              <label><input type="checkbox" id="vlMatch" checked>Match levels</label></div>
+          </div>
+          <section id="vlPrep">
+            <h4 id="vlPrompt">20-second microphone check</h4>
+            <p id="vlGuide">${waitText}</p>
+            <blockquote lang="sr-Latn">${passage}</blockquote>
+            <div id="vlPrepare">
+              <p id="vlNotice" class="vl-warn"></p>
+              <button id="vlRecord" class="btn white">Record 20 seconds</button>
+              <p id="vlBlocked" hidden></p>
+            </div>
+            <div id="vlRecording" hidden>
+              <button id="vlFinish" class="btn white" disabled>Finish early</button>
+              <button id="vlCancel" class="btn">Cancel</button>
+            </div>
+          </section>
+          <section id="vlCompare" hidden>
+            <div class="vl-line"><h4>Compare sounds</h4><button class="btn" id="vlBlind">Blind test</button></div>
+            <div id="vlBlindSetup" hidden><div class="vl-pair"><select class="sel" id="vlA" aria-label="First sound"></select><select class="sel" id="vlB" aria-label="Second sound"></select></div>
+              <button class="btn white" id="vlShuffle">Shuffle and hide names</button></div>
+            <div id="vlHidden" hidden><div class="vl-pair"><button data-blind="0">A</button><button data-blind="1">B</button></div>
+              <button class="btn white" id="vlReveal">Reveal sounds</button></div>
+            <div id="vlNormal">
+              <div id="vlTracks">${names.map(key=>`<button data-track="${key}" aria-pressed="false" disabled><b>${labels[key]}</b><small>Waiting</small></button>`).join('')}</div>
+              <label class="vl-label" for="vlPreset">Compare a preset</label><select class="sel" id="vlPreset"></select>
+              <p id="vlDetail"></p>
+              <button class="btn" id="vlRetry" hidden>Retry rendering</button>
+            </div>
+            <p id="vlRevealText" role="status"></p>
+          </section>
+        </section>
+        <aside>
+          <div id="vlStart">
+            <h4>Use a reference take</h4>
+            <p>Load a dry recording to compare presets without opening your microphone. A processed file will have effects applied twice.</p>
+            <input id="vlFile" type="file" accept="audio/*,.wav,.flac,.m4a,.ogg,.webm" hidden>
+            <button class="btn" id="vlImport">Open audio file</button>
+            <label class="vl-label"><input id="vlRoom" type="checkbox" checked>First 3 seconds are room tone</label>
+            <p>WAV recommended. The first 20 seconds are used. Without room tone, you can compare sounds but calibration stays off.</p>
+            <hr>
+            <h4>What you’ll hear</h4>
+            <p>Original input, your current mic settings, Studio Classic, any saved preset and a mono Opus voice chat simulation.</p>
+            <p>Use headphones. The comparison cannot reproduce Discord filters, network loss or another listener’s setup.</p>
+          </div>
+          <div id="vlResults" hidden>
+            <h4>Voice calibration</h4>
+            <div id="vlStats"></div>
+            <p id="vlAdvice"></p>
+            <div id="vlWarnings"></div>
+            <div id="vlOptions"></div>
+            <div id="vlActions" hidden>
+              <button class="btn white" id="vlAudition">Listen to suggestions</button>
+              <button class="btn" id="vlPreview">Preview on live mic</button>
+              <p>Preview sends the checked changes to other apps. Use Apply in the mixer to keep them or Revert to undo.</p>
+              <div class="vl-profile"><input id="vlName" maxlength="40" aria-label="New calibrated preset" placeholder="Profile name"><button class="btn" id="vlSave">Save preset</button></div>
+            </div>
+          </div>
+          <div id="vlBlindHelp" hidden><h4>Listen without labels</h4><p>Choose A or B while playing. Switch at the same point in the take. Reveal both names when you’ve picked a favourite.</p></div>
+        </aside>
+      </div>
+      <footer><span id="vlStatus" role="status">Processed locally. No recording is kept when you close this panel.</span>
+        <button id="vlExport" class="btn" hidden>Save original WAV</button>
+        <button id="vlReset" class="btn" hidden>New take</button></footer>
+    </div>`;
+  }
+  function open() {
+    if(active || !state || actionBusy || $('.modal')) return;
+    if(recorder || micOpening || !player.paused || $('#stTest').disabled) return toast('Finish your mic test first.');
+    const prior=document.activeElement, modal=document.createElement('div');
+    modal.className='modal voice-lab';modal.innerHTML=markup();
+    document.body.append(modal);$('.app').inert=true;
+    const el=id=>$('#vl'+id,modal), hide=(id,yes=true)=>{el(id).hidden=yes;};
+    const say=text=>{el('Status').textContent=text;};
+    const alert=text=>{el('Alert').textContent=text;hide('Alert',!text);if(text) $('.vl',modal).scrollTop=0;};
+    const settings=clone(cur), dev=currentDevice(), device=state.deviceId;
+    const detached=!!state.apo.detached;
+    const input=detached && dev?.channels!==1 ? ['guitar','in1'].includes(settings.route)?1:settings.route==='in2'?2:0 : 0;
+    el('Notice').textContent=detached?
+      'Mic Control is disconnected. Recording uses the Windows input'+(input?' (Input '+input+')':'')+' and keeps processing disconnected. Use headphones and mute yourself in calls first.':
+      'Mute yourself in calls first. Recording temporarily bypasses Mic Control effects in every app. Keep your usual mic gain and distance.';
+    const config=Studio.voicePresets(state.presets).filter(p=>!p.fixedLevel||p.name!=='Studio Classic');
+    const classic=Studio.voicePresets(state.presets).find(p=>p.fixedLevel&&p.name==='Studio Classic');
+    const currentName=$('#micCustom [aria-pressed=true], #micBuiltins [aria-pressed=true]')?.textContent || 'Custom sound';
+    const selectedPreset=()=>config[Number(el('Preset').value)];
+    for(const [i,p] of config.entries()) el('Preset').add(new Option(p.name,String(i)));
+    el('Preset').value=String(Math.max(0,config.findIndex(p=>p.fixedLevel&&!p.settings.denoise.on)));
+    el('Device').textContent=[dev?.adapter,dev?.name,currentName].filter(Boolean).join('  ·  ');
+    let closed=false, capture=null, take=null, room=true, analysis=null, context=null, worker=null, workId=0;
+    let version=0, matchId=0, duration=20, selected='original', blind=null, controller=new AbortController();
+    let loading=false, saving=false, quality=[], peakBars=[], timer=0;
+    const tracks=new Map(), jobs=new Map(), calls=new Map(), errors=new Map();
+    const trackBtn=id=>$('[data-track="'+id+'"]',modal);
+    const presetSound=p=>{
+      const out=clone(p.settings);
+      if(p.builtin && !p.fixedLevel) {out.gain=settings.gain;out.gate.thresh=settings.gate.thresh;}
+      out.enabled=true;return out;
+    };
+    const issue=()=>{
+      if(!dev || device!==state.deviceId || (!detached && !micConnected())) return 'Connect your selected mic in Settings before recording.';
+      if(!detached && cur.mute) return 'Unmute the microphone before recording.';
+      if(!detached && cur.route==='guitar' && !cur.guitar.mute) return 'Mute Guitar in the bottom bar to isolate your voice.';
+      if(state.monitor?.on) return 'Turn off Monitor in the bottom bar before recording.';
+      if(!window.AudioWorkletNode) return 'Recording needs Chrome or Edge with AudioWorklet support.';
+      return '';
+    };
+    const ready=()=>{
+      const reason=issue();
+      el('Record').disabled=!!reason||loading;
+      hide('Blocked',!reason);el('Blocked').textContent=reason;
+      el('Import').disabled=loading;
+    };
+    function rpc(action, data) {
+      if (closed) return Promise.reject(Error('Closed.'));
+      if(!worker) {
+        const w=worker=new Worker('/voice-worker.js');
+        w.onmessage=({data:{id,result,error}})=>{
+          const cb=calls.get(id);if(!cb)return;
+          calls.delete(id);error?cb.reject(Error(error)):cb.resolve(result);
+        };
+        w.onerror=()=>{if(w===worker) stopWorker('Voice analysis could not start. Reopen Voice Lab.');};
+      }
+      return new Promise((resolve,reject)=>{
+        const id=++workId;
+        calls.set(id,{resolve,reject});worker.postMessage({id,action,room,...data});
+      });
+    }
+    function stopWorker(message='Cancelled.') {
+      worker?.terminate();worker=null;
+      for(const cb of calls.values()) cb.reject(Error(message));
+      calls.clear();
+    }
+    function inspectPing(r) {
+      if(closed)return;
+      if(!take && !capture)ready();
+      if(capture?.recording && (r.monitor?.on || (detached ? !r.detached : r.muted || r.micConnected===false || r.voiceMeasuring===false)))
+        cancel('Input or monitoring changed. Please record again.');
+      if(playing && r.monitor?.on) {pause();say('Listening stopped because monitoring turned on.');}
+    }
+    active={inspectPing,get measuring(){return !!capture?.token;}};
+    function audio() {
+      if(!context || context.state==='closed') context=new AudioContext({sampleRate:rate,latencyHint:'interactive'});
+      return context;
+    }
+    const clock=t=>{el('Clock').textContent=hh(t)+' / '+hh(duration);el('Playhead').style.left=clamp(t/duration*100,0,100)+'%';el('Seek').value=t;};
+    function draw() {
+      const c=el('Wave'), box=c.getBoundingClientRect(), dpr=Math.min(devicePixelRatio,2);
+      if(!box.width)return;
+      const w=box.width,h=box.height;
+      c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);
+      const g=c.getContext('2d');g.scale(dpr,dpr);
+      if(room) {g.fillStyle='#62deca0b';g.fillRect(0,0,w*3/duration,h);}
+      g.strokeStyle='#ccd6fa1a';g.lineWidth=1;g.beginPath();
+      for(let i=1;i<duration;i++){const x=i*w/duration;g.moveTo(x,0);g.lineTo(x,i%5===0?h:6);}
+      g.moveTo(0,h/2);g.lineTo(w,h/2);g.stroke();
+      for(let i=0;i<peakBars.length;i++) {
+        const [time,peak]=peakBars[i];
+        const amplitude=Math.min(1,Math.sqrt(peak))*h*.43;
+        g.fillStyle=peak>=.999?'#ff8293':time<3&&room?'#65dfc9':'#aeb9ff';
+        g.fillRect(Math.floor(time*w/duration),h/2-amplitude,Math.max(1,w/600-.35),Math.max(1,amplitude*2));
+      }
+    }
+    const resize=new ResizeObserver(draw);resize.observe(el('Wave'));
+    function makeWave(data) {
+      peakBars=[];
+      const step=Math.max(1,Math.floor(data.length/600));
+      for(let i=0;i<data.length;i+=step){
+        let peak=0;
+        for(let j=i;j<Math.min(i+step,data.length);j++) peak=Math.max(peak,Math.abs(data[j]));
+        peakBars.push([i/rate,peak]);
+      }
+      draw();
+    }
+
+    // Get permission before entering measurement bypass. A unique lease restores
+    // the exact previous A/B state on success, cancel, unplug or window loss.
+    function dropInput(run) {
+      clearTimeout(run.limit);
+      if(run.node) {
+        run.node.port.onmessage=null;run.node.port.postMessage('cancel');
+        run.node.port.close();run.node.disconnect();run.node=null;
+      }
+      run.source?.disconnect();run.source=null;
+      if(cancelRecording===run.lost) cancelRecording=null;
+      if(!run.keep && run.request===micRequest) releaseMic();
+    }
+    function cancel(message) {
+      const run=capture;if(!run)return;
+      run.cancelled=true;run.reason=message;run.cancelOpen?.();
+      run.reject?.(Error(message||'Recording cancelled.'));
+      dropInput(run);say('Restoring microphone settings…');
+    }
+    async function record() {
+      if(loading || take || capture || closed) return;
+      if(issue()){alert(issue());ready();return;}
+      Studio.stopTuner();alert('');
+      const run=capture={keep:!!stream?.active};
+      room=true;loading=true;ready();
+      hide('Start');hide('Prepare');hide('Recording',false);
+      el('Finish').disabled=true;el('Prompt').textContent='Preparing microphone…';
+      el('Caption').textContent='Opening input';say('Waiting for microphone access.');
+      el('Cancel').focus();
+      let result, failure='';
+      try {
+        await flushPreview();
+        if(run.cancelled)return;
+        const opening=ensureMic();run.request=micRequest;
+        const access=await Promise.race([opening,new Promise(resolve=>run.cancelOpen=()=>resolve(false))]);
+        run.cancelOpen=null;
+        if(run.cancelled)return;
+        if(!access)throw Error('Check microphone permission and input in Settings.');
+        if(run.cancelled)return;
+        run.lost=cancelRecording=()=>cancel('Microphone disconnected.');
+        const ac=audio();await ac.resume();
+        if(!ac.audioWorklet)throw Error('Recording requires AudioWorklet support. Try opening Studio in Edge or Chrome.');
+        if(!ac.labLoaded){await ac.audioWorklet.addModule('/voice-capture.js');ac.labLoaded=true;}
+        if(run.cancelled)return;
+        run.source=ac.createMediaStreamSource(stream);
+        run.node=new AudioWorkletNode(ac,'voice-capture',{numberOfInputs:1,numberOfOutputs:0});
+        run.source.connect(run.node);
+        if(detached){
+          const before=await api('/api/state');
+          if(!before.apo.detached || before.deviceId!==device || before.monitor?.on)
+            throw Error('Your device or processing changed. Reopen Voice Lab.');
+        }else{
+          const lease=await api('/api/voice/begin',{duration:maxSeconds,deviceId:device});
+          run.token=lease.token;
+          if(!run.token)throw Error('Voice Lab could not confirm measurement mode.');
+          bypass=state.bypass=true;syncAll();
+        }
+        if(run.cancelled)return;
+        run.recording=true;
+        el('Prompt').textContent='Stay quiet';
+        el('Guide').textContent='Measuring the room. Wait for the speech cue.';
+        el('Caption').textContent='Room tone';say(detached?'Mic Control stays disconnected.':'Original input is active for other apps.');
+        result=await new Promise((resolve,reject)=>{
+          run.reject=reject;
+          run.limit=setTimeout(()=>reject(Error('Audio clock stalled. Check the device and retry.')),25500);
+          run.node.onprocessorerror=()=>reject(Error('The recorder stopped. Try again.'));
+          run.node.port.onmessage=({data})=>{
+            if(run.cancelled)return;
+            if(data.samples){resolve(data.samples);return;}
+            const t=data.time;
+            if(t>=3 && !run.speaking){
+              run.speaking=true;el('Prompt').textContent='Speak normally';
+              el('Guide').textContent='Use the passage below or your own words. Include a quiet sentence and one louder line.';
+              el('Caption').textContent='Voice';
+            }
+            if(t>=6) el('Finish').disabled=false;
+            clock(t);peakBars.push([t,data.peak]);draw();
+          };
+          run.node.port.postMessage({arm:true,input});
+        });
+      } catch(e){failure=e.message;}
+      finally {
+        run.recording=false;dropInput(run);
+        if(detached && result && !closed) {
+          try {
+            const after=await api('/api/state');
+            if(!after.apo.detached || after.deviceId!==device || after.monitor?.on) failure='The input changed during the take. Please try again.';
+          } catch {failure='Could not confirm the selected input. Please try again.';}
+        }
+        if(run.token) {
+          try {
+            const resp=await api('/api/voice/end',{token:run.token});
+            bypass=state.bypass=resp.bypass;
+            state.latency=resp.latency;state.guitarLatency=resp.guitarLatency;
+            if(!resp.restored) failure='Measurement was interrupted. Check the live mic state and try again.';
+          } catch {
+            failure='Could not confirm microphone restoration. Check A/B before unmuting in your call. The engine has a 30-second timeout.';
+            toast(failure,9000);
+          }
+        }
+        capture=null;loading=false;syncAll();
+        if(!closed){
+          if(result && !run.cancelled && !failure) startTake(result,input?'Input '+input:'Microphone');
+          else {reset();alert(run.reason||failure||'');}
+        }
+        run.done?.();
+      }
+    }
+    // A local import never opens a mic or changes the system path.
+    async function importFile(file) {
+      if(!file || loading || take || closed)return;
+      const generation=version;
+      alert('');loading=true;ready();say('Reading the reference audio…');
+      try{
+        if(file.size>32*1024*1024)throw Error('Choose a short audio file under 32 MB.');
+        const data=await file.arrayBuffer();if(closed || version!==generation)return;
+        const decoded=await new OfflineAudioContext(1,1,rate).decodeAudioData(data);
+        if(closed || version!==generation)return;
+        if(decoded.numberOfChannels>2) throw Error('Choose a mono or stereo recording.');
+        const count=Math.min(decoded.length,rate*maxSeconds), left=decoded.getChannelData(0);
+        room=el('Room').checked;
+        if(count<(room?6:0.5)*rate) throw Error(room?'Use six seconds or more, or uncheck the room tone option.':'Choose a clip of at least half a second.');
+        const mono=left.slice(0,count);
+        if(decoded.numberOfChannels===2){
+          const right=decoded.getChannelData(1);
+          // Common interface recordings contain a mic on one input and a silent second input.
+          let a=0,b=0;
+          for(let i=0;i<count;i++){a+=left[i]**2;b+=right[i]**2;}
+          if(a<b*.0001) mono.set(right.subarray(0,count));
+          else if(b>=a*.0001) for(let i=0;i<count;i++) mono[i]=(mono[i]+right[i])*.5;
+        }
+        startTake(mono,file.name+(decoded.duration>20.01?' · first 20 s':''));
+      } catch(e){
+        if(!closed){alert(e.name==='EncodingError'?'This file could not be decoded. Export a WAV and try again.':e.message);say('No audio loaded.');}
+      } finally {loading=false;el('File').value='';ready();}
+    }
+    el('Record').onclick=record;
+    el('Finish').onclick=()=>{el('Finish').disabled=true;capture?.node?.port.postMessage('finish');};
+    el('Cancel').onclick=()=>cancel('');
+    el('Import').onclick=()=>el('File').click();
+    el('File').onchange=()=>importFile(el('File').files[0]);
+
+    // Synchronized local preview. All variants use a shared clock. A bounded
+    // gain ramp switches sources without re-opening a device or replaying the take.
+    let playing=false, output=null, offset=0, anchor=0, playRequest=0;
+    const nodes=new Set();
+    function position(){
+      if(!playing)return offset;
+      const pos=offset+context.currentTime-anchor, start=room?3:0;
+      return pos>=duration && el('Loop').checked?start+(pos-start)%(duration-start):Math.min(duration,pos);
+    }
+    function gainFor(t){return el('Match').checked?t.gain:t.safeGain;}
+    function fadeOut(item,when){
+      if(!item||item.ending)return;
+      item.ending=true;
+      const p=item.gain.gain;
+      if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(when);
+      else {const level=p.value;p.cancelScheduledValues(when);p.setValueAtTime(level,when);}
+      p.linearRampToValueAtTime(0,when+.012);
+      try{item.node.stop(when+.014);}catch{}
+    }
+    function pause(end=false) {
+      ++playRequest;cancelAnimationFrame(timer);
+      if(playing)offset=end?(room?3:0):position();
+      playing=false;
+      if(context)for(const item of nodes)fadeOut(item,context.currentTime);
+      output=null;clock(offset);el('Play').textContent='Play';
+    }
+    function tick(){
+      if(!playing)return;
+      const at=position();clock(at);
+      if(at>=duration && !el('Loop').checked){pause(true);return;}
+      timer=requestAnimationFrame(tick);
+    }
+    function switchSource(start) {
+      const track=tracks.get(selected);
+      if(!track)return;
+      if(!track.buffer){track.buffer=context.createBuffer(1,track.data.length,rate);track.buffer.copyToChannel(track.data,0);}
+      const node=context.createBufferSource(), gain=context.createGain(), now=context.currentTime;
+      node.buffer=track.buffer;node.loop=el('Loop').checked;node.loopStart=room?3:0;node.loopEnd=duration;
+      gain.gain.setValueAtTime(0,now);gain.gain.linearRampToValueAtTime(gainFor(track),now+.012);
+      node.connect(gain).connect(context.destination);
+      const item={node,gain};nodes.add(item);
+      node.onended=()=>{
+        nodes.delete(item);node.disconnect();gain.disconnect();
+        if(output===item && !item.ending)pause(true);
+      };
+      fadeOut(output,now);output=item;
+      offset=start>=duration?(room?3:0):start;anchor=now;
+      node.start(now,offset);
+    }
+    async function play() {
+      if(playing){pause();return;}
+      if(!tracks.has(selected) || closed)return;
+      alert('');
+      const id=++playRequest;
+      try {
+        const ac=audio(), sink=state.monitor.output;
+        await ac.resume();
+        if(id!==playRequest || closed)return;
+        const latest=await api('/api/state');
+        if(id!==playRequest || closed)return;
+        if(latest.monitor.on)throw Error('Turn off Monitor before listening.');
+        if(latest.monitor.output!==sink)throw Error('The selected output changed. Check Settings.');
+        await routePlayer(ac);
+        if(id!==playRequest || closed)return;
+        if(sink!==state.monitor.output || state.monitor.on)throw Error('The output changed. Check Settings.');
+        switchSource(offset);playing=true;el('Play').textContent='Pause';tick();
+      }catch(e){if(!closed && id===playRequest){pause();alert(e.message);}}
+    }
+    function updateGain(){
+      if(!playing || !output || !tracks.has(selected))return;
+      output.gain.gain.setTargetAtTime(gainFor(tracks.get(selected)),context.currentTime,.012);
+    }
+    function seek(s){offset=s;if(playing)switchSource(s);clock(s);}
+    el('Play').onclick=play;
+    el('Seek').oninput=()=>seek(+el('Seek').value);
+    el('Home').onclick=()=>seek(room?3:0);
+    el('Loop').onchange=()=>{if(playing)switchSource(position());};
+    el('Match').onchange=()=>{updateGain();display();};
+    function deviceChange(){if(playing || take){pause();say('Audio devices changed. Check the output before pressing Play.');}}
+    navigator.mediaDevices?.addEventListener?.('devicechange',deviceChange);
+    function pick(id){
+      if(!tracks.has(id))return;
+      if(selected!==id && playing){const at=position();selected=id;switchSource(at);}
+      selected=id;display();
+    }
+    for(const b of $$('[data-track]',modal)) b.onclick=()=>pick(b.dataset.track);
+    for(const b of $$('[data-blind]',modal)) b.onclick=()=>pick(blind[+b.dataset.blind]);
+
+    function display() {
+      if(!take || closed)return;
+      const track=tracks.get(selected);
+      const visibleList=names.filter(id=>tracks.has(id));
+      for (const id of names) {
+        const btn=trackBtn(id), item=tracks.get(id);
+        btn.disabled=!item;
+        btn.setAttribute('aria-pressed',String(id===selected));
+        const sub=jobs.has(id)?'Rendering…':errors.has(id)?'Unavailable':item?item.name:id==='tuned'?'Choose changes':'Waiting';
+        $('small',btn).textContent=sub;btn.title=errors.get(id)||sub;
+      }
+      el('Caption').textContent=blind?'Blind comparison':(track?.name||labels[selected]);
+      hide('Normal',!!blind);hide('Hidden',!blind);
+      hide('Results',!!blind);hide('BlindHelp',!blind);
+      el('Blind').disabled=visibleList.length<2 || !!jobs.size;
+      el('Blind').textContent=blind?'Exit blind test':el('BlindSetup').hidden?'Blind test':'Cancel';
+      if(blind) {
+        for(const b of $$('[data-blind]',modal)) b.setAttribute('aria-pressed',String(blind[+b.dataset.blind]===selected));
+      }
+      if(!el('BlindSetup').hidden) {
+        for(const key of ['A','B']) {
+          const sel=el(key), prior=sel.value;sel.replaceChildren();
+          for (const id of visibleList) sel.add(new Option(labels[id]+' · '+tracks.get(id).name,id));
+          sel.value=visibleList.includes(prior)?prior:key==='A'?selected:visibleList.find(id=>id!==el('A').value);
+        }
+      }
+      const trim=track?gainFor(track):1;
+      el('Detail').textContent=[selected==='opus'?'Opus simulates voice compression only. Discord filters and the network can change the result.':'',
+        ...(track?.warnings||[]), (el('Match').checked?'Playback trim ':'Peak protection ')+fmtDb(20*Math.log10(trim))+'.'].filter(Boolean).join(' ');
+      hide('Retry',!errors.size);
+      if(errors.size)el('Retry').textContent='Retry '+[...errors.keys()].map(k=>labels[k]).join(', ');
+      if(!saving && !blind) say(errors.size ? [...errors.values()][0] : jobs.size ? 'Rendering locally. Ready tracks are available now.' :
+        'Use headphones. Space plays or pauses. The take is cleared when you close.');
+    }
+    el('Blind').onclick=()=>{
+      el('RevealText').textContent='';
+      if(blind){blind=null;display();return;}
+      el('BlindSetup').hidden=!el('BlindSetup').hidden;
+      if(!el('BlindSetup').hidden){el('A').replaceChildren();el('B').replaceChildren();}
+      display();
+    };
+    el('Shuffle').onclick=()=>{
+      const ids=[el('A').value,el('B').value];
+      if(ids[0]===ids[1] || !ids.every(id=>tracks.has(id))){el('RevealText').textContent='Pick two different sounds.';return;}
+      blind=crypto.getRandomValues(new Uint8Array(1))[0]&1?ids:ids.reverse();
+      hide('BlindSetup');el('RevealText').textContent='';
+      el('Match').checked=true;updateGain();pick(blind[0]);
+      say('Switch with A and B. Level matching is on.');
+      $('[data-blind="0"]',modal).focus({preventScroll:true});
+    };
+    el('Reveal').onclick=()=>{
+      el('RevealText').textContent=blind.map((id,i)=>(i?'B':'A')+' — '+labels[id]+' · '+tracks.get(id).name).join('     ');
+      blind=null;display();el('Blind').focus({preventScroll:true});
+    };
+    async function rematch() {
+      if(closed || !take)return;
+      const seq=++matchId, set=[...tracks.values()];
+      try {
+        const gains=await rpc('match',{versions:set.map(t=>t.data),room});
+        if(seq!==matchId || closed)return;
+        set.forEach((t,i)=>{t.gain=Math.min(t.safeGain*4,Math.max(.0001,gains[i]||t.safeGain),t.limit);});
+        updateGain();display();
+      }catch(e){if(!closed && seq===matchId) say(e.message);}
+    }
+    function putTrack(id,data,name,warnings=[]) {
+      if(!(data instanceof Float32Array) || data.length!==take.length) throw Error('Incomplete comparison track.');
+      let peak=0;
+      for(const x of data)peak=Math.max(peak,Math.abs(x));
+      if(!Number.isFinite(peak)||peak>32)throw Error('This track has invalid levels. Check the input gain.');
+      const limit=peak?Math.min(4,.89125/peak):1;
+      const safeGain=Math.min(1,limit);
+      tracks.set(id,{name,data,warnings,limit,safeGain,gain:safeGain});
+      errors.delete(id);rematch();
+    }
+    const b64=obj=>btoa(Array.from(new TextEncoder().encode(JSON.stringify(obj)),c=>String.fromCharCode(c)).join(''));
+    async function render(profile, signal) {
+      const res=await fetch('/api/voice/render',{method:'POST',body:take,signal:AbortSignal.any([signal,AbortSignal.timeout(27000)]),
+        headers:{'Content-Type':'application/octet-stream','X-Mic-Control':'1','X-Voice-Settings':b64(profile)}});
+      if(!res.ok)throw Error((await res.json().catch(()=>({}))).error||'Effects could not be rendered.');
+      const info=res.headers.get('X-Voice-Warnings');
+      const warnings=info?JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(info),c=>c.charCodeAt(0)))):[];
+      return {data:new Float32Array(await res.arrayBuffer()),warnings};
+    }
+    // No unbounded render fan-out. The native worker has a hard deadline too.
+    let pending=[],busy=0;
+    function pump(){
+      while(busy<2 && pending.length){
+        const {task,resolve,reject,signal}=pending.shift();
+        if(signal.aborted){reject(Error('Cancelled.'));continue;}
+        busy++;
+        task().then(resolve,reject).finally(()=>{busy--;pump();});
+      }
+    }
+    function schedule(task,signal){
+      return new Promise((resolve,reject)=>{pending.push({task,resolve,reject,signal});pump();});
+    }
+    function forget(id){
+      if(selected===id)pick('original');
+      jobs.delete(id);errors.delete(id);tracks.delete(id);
+    }
+    async function build(id,profile,name,listen=false) {
+      if(!take || closed)return;
+      forget(id);
+      const item={}, signal=controller.signal;
+      jobs.set(id,item);display();
+      try{
+        const result=id==='opus' ? {data:await rpc('opus',{samples:tracks.get('current').data})} :
+          await schedule(()=>render(profile,signal),signal);
+        if(closed || jobs.get(id)!==item)return;
+        putTrack(id,result.data,name,result.warnings);
+        if(id==='current'){
+          build('opus',null,'Current · 32 kbps');
+          rpc('quality',{samples:take,processed:result.data,settings,room}).then(w=>{
+            if(tracks.get('current')?.data===result.data){quality=w;warn();}
+          }).catch(()=>{});
+        }
+        if(listen && !blind)pick(id);
+      }catch(e){if(!closed && jobs.get(id)===item)errors.set(id,labels[id]+' — '+e.message);}
+      finally {if(jobs.get(id)===item){jobs.delete(id);display();}}
+    }
+    function custom(listen=false){
+      const p=selectedPreset();
+      if(p)build('custom',presetSound(p),p.name,listen);
+    }
+    el('Preset').onchange=()=>{hide('BlindSetup');custom(true);};
+    el('Retry').onclick=()=>{
+      for(const key of [...errors.keys()]) {
+        if(key==='current')build(key,settings,currentName);
+        if(key==='classic' && classic)build(key,presetSound(classic),'Studio Classic');
+        if(key==='custom')custom();
+        if(key==='opus')build(key,null,'Current · 32 kbps');
+        if(key==='tuned')audition();
+      }
+    };
+    function warn(){
+      const warnings=[...new Set([...(analysis?.warnings||[]),...quality])];
+      el('Warnings').replaceChildren();
+      for(const text of warnings){const p=document.createElement('p');p.className='vl-warn';p.textContent=text;el('Warnings').append(p);}
+    }
+    function suggestions() {
+      const s=clone(settings);
+      for(const check of $$('[data-choice]:checked',modal)){
+        const rec=analysis.recommendations[+check.dataset.choice];
+        setPath(s,rec.path,rec.value);
+      }
+      if(s.gate.thresh!==settings.gate.thresh && !settings.gate.on) s.gate.on=true;
+      if(s.denoise.on && !settings.denoise.on) s.denoise.strength='light';
+      const useGate=analysis.recommendations.some((rec,i)=>rec.path==='gate.thresh' && $('[data-choice="'+i+'"]',modal)?.checked);
+      if(useGate && Number.isFinite(analysis.gain)) s.gate.thresh=clamp(Math.round(s.gate.thresh+s.gain-analysis.gain),-80,-10);
+      return s;
+    }
+    function optionsChanged() {
+      forget('tuned');el('RevealText').textContent='';
+      const next=suggestions(), changed=toneKey(next)!==toneKey(settings);
+      for(const id of ['Preview','Audition','Save']) el(id).disabled=!changed||saving;
+      el('Preview').disabled ||= detached;
+      for(const [i,rec] of analysis.recommendations.entries()) {
+        const check=$('[data-choice="'+i+'"]',modal);
+        const val=check.checked?getPath(next,rec.path):rec.value;
+        $('[data-value="'+i+'"]',modal).textContent=describe(getPath(settings,rec.path))+' → '+describe(val);
+      }
+      display();
+    }
+    function calibration(a) {
+      analysis=a;
+      el('Stats').innerHTML=a.valid?[
+        ['Room',fmt(a.noise)+' dBFS'],['Speech',fmt(a.speech)+' dBFS'],['Peak',fmt(a.peak)+' dBFS'],['Voice above room',fmt(a.snr)+' dB']
+      ].map(([k,v])=>`<span>${k}</span><b>${v}</b>`).join(''):'';
+      el('Advice').textContent=!a.valid?a.reason:!settings.enabled?'Turn on All effects in the mixer to calibrate.':
+        a.recommendations.length?'Check the changes you want. Listen before sending anything to the live mic.':'No change suggested for this take.';
+      warn();
+      if(!a.valid || !a.recommendations.length || !settings.enabled)return;
+      el('Options').innerHTML=a.recommendations.map((r,i)=>`<label><input type="checkbox" data-choice="${i}" ${r.selected?'checked':''}><span><strong>${esc(r.title)}</strong><b data-value="${i}"></b><small>${esc(r.reason)}</small></span></label>`).join('');
+      if(detached){
+        hide('Preview');
+        $('p',el('Actions')).textContent='You can save a profile while disconnected. Reconnect in Settings to use it on your live mic.';
+      }
+      hide('Actions',false);optionsChanged();
+    }
+    el('Options').onchange=optionsChanged;
+    function audition(){build('tuned',suggestions(),'Checked changes',true);}
+    el('Audition').onclick=audition;
+    el('Preview').onclick=async()=>{
+      if(saving || !analysis?.valid || closed)return;
+      const proposed=suggestions();
+      saving=true;el('Preview').disabled=true;
+      try {
+        const latest=await api('/api/state');
+        if(closed)return;
+        if(!latest.apo.micConnected || latest.deviceId!==device || latest.voiceMeasuring || latest.bypass || latest.monitor.on)
+          throw Error('Check your selected mic. End A/B and monitoring before previewing live.');
+        if(toneKey(cur)!==toneKey(settings)||toneKey(latest.current)!==toneKey(settings)||!latest.current.enabled)
+          throw Error('Your active sound changed during this comparison. Reopen Voice Lab to use the new settings.');
+        const before=clone(cur);
+        await close();
+        cur={...proposed,route:before.route,guitar:before.guitar,mute:before.mute,enabled:before.enabled};
+        changed();toast('Previewing the checked changes. Apply to keep them or Revert to undo.',6000);
+      } catch(e) {if(!closed)alert(e.message);}
+      finally {saving=false;el('Preview').disabled=false;}
+    };
+    el('Save').onclick=async()=>{
+      if(saving||!analysis?.valid||closed)return;
+      const name=el('Name').value.trim();
+      if(!name){el('Name').focus();return;}
+      if(Studio.voicePresets(state.presets).some(p=>p.name===name)){alert('That name is in use. Pick another name.');return;}
+      saving=true;el('Save').disabled=true;alert('');
+      try {
+        const s=await api('/api/presets/save',{name,kind:'mic',settings:suggestions(),createOnly:true});
+        state.presets=s.presets;syncAll();
+        if(!closed){say('Saved “'+name+'”. Your live mic is unchanged.');el('Name').value='';}
+      } catch(e){if(!closed)alert(e.message);}
+      finally {saving=false;el('Save').disabled=false;}
+    };
+    el('Export').onclick=async()=>{
+      const original=take;
+      try{
+        const wav=await rpc('wav',{samples:original});
+        if(closed||take!==original)return;
+        const a=document.createElement('a');a.download='Voice-reference.wav';
+        const url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+        a.href=url;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
+      }catch(e){if(!closed)alert(e.message);}
+    };
+    function startTake(samples,name){
+      let peak=0;
+      for(const x of samples)peak=Math.max(peak,Math.abs(x));
+      if(!Number.isFinite(peak)||peak>8||peak<.00001){reset();alert('No usable audio detected. Check the input and record again.');return;}
+      take=samples;duration=samples.length/rate;offset=room?3:0;selected='original';
+      el('Seek').max=duration;el('Seek').disabled=false;hide('Chapters');
+      hide('Prep');hide('Start');hide('Compare',false);hide('Transport',false);
+      hide('Export',false);hide('Reset',false);hide('Results',false);
+      makeWave(take);clock(offset);
+      const mark=version;
+      putTrack('original',samples,name);
+      el('Advice').textContent='Measuring speech and room noise…';
+      if(room) rpc('analyze',{samples,settings:{...settings,levelTarget:state.levelTarget}}).then(a=>{
+        if(!closed && version===mark)calibration(a);
+      }).catch(e=>{if(!closed && version===mark)el('Advice').textContent=e.message;});
+      else el('Advice').textContent='Comparison only. Record three quiet seconds before speaking to measure room noise and calibrate.';
+      build('current',settings,settings.enabled?currentName:'Effects off');
+      if(classic)build('classic',presetSound(classic),'Studio Classic');
+      else errors.set('classic','Studio Classic is unavailable.');
+      custom();display();el('Play').focus({preventScroll:true});
+    }
+    function reset() {
+      ++version;++matchId;controller.abort();controller=new AbortController();
+      pause();stopWorker();jobs.clear();errors.clear();tracks.clear();
+      take=null;room=true;duration=maxSeconds;analysis=null;quality=[];peakBars=[];blind=null;offset=0;selected='original';
+      el('Seek').max=duration;el('Seek').disabled=true;el('Match').checked=true;
+      el('Prompt').textContent='20-second microphone check';el('Guide').textContent=waitText;
+      el('Caption').textContent='One take, multiple sounds';
+      for(const id of ['Options','Warnings','Stats','Advice','RevealText'])el(id).replaceChildren();
+      for(const id of ['Recording','Transport','Compare','Results','Actions','Reset','Export','BlindSetup','Hidden','BlindHelp'])hide(id);
+      for(const id of ['Start','Prepare','Prep','Chapters','Normal'])hide(id,false);
+      say('Processed locally. No recording is kept when you close this panel.');
+      alert('');clock(0);draw();ready();
+    }
+    el('Reset').onclick=()=>{if(!saving){reset();el('Import').focus();}};
+    function key(e){
+      e.stopPropagation();
+      if(e.key==='Escape'){e.preventDefault();close();return;}
+      if(e.key==='Tab'){
+        const choices=$$('button:not(:disabled),input:not(:disabled),select:not(:disabled)',modal).filter(b=>b.offsetWidth);
+        if(!choices.length)return;
+        const index=choices.indexOf(document.activeElement);
+        if(index<0 || (!e.shiftKey && index===choices.length-1) || (e.shiftKey && index===0)){
+          e.preventDefault();(e.shiftKey?choices.at(-1):choices[0]).focus();
+        }
+      }
+      if(!take || e.target.closest('input,select,textarea') || e.ctrlKey || e.altKey || e.metaKey || e.repeat)return;
+      if(blind && ['KeyA','KeyB'].includes(e.code)){e.preventDefault();pick(blind[e.code==='KeyA'?0:1]);}
+      if(e.code==='Space' && !e.target.closest('button:not(#vlPlay)')){e.preventDefault();play();}
+    }
+    const hidden=()=>{if(document.hidden){pause();if(capture)cancel('Recording cancelled when the window was hidden.');}};
+    function pagehide(){
+      if(capture?.token) fetch('/api/voice/end',{method:'POST',headers:{'Content-Type':'application/json','X-Mic-Control':'1'},body:JSON.stringify({token:capture.token}),keepalive:true}).catch(()=>{});
+      close();
+    }
+    async function close(){
+      if(closed)return;
+      closed=true;version++;matchId++;pause();controller.abort();stopWorker();resize.disconnect();
+      navigator.mediaDevices?.removeEventListener?.('devicechange',deviceChange);
+      document.removeEventListener('visibilitychange',hidden);window.removeEventListener('pagehide',pagehide);
+      if(capture){
+        const run=capture;
+        const ended=new Promise(resolve=>run.done=resolve);
+        cancel('');await ended;
+      }
+      for(const item of nodes){item.node.onended=null;item.node.disconnect();item.gain.disconnect();}
+      nodes.clear();context?.close().catch(()=>{});context=null;
+      jobs.clear();tracks.clear();take=null;active=null;
+      document.removeEventListener('keydown',key,true);
+      modal.remove();$('.app').inert=actionBusy;prior?.focus({preventScroll:true});
+      ping();
+    }
+    document.addEventListener('keydown',key,true);
+    window.addEventListener('pagehide',pagehide);
+    document.addEventListener('visibilitychange',hidden);
+    el('Close').onclick=close;ready();el('Close').focus();
+  }
+  return {open,monitorStats,onPing:r=>active?.inspectPing(r),get measuring(){return !!active?.measuring;}};
+})();

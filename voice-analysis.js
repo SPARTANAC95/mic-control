@@ -1,0 +1,269 @@
+// Local measurements only. No capture, playback, persistence or changes to settings.
+// The first three seconds are room tone. All levels refer to the original samples.
+(() => {
+  'use strict';
+  const FPS = 50, ROOM = 3 * FPS, LIMIT = 20 * FPS;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  const db = p => p > 1e-12 ? 10 * Math.log10(p) : -120;
+  const amp = d => 10 ** (d / 20);
+  const average = values => values.reduce((sum, v) => sum + v, 0) / Math.max(1, values.length);
+  const sorted = values => values.sort((a, b) => a - b);
+  const at = (values, fraction) => values[Math.floor(fraction * values.length)] ?? -120;
+  const rms = frames => db(average(frames.map(f => f.p)));
+  const peak = frames => db(Math.max(0, ...frames.map(f => f.pk)) ** 2);
+  const band = frames => db(average(frames.map(f => f.high))) - rms(frames);
+
+  // 20 ms power windows match the meter. Use sample boundaries rather than a
+  // rounded stride so even 22.05 kHz recordings keep the same room boundary.
+  function measure(samples, rate) {
+    if (!Number.isInteger(rate) || rate < 8000 || rate > 192000 ||
+        !ArrayBuffer.isView(samples) || !samples.length) return null;
+    const length = Math.min(samples.length, 20 * rate);
+    const frames = [];
+    // A second-order Butterworth high-pass estimates bright consonant energy.
+    // Disable this feature on recordings with too little bandwidth.
+    const k = rate >= 16000 ? Math.tan(Math.PI * 4800 / rate) : 0;
+    const b = k ? 1 / (1 + Math.SQRT2 * k + k * k) : 0;
+    const a1 = 2 * (k * k - 1) * b, a2 = (1 - Math.SQRT2 * k + k * k) * b;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0, start = 0; i < LIMIT && start < length; i++) {
+      const end = Math.min(length, Math.round((i + 1) * rate / FPS));
+      let pk = 0, sum = 0, power = 0, high = 0, clips = 0, flat = 0, repeated = 0;
+      for (let j = start; j < end; j++) {
+        const x = samples[j];
+        if (!Number.isFinite(x) || Math.abs(x) > 1e38) return null;
+        // Repeated identical samples near a peak can survive after a clipped
+        // signal is attenuated. Ignore isolated or short quantized maxima.
+        repeated = x === x1 && x !== 0 ? repeated + 1 : 0;
+        if (repeated >= Math.max(4, rate * .00018)) flat = Math.max(flat, Math.abs(x));
+        const y = b * (x - 2 * x1 + x2) - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        const mag = Math.abs(x);
+        pk = Math.max(pk, mag);
+        if (mag >= .99996) clips++;
+        sum += x;
+        power += x * x;
+        high += y * y;
+      }
+      const n = end - start;
+      frames.push({i, pk, clips, flat, n, p: power / n, level: db(power / n), high: high / n, dc: sum / n});
+      start = end;
+    }
+    return frames;
+  }
+
+  function identify(frames) {
+    const room = frames.slice(0, ROOM), talk = frames.slice(ROOM);
+    const quiet = sorted(room.map(f => f.level));
+    const noise = rms(room), noiseTop = at(quiet, .95), median = at(quiet, .5);
+    const unstable = noiseTop - at(quiet, .1) > 18 || noise - median > 8;
+    const levels = sorted(talk.map(f => f.level));
+    // Isolated desk hits still constrain headroom but should not erase softer
+    // speech. An interrupted room measurement is unsuitable for setting a gate.
+    const top = Math.min(levels.at(-1) ?? -120, at(levels, .99) + 8);
+    const floor = unstable ? Math.min(noiseTop, median + 5) : noiseTop;
+    const cutoff = Math.max(floor + 8, top - 30, -80);
+    const active = talk.filter(f => f.level > cutoff && f.n >= frames[0].n - 1);
+    const speech = rms(active);
+    return {talk, active, noise, noiseTop, unstable, speech, snr: speech - noise};
+  }
+
+  function analyze(samples, settings = {}, rate = 48000) {
+    const frames = measure(samples, rate);
+    const recommendations = [], warnings = [];
+    const result = {valid: false, reason: '', speech: -120, noise: -120, peak: -120, snr: 0,
+      gain: 0, gate: -60, noiseTop: -120, voicedSeconds: 0, peakAfterGain: -120, clipCount: 0,
+      duration: frames ? Math.min(20, samples.length / rate) : 0, recommendations, warnings};
+    const fail = reason => { result.reason = reason; return result; };
+    if (!frames) return fail('No usable audio. Check the recording and try again.');
+    if (frames.length < ROOM + 60) return fail('Record three seconds of room sound, then speak for several seconds.');
+    const {talk, active, noise, noiseTop, unstable, speech, snr} = identify(frames);
+    const pk = peak(talk), clipCount = talk.reduce((n, f) => n + f.clips, 0);
+    Object.assign(result, {speech, noise, peak: pk, snr, noiseTop, clipCount, voicedSeconds: active.length / FPS});
+    // Reject scattered clicks, DC and continuous broadband noise. This is an
+    // energy test, not a speech recognizer. Other sustained sounds can pass.
+    let run = 0, longest = 0, last = -2;
+    for (const f of active) {
+      run = f.i === last + 1 ? run + 1 : 1;
+      longest = Math.max(longest, run);
+      last = f.i;
+    }
+    if (active.length < 60 || longest < 5 || speech < -70)
+      return fail('Too little clear voice. Stay quiet for three seconds, then speak normally closer to the mic.');
+    if (db(average(active.map(f => f.dc)) ** 2) > speech - 3)
+      return fail('A constant signal dominates the input. Check the selected microphone and record again.');
+    const levels = sorted(active.map(f => f.level));
+    if (band(active) > -2.5 && at(levels, .9) - at(levels, .1) < 2)
+      return fail('The signal sounds like steady high-frequency noise. Check the input and record your voice again.');
+
+    const s = settings || {};
+    const current = Number.isFinite(s.gain) ? s.gain : 0;
+    const target = Number.isFinite(s.levelTarget) ? clamp(s.levelTarget, -35, -12) : -22;
+    const requested = Math.round(2 * (target - speech)) / 2;
+    const headroom = Math.floor(2 * (-3 - pk)) / 2;
+    const gain = clamp(Math.min(requested, headroom), -12, 24);
+    // Gate follows input boost. Keep it below both typical and softer phrases.
+    const cap = Math.min(speech - 14, at(levels, .15) - 5);
+    const gate = clamp(Math.round(Math.min(noiseTop + 6, cap) + gain), -80, -10);
+    Object.assign(result, {valid: true, gain, gate, peakAfterGain: pk + gain});
+    const suggest = (path, value, title, reason, selected = false) =>
+      recommendations.push({path, value, title, reason, selected});
+
+    if (clipCount)
+      warnings.push('The raw input reached full scale. Lower the interface gain and record again. Software gain cannot restore clipped peaks.');
+    else if (pk >= -.5)
+      warnings.push('The raw input nearly reached full scale. Leave more headroom at the mic for louder words.');
+    if (requested < -12 || headroom < -12)
+      warnings.push('The mic is hotter than the available gain reduction. Turn down the interface before trying again.');
+    else if (requested > 24 && headroom >= 24)
+      warnings.push('Even maximum boost leaves this voice quiet. Check mic distance and interface gain.');
+    else if (requested > headroom && !clipCount)
+      warnings.push('A loud peak limits the boost. If you bumped the mic, try another take.');
+
+    const silentRoom = noise < -90 || noiseTop < -85;
+    const clear = !unstable && !silentRoom;
+    if (unstable)
+      warnings.push('Room level changed during the first three seconds. Repeat in steady background sound before setting a gate.');
+    else if (silentRoom)
+      warnings.push('The room sample is nearly silent. Check for a gate or suppression upstream before using the noise reading.');
+    else if (snr < 22)
+      warnings.push('The room is close to your speaking level. Move closer to the mic before increasing suppression.');
+
+    if (gain !== current)
+      suggest('gain', gain, 'Mic boost', 'Voice measured ' + speech.toFixed(1) + ' dBFS. Estimated input peak after boost is ' +
+        result.peakAfterGain.toFixed(1) + ' dBFS.', !clipCount && !unstable && (snr >= 16 || gain < current));
+    const gateOn = !!s.gate?.on;
+    const gateSafe = clear && snr >= 18 && gate - gain >= noiseTop + 2 && gate - gain <= cap + .5;
+    if (gateSafe && gate !== s.gate?.thresh)
+      suggest('gate.thresh', gate, gateOn ? 'Gate threshold' : 'Enable gate at this threshold',
+        (gateOn ? '' : 'Optional. Checking this turns on the gate. ') + 'Allow softer words through while staying above room noise.',
+        gateOn && !clipCount);
+    else if (!gateSafe && gateOn && clear)
+      warnings.push('Quiet words overlap room noise. A higher gate threshold may cut off word endings.');
+    if (gateOn && s.gate.thresh - current > cap + 3)
+      warnings.push('The current gate may cut off quiet syllables. Listen to the ends of words.');
+
+    if (s.denoise?.on) {
+      warnings.push('If Discord also removes noise, try one suppressor at a time. Stacking them can make speech sound robotic.');
+      const strength = s.denoise.strength;
+      if (clear && ((strength === 'strong' && (snr >= 26 || gateOn)) || (strength === 'medium' && snr >= 38))) {
+        suggest('denoise.strength', snr >= 35 ? 'light' : 'medium', 'Ease noise suppression',
+          'Compare consonants and breaths with lighter suppression at the same playback level.');
+      }
+    }
+    if (clear && s.denoise?.on && s.denoise.strength === 'light' && snr >= 35)
+      suggest('denoise.on', false, 'Try suppression off',
+        'Your voice is well above the room noise. Listen for clearer consonants and a more natural tail.');
+    if (clear && s.denoise && !s.denoise.on && snr >= 13 && snr < 19)
+      suggest('denoise.on', true, 'Try light noise suppression',
+        'The room is audible between words. Compare with light suppression before enabling a second filter in Discord.');
+    if (s.route === 'guitar' && !s.guitar?.mute)
+      warnings.push('Guitar is mixed with the voice. Mute Guitar for a voice-only measurement.');
+
+    // Require repeated, prominent high-frequency frames. A single click and
+    // low-level hiss should not lead to a change in vocal tone.
+    const bright = active.filter(f => f.level > speech - 12 && f.high > .45 * f.p);
+    if (bright.length >= Math.max(6, .015 * active.length)) {
+      warnings.push('Strong high frequencies in this take. Listen for sharp S sounds before changing the de-esser.');
+      if (s.sibilance?.gain >= 1)
+        suggest('sibilance.gain', 0, 'Reduce the high-frequency boost', 'Compare the sharpest consonants with this EQ boost removed.');
+    }
+    return result;
+  }
+
+  // Imported clips without room tone still support comparisons. Find the
+  // louder passages without inferring a noise floor from the first words.
+  function passages(raw, hasRoom) {
+    if (hasRoom && raw.length > ROOM) return identify(raw).active;
+    const levels = sorted(raw.map(f => f.level));
+    const threshold = Math.max(at(levels, .95) - 25, -85);
+    return raw.filter(f => f.level > threshold);
+  }
+
+  // Compensate for small processing delays by matching the speech envelope.
+  // Fit only when alignment actually improves, so a steady tone stays put.
+  function align(raw, other, hasRoom) {
+    let best = Infinity, offset = 0;
+    const skip = hasRoom ? ROOM : 0;
+    const start = skip + 12, end = Math.min(raw.length, other.length) - 12;
+    if (end - start < 30) return 0;
+    const ceiling = at(sorted(raw.slice(skip).map(f => f.level)), .95);
+    const otherCeiling = at(sorted(other.slice(skip).map(f => f.level)), .95);
+    for (let j = 0; j <= 24; j++) {
+      const lag = j % 2 ? -(j + 1) / 2 : j / 2;
+      let cost = 0;
+      for (let i = start; i < end; i++) {
+        const a = Math.max(-32, raw[i].level - ceiling);
+        const b = Math.max(-32, other[i + lag].level - otherCeiling);
+        cost += Math.abs(a - b);
+      }
+      if (cost < best * .99) { best = cost; offset = lag; }
+    }
+    return offset;
+  }
+
+  function analyzeProcessed(samples, processed, settings = {}, rate = 48000, hasRoom = true) {
+    const raw = measure(samples, rate), output = measure(processed, rate);
+    if (!raw || !output || (hasRoom && (raw.length <= ROOM || output.length <= ROOM)))
+      return ['Not enough audio to compare processing.'];
+    const active = passages(raw, hasRoom);
+    if (active.length < 60) return ['Too little clear speech to compare processing.'];
+    const lag = align(raw, output, hasRoom);
+    const before = active.filter(f => output[f.i + lag]);
+    const after = before.map(f => output[f.i + lag]);
+    if (after.length < .85 * active.length) return ['The processed take ends early. Compare the same recording from start to finish.'];
+    const input = rms(before), result = rms(after);
+    if (result <= -95) return ['The processed voice is nearly silent. Check mute, gate and suppression settings.'];
+    const warnings = [];
+    const flattened = (frames, level) => frames.filter(f => f.level >= level - 12 && f.flat > .98 * f.pk).length;
+    if (output.some(f => f.clips))
+      warnings.push('Processed audio reached full scale. Reduce output gain or limiter drive to avoid clipping.');
+    else if (flattened(after, result) - flattened(before, input) >= Math.max(6, .04 * after.length))
+      warnings.push('Repeated flat peaks suggest clipping earlier in the processing chain. Lower the input boost and check again.');
+    // Compare level differences, not absolute levels. A pure gain change
+    // leaves crest factor, dynamics, band ratios and relative loudness intact.
+    const beforeLevels = sorted(before.map(f => f.level)), afterLevels = sorted(after.map(f => f.level));
+    const spread = values => at(values, .9) - at(values, .1);
+    const dynamicLoss = spread(beforeLevels) - spread(afterLevels);
+    const crestLoss = (peak(before) - input) - (peak(after) - result);
+    if ((dynamicLoss >= 4 && spread(afterLevels) <= .65 * spread(beforeLevels)) ||
+        (crestLoss >= 5 && peak(after) - result < 10))
+      warnings.push('Processing flattens the louder words. Compare with less compression or limiter drive.');
+
+    const lost = before.filter((f, i) => f.level >= input - 15 &&
+      after[i].level - result < f.level - input - 18);
+    if (lost.length >= Math.max(6, .04 * before.length))
+      warnings.push(settings?.denoise?.on || settings?.gate?.on
+        ? 'Parts of speech drop sharply in level. Ease the gate or suppression and listen for missing syllables.'
+        : 'Parts of speech drop sharply in level. Check for missing syllables in the processed take.');
+    const rise = band(after) - band(before);
+    if (rise > 5 && band(after) > -17)
+      warnings.push('Processing emphasizes high frequencies. Check sharp consonants before boosting presence or air.');
+    return warnings;
+  }
+
+  // Return linear playback multipliers, never edits. Measure every version on
+  // the same active words and reduce the common target to preserve headroom.
+  function comparisonGains(versions, rate = 48000, hasRoom = true) {
+    if (!Array.isArray(versions) || !versions.length) return [];
+    const sets = versions.map(v => measure(v, rate));
+    const raw = sets[0];
+    const active = raw ? passages(raw, hasRoom) : [];
+    let target = -22;
+    const metrics = sets.map(frames => {
+      if (!frames) return null;
+      const lag = raw && active.length && frames !== raw ? align(raw, frames, hasRoom) : 0;
+      const words = active.length ? active.map(f => frames[f.i + lag]).filter(Boolean) : frames;
+      const level = rms(words), pk = peak(frames);
+      const limit = Math.min(12, -1 - pk);
+      if (level > -95 && words.length >= .85 * active.length) {
+        target = Math.min(target, level + limit);
+        return {level, limit};
+      }
+      return {limit: Math.min(0, limit)};
+    });
+    return metrics.map(m => !m ? 1 : amp(m.level === undefined ? m.limit : Math.min(m.limit, target - m.level)));
+  }
+
+  globalThis.VoiceAnalysis = Object.freeze({analyze, analyzeProcessed, comparisonGains});
+})();

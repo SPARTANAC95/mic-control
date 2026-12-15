@@ -412,6 +412,7 @@ const Studio = (() => {
       ...Object.entries(sections).map(([id,name]) => [name, 'Microphone', () => jump(id)]),
       ...Object.entries({'Noise suppression':'cleanupPanel','Noise gate':'cleanupPanel','Hiss cut':'cleanupPanel','Low cut':'cleanupPanel','Compressor':'dynamicsPanel','Limiter':'dynamicsPanel','De-esser':'dynamicsPanel','Warmth':'tonePanel'}).map(([effect,id])=>[effect, 'Microphone', () => jump(id)]),
       ...Object.keys(BANDS).map((key,i)=>[labels[i], 'EQ band', () => {jump('eqPanel'); $('.band-cell[data-key="'+key+'"] input').focus({preventScroll:true});}]),
+      ['Voice Lab', 'Calibrate and compare presets', () => {go('mic'); VoiceLab.open();}],
       ['Voice check','Microphone · Opus', () => {go('mic'); voiceCheck();}],
       ['Auto level','Microphone', () => {go('mic'); autoLevel();}],
       ['Input device and headphones','Settings', () => {go('settings'); $('#deviceSel').focus();}],
@@ -482,6 +483,7 @@ const Studio = (() => {
     $('#deviceQuick').onclick = () => go('settings');
     $('#findAction').onclick = palette;
     $('#voiceCheckBtn').onclick = voiceCheck;
+    $('#voiceLabBtn').onclick = VoiceLab.open;
     $('#spectrumBtn').onclick = () => $('#meterBtn').click();
     $('#freezeGraph').onclick = () => {
       frozen = !frozen;

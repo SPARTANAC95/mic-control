@@ -1,0 +1,168 @@
+// Deterministic, synthetic mono PCM. Run with node tools/test_voice_analysis.js.
+'use strict';
+const assert = require('node:assert/strict');
+require('../voice-analysis.js');
+const {analyze, analyzeProcessed, comparisonGains} = globalThis.VoiceAnalysis;
+const rate = 48000;
+const amp = db => 10 ** (db / 20);
+const close = (actual, expected, precision = .001) =>
+  assert.ok(Math.abs(actual - expected) < precision, 'expected ' + expected + ', received ' + actual);
+const option = (report, path) => report.recommendations.find(r => r.path === path);
+const includes = (warnings, pattern) => assert.ok(warnings.some(w => pattern.test(w)), JSON.stringify(warnings));
+const defaults = Object.freeze({
+  gain: 0, gate: Object.freeze({on: true, thresh: -50}),
+  denoise: Object.freeze({on: false, strength: 'light'})
+});
+
+// Given a frame index, return an exact RMS level in dBFS. 200 and 6500 Hz
+// complete integer cycles in a 20 ms frame. No codec, hardware or speech data.
+function clip({seconds = 9, hz = rate, room = () => -50, speech = () => -30, bright = () => false} = {}) {
+  const x = new Float32Array(seconds * hz);
+  for (let i = 0; i < seconds * 50; ++i) {
+    const gain = Math.SQRT2 * amp(i < 150 ? room(i) : speech(i - 150));
+    const freq = i >= 150 && bright(i - 150) ? 6500 : 200;
+    for (let j = Math.round(i * hz / 50); j < Math.round((i + 1) * hz / 50); ++j)
+      x[j] = gain * Math.sin(2 * Math.PI * j * freq / hz);
+  }
+  return x;
+}
+
+for (const hz of [16000, 22050, 44100, 48000, 96000]) {
+  const pcm = clip({hz, speech: i => i % 100 < 80 ? -30 : -50});
+  const prev = pcm.slice();
+  const r = analyze(pcm, defaults, hz);
+  assert.equal(r.valid, true);
+  close(r.noise, -50);
+  close(r.speech, -30);
+  close(r.snr, 20);
+  close(r.peak, -30 + 10 * Math.log10(2), .01);
+  close(r.voicedSeconds, 4.8);
+  assert.equal(r.gain, 8);
+  assert.equal(r.gate, -36);
+  assert.equal(option(r, 'gain').selected, true);
+  assert.equal(option(r, 'gate.thresh').selected, true);
+  assert.deepEqual(pcm, prev, 'PCM changed');
+  assert.deepEqual(analyze(pcm, {...defaults, gain: 8, gate: {on: true, thresh: -36}}, hz).recommendations, []);
+}
+
+const quiet = clip({seconds: 20, room: () => -71});
+const noSuppression = option(analyze(quiet,{...defaults,denoise:{on:true,strength:'light'}}),'denoise.on');
+assert.equal(noSuppression.value,false);
+assert.equal(noSuppression.selected,false);
+const useLight = option(analyze(clip({room:()=>-46}),defaults),'denoise.on');
+assert.equal(useLight.value,true);
+assert.equal(useLight.selected,false);
+const quietResult = analyze(quiet, {gain: 9, gate: {on: false}, denoise: {on: true, strength: 'strong'}});
+assert.equal(quietResult.valid, true);
+assert.equal(quietResult.gain, 8, 'measurement must not subtract current boost');
+assert.equal(option(quietResult, 'gate.thresh').selected, false);
+assert.equal(option(quietResult, 'denoise.strength').value, 'light');
+assert.equal(option(quietResult, 'denoise.strength').selected, false);
+includes(quietResult.warnings, /Discord/);
+assert.equal(analyze(quiet, {levelTarget: -25}).gain, 5);
+const longer = new Float32Array(21 * rate);
+longer.set(quiet);
+longer.fill(1, quiet.length);
+assert.deepEqual(analyze(longer), analyze(quiet));
+
+for (const bad of [null, [], new Float32Array(0), new Float32Array(7 * rate), quiet.slice(0, 3 * rate),
+  clip({speech: () => -49}), clip({speech: i => i < 59 ? -30 : -50}),
+  clip({speech: i => i % 4 ? -50 : -12}), quiet.slice().fill(.1, 3 * rate)]) {
+  const report = analyze(bad, defaults);
+  assert.equal(report.valid, false);
+  assert.ok(report.reason);
+  assert.deepEqual(report.recommendations, []);
+  assert.ok(['speech', 'noise', 'peak', 'snr'].every(k => Number.isFinite(report[k])));
+}
+for (const invalid of [NaN, Infinity, -Infinity]) {
+  const bad = quiet.slice();
+  bad[4 * rate] = invalid;
+  assert.equal(analyze(bad).valid, false);
+  assert.equal(analyze(quiet, {}, invalid).valid, false);
+}
+const noise = quiet.slice();
+let seed = 91;
+for (let i = rate * 3; i < noise.length; i++) {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  noise[i] = .1 * (seed / 2147483648 - 1);
+}
+assert.equal(analyze(noise).valid, false);
+
+const unstable = analyze(clip({room: i => i >= 125 ? -18 : -55}), defaults);
+assert.equal(unstable.valid, true);
+assert.equal(option(unstable, 'gate.thresh'), undefined);
+includes(unstable.warnings, /Room level/);
+const silent = analyze(clip({room: () => -Infinity}), defaults);
+assert.equal(silent.valid, true);
+assert.equal(option(silent, 'gate.thresh'), undefined);
+includes(silent.warnings, /nearly silent/);
+const noisy = analyze(clip({room: () => -40}), defaults);
+assert.equal(noisy.valid, true);
+assert.equal(option(noisy, 'gate.thresh'), undefined);
+assert.equal(option(noisy, 'denoise.strength'), undefined);
+assert.equal(option(noisy, 'gain').selected, false);
+includes(noisy.warnings, /Move closer/);
+
+const clipped = quiet.slice();
+clipped[4 * rate] = 1;
+clipped[5 * rate] = -1;
+const overloaded = analyze(clipped, defaults);
+assert.equal(overloaded.clipCount, 2);
+assert.equal(overloaded.gain, -3);
+assert.ok(!overloaded.recommendations.some(item => item.selected));
+includes(overloaded.warnings, /full scale/);
+const faint = clip({room: () => -80, speech: () => -55});
+faint[rate * 4] = .8;
+const bump = analyze(faint);
+assert.ok(bump.valid);
+assert.ok(bump.peakAfterGain <= -3);
+assert.equal(bump.gain, -1.5);
+assert.equal(analyze(clip({room: () => -78, speech: () => -55})).gain, 24);
+assert.equal(analyze(clip({speech: () => -8})).gain, -12);
+
+const syllables = i => i % 60 < 45 ? -36 + 18 * (i % 15) / 14 : -64;
+const dry = clip({room: () => -64, speech: syllables});
+const bright = clip({room: () => -64, speech: syllables, bright: i => i % 15 >= 11});
+const sharp = analyze(bright, {sibilance: {gain: 2}});
+includes(sharp.warnings, /sharp S/);
+assert.equal(option(sharp, 'sibilance.gain').selected, false);
+assert.equal(analyze(dry, {sibilance: {gain: 2}}).recommendations.some(r => r.path === 'sibilance.gain'), false);
+
+const compressed = clip({room: () => -64, speech: i => syllables(i) < -50 ? -64 : -28 + (syllables(i) + 28) * .15});
+const chopped = clip({room: () => -64, speech: i => i % 60 < 9 ? -90 : syllables(i)});
+const louder = dry.map(x => x * 2), softer = dry.map(x => x / 3);
+const delayed = new Float32Array(dry.length);
+delayed.set(louder.subarray(0, louder.length - 2880), 2880);
+for (const other of [dry, louder, softer, delayed]) assert.deepEqual(analyzeProcessed(dry, other, defaults), []);
+includes(analyzeProcessed(dry, compressed, defaults), /compression/);
+includes(analyzeProcessed(dry, compressed.map(x => .2 * x), defaults), /compression/);
+includes(analyzeProcessed(dry, chopped, defaults), /syllables/);
+includes(analyzeProcessed(dry, bright, defaults), /high frequencies/);
+includes(analyzeProcessed(quiet, clipped), /full scale/);
+const flatTops = dry.map(x => Math.max(-.06, Math.min(.06, x)) / 2);
+includes(analyzeProcessed(dry, flatTops), /flat peaks/);
+assert.deepEqual(analyzeProcessed(flatTops, flatTops.map(x => x * 2)), []);
+includes(analyzeProcessed(dry, new Float32Array(dry.length)), /silent/);
+includes(analyzeProcessed(dry, dry.slice(0, 4 * rate)), /ends early/);
+
+const [a,b,c,d] = comparisonGains([dry, louder, softer, delayed]);
+close(a, b * 2);
+close(a, c / 3);
+close(a, d * 2, .02);
+// A short import containing only words should use the entire clip.
+const words = dry.slice(3 * rate, 5 * rate);
+const hot = louder.slice(3 * rate, 5 * rate);
+assert.deepEqual(analyzeProcessed(words, hot, defaults, rate, false), []);
+const [wordGain, hotGain] = comparisonGains([words, hot], rate, false);
+close(wordGain, hotGain * 2);
+includes(analyzeProcessed(words, compressed.slice(3 * rate, 5 * rate), defaults, rate, false), /compression/);
+const [original, test, silentGain] = comparisonGains([quiet, clipped, new Float32Array(quiet.length)]);
+assert.ok(test <= amp(-1));
+assert.ok(original <= amp(12));
+close(silentGain, 1);
+assert.deepEqual(comparisonGains([]), []);
+assert.deepEqual(comparisonGains([null, new Float32Array()]), [1, 1]);
+const scaled = comparisonGains([dry, dry.map(x => x / 100)]);
+close(scaled[1], amp(12));
+close(scaled[0], scaled[1] / 100);
+console.log('Voice analysis passed. Five rates, room and speech validation, gain, gate, suppression, brightness, dynamics, delay and playback matching.');

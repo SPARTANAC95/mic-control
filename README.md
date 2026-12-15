@@ -25,6 +25,21 @@ even while this window is closed.
 
 ![Mic Control Studio with a synthetic test signal](docs/Studio.png)
 
+### Voice Lab
+
+Open **Microphone → Voice Lab** or search for it with **Ctrl+K**. Use headphones and mute yourself in any call first. The panel opens without recording.
+
+1. Click **Record 20 seconds**. Leave three seconds for room sound. Speak at your usual distance, add a quiet sentence, then finish with one louder phrase. **Finish early** becomes available after six seconds. You can also use **Open audio file** with an existing dry recording. Uncheck the room tone option for a speech-only clip.
+2. Click **Play** and switch between the original, your current settings, Studio Classic, a chosen preset and the mono 32 kbps Opus simulation. Playback starts after room tone. Scrub back to hear the room. **Match levels** measures the same words on each track and limits playback gain for headroom. **Blind test** shuffles two selected versions. Press A or B and then reveal the names.
+3. Read the measured level, room noise and warnings. Tick changes individually. **Listen to suggestions** renders a separate version. **Save preset** keeps the checked settings under a new name without changing the active sound. **Preview on live mic** sends the checked changes to the microphone. Use **Apply** to keep them.
+4. Choose **Save original WAV** to keep a reusable 48 kHz mono reference. The browser saves that file to its download location. Import it in a future session for a repeatable comparison.
+
+When connected, recording temporarily bypasses Mic Control effects for **all apps**. Mute Guitar first if it is in the mix. A short-lived measurement token restores the previous A/B state after recording, cancellation or timeout. If Mic Control is already disconnected, Voice Lab records the Windows input directly and leaves it disconnected. Existing hardware processing and other Windows filters can still affect a take.
+
+Recordings and renders stay in memory on this PC unless you explicitly save a WAV. Imports use the first 20 seconds. The local preview uses the installed voice effects with mono input. Missing or paused plugins are reported. Discord's echo cancellation, gain, suppression, transmission quality and remote playback are outside this comparison. Speech detection is level based. It can mistake other sustained sound for speech. Recommendations depend on the take and do not track the mic in the background.
+
+**Settings → Monitor** reports estimated delay, buffer state, measured levels, clipping and dropouts during monitoring. Capture-to-submit time excludes output hardware and wireless latency. The monitor uses short volume ramps on start, recovery and volume changes.
+
 ### Check your voice
 
 **Studio Classic** recalls a calibrated voice sound including +4 dB gain and a –39 dB gate. **Classic · No AI** removes RNNoise from that same chain. Both leave mic mute, input routing and guitar settings alone. Click **Apply** to keep a preview.
@@ -257,6 +272,8 @@ native helpers and the plugins installed by `setup.bat`. The two standalone suit
 For additional offline diagnostics run the following from the repository root.
 
 ```console
+node tools/test_voice_analysis.js
+python tools/test_voice_render.py --benchmark
 node tools/test_meter.js
 node tools/test_meter_browser.js
 node tools/test_tuner.js
@@ -272,6 +289,9 @@ soundboard/bin/MicSoundboard.exe --selftest
 The render check needs FFmpeg and installed plugins. Benchmarks exercise individual components with simulated devices or generated audio. Measure end-to-end latency separately on the target interface.
 
 ## For developers
+
+- `voice-lab.js`, `voice-capture.js` and `voice-worker.js` manage the reference, audio-thread capture and worker-based analysis and Opus encoding. `voice-analysis.js` is dependency-free.
+- `voice_render.py` runs the installed VSTs in an isolated, timeout-bounded child process. Live system processing remains in Equalizer APO. The optional Windows x64 Rust library `voice/bin/VoiceCore.dll` accelerates gain and EQ in offline comparisons. Without it the renderer uses Python. Rebuild with `.\voice\build.ps1` using the x64 Windows MSVC Rust toolchain with edition 2024 support. No external crates are needed.
 
 - `server.py`: the engine (local web server on port 47820, writes Equalizer APO's config, runs the monitor and tray)
 - `chain.py`: settings and the Equalizer APO config it generates

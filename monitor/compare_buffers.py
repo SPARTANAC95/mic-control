@@ -42,8 +42,13 @@ def compare(root):
     for name, program in [("baseline", historical_source()), ("current", (HERE / "Program.cs").read_text(encoding="utf-8"))]:
         folder = root / name
         folder.mkdir()
-        for file in ("MicMonitor.csproj", "Checks.cs"):
-            shutil.copyfile(HERE / file, folder / file)
+        shutil.copyfile(HERE / "MicMonitor.csproj", folder / "MicMonitor.csproj")
+        # The historical source has neither output envelopes nor status counters.
+        # Compile the identical ring benchmark without the new device-free signal tests.
+        checks = (HERE / "Checks.cs").read_text(encoding="utf-8")
+        if name == "baseline":
+            checks = "#define ORIGINAL_MONITOR\n" + checks
+        (folder / "Checks.cs").write_text(checks, encoding="utf-8")
         (folder / "Program.cs").write_text(program, encoding="utf-8")
         subprocess.run(["dotnet", "publish", "-c", "Release", "-o", "out", "--source", str(empty),
                         "-p:UseSharedCompilation=false", "-p:NuGetAudit=false", "-v:q"],

@@ -449,6 +449,7 @@
 </style>
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/tuner.css">
+<link rel="stylesheet" href="/voice-lab.css">
 </head>
 <body>
 <div class="app" inert aria-busy="true">
@@ -508,9 +509,10 @@
       <section class="page" data-page="mic">
         <div id="studioBar">
           <div id="signalPath" aria-label="Jump to processing controls"></div>
+          <div class="lab-tools"><button class="btn" id="voiceLabBtn" title="Calibrate your microphone and compare a single take across presets"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>Voice Lab</button>
           <div class="snapshots" aria-label="Compare preview settings"><span>Snapshots</span>
             <div id="snapA"></div><div id="snapB"></div>
-          </div>
+          </div></div>
         </div>
         <div class="layout">
           <aside class="card presets" style="--i:0">
@@ -698,6 +700,7 @@
           <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> plays your local Windows input through your headphones. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
           <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
+          <section class="card" style="--i:4"><h2>Voice Lab</h2><p class="desc">Use headphones and mute yourself in calls. On the Mic page, choose <b>Voice Lab</b> to import a dry take or record three quiet seconds followed by speech. Recording temporarily bypasses effects across apps if connected. Compare one take with several presets, try a blind test, then listen to the checked suggestions. <b>Save original WAV</b> gives you a reusable reference. <b>Save preset</b> keeps the settings without changing your live sound.</p></section>
           <section class="card" style="--i:4"><h2>Auto level and presets</h2><p class="desc"><b>Auto level</b> on the Mic page listens to your room and your voice for a few seconds, then sets the Mic boost so your voice sits where the presets expect it, and the noise gate just above your room's noise. The built-in presets are measured to be equally loud at that level, so switching between them changes the sound, not the volume. They keep your boost and gate threshold; your own saved sounds restore everything.</p></section>
           <section class="card" style="--i:4"><h2>Keyboard</h2>
             <div class="keys">
@@ -737,6 +740,7 @@
 <script src="/meter-engine.js"></script>
 <script src="/tuner.js"></script>
 <script src="/studio.js"></script>
+<script src="/voice-lab.js"></script>
 <script>
 'use strict';
 // ============================================================== basics
@@ -1691,6 +1695,7 @@ function renderStatus() {
   else if (a.missingPlugins?.length) { lamp = 'warn'; text = 'Some effects unavailable'; banner = ['', 'Some plugins are not installed', 'Run setup.bat to download the missing plugins. Your settings are kept; unavailable effects are skipped.', null]; }
   else if (cur.mute) { lamp = 'bad'; text = 'Mic muted'; }
   else if (previewFailure) { lamp = 'warn'; text = 'Preview failed'; }
+  else if (VoiceLab.measuring) { lamp = 'warn'; text = 'Measuring original'; }
   else if (bypass) { lamp = 'warn'; text = 'A/B: original'; }
   else if (!cur.enabled) { lamp = 'warn'; text = 'Effects off'; }
   const mono = dev && dev.channels === 1 && (cur.route === 'guitar' || page === 'guitar');
@@ -2093,10 +2098,11 @@ function renderMonitor() {
   $('#monInfo').innerHTML = !m.on ? k('Status', 'Off. Click Monitor in the bottom bar.')
     : m.error ? k('Status', `<b style="color:var(--red)">${esc(m.error)}</b>`)
     : !live ? k('Status', 'Starting...')
-    : k('You hear yourself', `<b>${Math.round(total)} ms</b> after you play`)
+    : k('Estimated delay', `<b>${Math.round(total)} ms</b> before device and wireless delay`)
       + k('Breakdown', `${st.latencyMs.toFixed(1)} ms monitor + ${effectsDelay().toFixed(1)} ms effects`)
       + k('Output', st.mode === 'exclusive' ? `Direct, ${st.outputPeriodMs.toFixed(0)} ms buffer` : 'Through the Windows mixer')
-      + k('Dropouts', st.underruns ? `<b style="color:var(--yellow)">${st.underruns}</b>` : '<b style="color:var(--green)">None</b>');
+      + k('Dropouts', st.underruns ? `<b style="color:var(--yellow)">${st.underruns}</b>` : '<b style="color:var(--green)">None</b>')
+      + VoiceLab.monitorStats(st,k);
 }
 syncers.push(() => $('#autoTg').setAttribute('aria-checked', String(!!state?.autostart)));
 $('#autoTg').addEventListener('click', async () => {
@@ -2272,7 +2278,7 @@ function autoLevel() {
   const setRaw = async on => {
     if (raw === on) return;
     if (on) raw = true;
-    const request = on ? { on: true, autoLevel: true } : { on: previousBypass };
+    const request = on ? { on: true, autoLevel: true } : { on: previousBypass, autoLevelEnd:true };
     const s = await api('/api/bypass', request);
     if (on && !open) return; // Close queued a restore behind this request.
     if (!on) raw = false;
@@ -2577,6 +2583,7 @@ async function ping() {
         (state.monitor.on || r.monitor.on || state.monitor.error !== r.monitor.error)) {
       Object.assign(state.monitor, r.monitor); renderMonitor();
     }
+    VoiceLab.onPing(r);
     if (atStart === state && state?.hotkeys && typeof r.muteHotkey === 'string') { Object.assign(state.hotkeys, { mute: r.muteHotkey, ok: r.hotkeyOk, tray: r.tray }); renderHotkey(); }
     // Updated: pick it up, but only once two checks in a row saw the same new version. A page that is still
     // being written (a copy in progress) must not be loaded half-finished.
