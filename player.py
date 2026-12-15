@@ -51,13 +51,13 @@ def ffmpeg():
     return shutil.which("ffmpeg"), shutil.which("ffprobe")
 
 
-def probe(path):
+def probe(path, *, cached=False):
     """Duration and first audio codec of a media file, or raise ValueError in plain words."""
     ff, ffprobe = ffmpeg()
     if not ff or not ffprobe:
         raise ValueError("ffmpeg isn't installed, so clips can't be imported. Install it (winget install Gyan.FFmpeg) and reopen.")
     try:
-        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type",
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type,sample_rate,channels",
                             "-of", "json", str(path)], capture_output=True, timeout=30, creationflags=NO_WINDOW)
         info = json.loads(r.stdout or "{}")
         audio = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
@@ -70,6 +70,8 @@ def probe(path):
         raise ValueError("That file can't be read.") from None
     if not audio:
         raise ValueError("That file has no sound.")
+    if cached and (audio[0].get("sample_rate") != str(RATE) or audio[0].get("channels") != 2):
+        raise ValueError("The cached original must be 48 kHz stereo.")
     return duration, audio[0].get("codec_name", "")
 
 
@@ -79,7 +81,10 @@ class Player:
         self.app_dir, self.dir, self.log = Path(app_dir), Path(data_dir) / "player", log
         self.dir.mkdir(parents=True, exist_ok=True)
         self.index_file = self.dir / "clips.json"
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self._metadata = {}  # clip id -> (on-disk identity, validated measurements)
+        self._library_version = uuid.uuid4().hex
+        self._ffmpeg_present = self._ffmpeg_checked = None
         self.jobs = {}  # clip id -> {"progress": 0..1, "step": text, "error": text or None}
         self.procs = {}  # clip id -> the render process working on it
         self.picking = False
@@ -166,9 +171,20 @@ class Player:
         except OSError:
             self.clips = previous
             raise
+        self._library_version = uuid.uuid4().hex
 
-    def state(self):
+    def _progress(self):
+        return {"libraryVersion": self._library_version, "jobs": {k: dict(v) for k, v in self.jobs.items()}}
+
+    def state(self, known_version=None):
         with self.lock:
+            # A progress tick is independent of clip count. Publish complete measurements
+            # only on initial load, list mutation, successful render, or a new engine instance.
+            if known_version == self._library_version:
+                return self._progress()
+            if self._ffmpeg_checked is None or time.monotonic() - self._ffmpeg_checked > 60:
+                self._ffmpeg_present = all(ffmpeg())
+                self._ffmpeg_checked = time.monotonic()
             clips = []
             for c in self.clips:
                 info = self.info(c["id"])
@@ -176,20 +192,54 @@ class Player:
                               "revision": info.get("revision", ""), "ready": bool(info)})
             names = {m: chain.SOUND_MODES[m]["name"] for m in VERSIONS if m in chain.SOUND_MODES}
             names["original"] = "Original"
-            return {"ffmpeg": all(ffmpeg()), "clips": clips, "jobs": {k: dict(v) for k, v in self.jobs.items()},
+            return {"ffmpeg": self._ffmpeg_present, "clips": clips, **self._progress(),
                     "versions": list(VERSIONS), "names": names,
                     "effects": {m: chain.SOUND_MODES[m]["effect"] for m in VERSIONS if m in chain.SOUND_MODES}}
 
     def info(self, cid):
+        """Independent API snapshot. Mutating a returned curve cannot corrupt later reads."""
+        with self.lock:
+            info = self._info(cid)
+            if not info:
+                return {}
+            result = dict(info, versions={k: dict(v) for k, v in info["versions"].items()})
+            if "curve" in info:
+                result["curve"] = {"step": 0.5, "values": {k: list(v) for k, v in info["curve"]["values"].items()}}
+            return result
+
+    def _info(self, cid):
+        # Never hand a mutable cached object to an external caller.
+        path = self.dir / cid / "info.json"
         try:
-            data = json.loads((self.dir / cid / "info.json").read_text(encoding="utf-8"))
+            st = path.stat()
+        except OSError:
+            if self._metadata.pop(cid, None):
+                self._library_version = uuid.uuid4().hex
+            return {}
+        stamp = st.st_mtime_ns, st.st_size, st.st_ino
+        cached = self._metadata.get(cid)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        info = self._read_info(path)
+        if cached:
+            self._library_version = uuid.uuid4().hex
+        if info:
+            self._metadata[cid] = (stamp, info)
+        else:
+            self._metadata.pop(cid, None)  # a transient read failure must be retryable
+        return info
+
+    @staticmethod
+    def _read_info(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 return {}
         except (OSError, ValueError, RecursionError):
             return {}
         # Keep the audio pointer even if a power loss damaged a measurement. Never use
         # malformed loudness values to compute playback gain or draw the graph.
-        info = {"recipes": data.get("recipes"), "versions": {}}
+        info = {"recipes": data.get("recipes") if isinstance(data.get("recipes"), (int, str)) else None, "versions": {}}
         revision = data.get("revision")
         if isinstance(revision, str) and CLIP_ID.fullmatch(revision):
             info["revision"] = revision
@@ -212,16 +262,22 @@ class Player:
             pass
         return info
 
-    def _audio_dir(self, cid):
+    def _audio_dir(self, cid, revision=None):
         folder = self.dir / cid
-        revision = self.info(cid).get("revision")
-        return folder / ("render-" + revision) if revision else folder
+        current = self._info(cid).get("revision", "")
+        if revision is not None and revision != current:
+            return None  # never mix versions from different renders
+        return folder / ("render-" + current) if current else folder
 
-    def file(self, cid, version):
+    def file(self, cid, version, revision=None):
         if not CLIP_ID.fullmatch(cid) or version not in VERSIONS:
             return None
-        f = self._audio_dir(cid) / f"{version}.flac"
-        return f if f.is_file() else None
+        with self.lock:
+            folder = self._audio_dir(cid, revision)
+            if folder is None:
+                return None
+            f = folder / f"{version}.flac"
+            return f if f.is_file() else None
 
     PICK_TIMEOUT = 300
 
@@ -333,6 +389,8 @@ class Player:
                     tmp = target / "info.json"
                     tmp.write_text(json.dumps(info, allow_nan=False), encoding="utf-8")
                     tmp.replace(folder / "info.json")  # one atomic switch for all seven versions
+                    self._metadata.pop(cid, None)
+                    self._library_version = uuid.uuid4().hex
                 else:
                     self._replace_clips(self.clips + [clip])
                 self.jobs.pop(cid, None)
@@ -366,6 +424,7 @@ class Player:
             elif cid not in self.jobs:
                 raise ValueError("That clip is no longer in the player.")
             self.jobs.pop(cid, None)
+            self._metadata.pop(cid, None)
             proc = self.procs.pop(cid, None)
         if proc and proc.poll() is None:  # stop its render first, it holds the files open
             proc.kill()
@@ -388,6 +447,8 @@ class Player:
         return self.state()
 
     def handle(self, action, body):
+        if action == "sync":
+            return self.state(body.get("libraryVersion"))
         if action == "pick":
             return self.pick_file()
         if action == "add":
@@ -423,7 +484,7 @@ def _run_stage(lib, pid, values, left, right):
     # instead loses the last few milliseconds at every stage of the chain.
     d = p.latency
     n, blk = len(left) + d, p.block
-    out_l, out_r = array.array("f", bytes(4 * n)), array.array("f", bytes(4 * n))
+    out_l, out_r = array.array("f", [0.]) * n, array.array("f", [0.]) * n
     nin, nout = max(p.ins, 2), max(p.outs, 2)
     spare_in = [(ctypes.c_float * blk)() for _ in range(nin - 2)]
     spare_out = [(ctypes.c_float * blk)() for _ in range(nout - 2)]
@@ -461,27 +522,59 @@ def _measure(path):
     return {"lufs": g("I"), "lra": g("LRA"), "peak": g("Peak")}, curve
 
 
+def _clip_pcm(folder, job):
+    """Decode a cut once. An update can reuse the published, already-cut lossless original."""
+    source = Path(job["path"])
+    start, length = number(job["start"]), number(job["length"])
+    if start < 0 or not 0 < length <= MAX_LEN:
+        raise SystemExit("The saved clip timing is invalid. Add the clip again.")
+    ff, _ = ffmpeg()
+    cached = not source.is_file()
+    if cached:
+        if not re.fullmatch(r"render-[0-9a-f]{12}", folder.name):
+            raise SystemExit("The original file could not be found.")
+        published = json.loads((folder.parent / "info.json").read_text(encoding="utf-8"))
+        revision = published.get("revision", "")
+        if not isinstance(revision, str) or (revision and not CLIP_ID.fullmatch(revision)):
+            raise SystemExit("The saved clip revision is invalid.")
+        current = folder.parent / ("render-" + revision) if revision else folder.parent
+        source = current / "original.flac"
+        if not source.is_file():
+            raise SystemExit("The original file and cached audio are missing. Restore the original to update this clip.")
+        saved_length = number(published.get("length", length))
+        duration, codec = probe(source, cached=True)
+        if codec != "flac" or not 1 <= saved_length <= MAX_LEN or abs(duration - saved_length) > .5 / RATE:
+            raise SystemExit("The cached original has the wrong format or duration. Restore the source file.")
+        frames = round(saved_length * RATE)
+        # No seeking or millisecond rounding. Check decoded frames too, as a truncated
+        # FLAC can still advertise its full duration. Keep output bounded for bad files.
+        pre = ["-xerror", "-err_detect", "crccheck+explode", "-t", str(MAX_LEN + 1)]
+    else:
+        _, codec = probe(source)
+        pre = ["-drc_scale", "0"] if codec in ("ac3", "eac3") else []  # disable Dolby's own night mode
+        pre += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
+    raw = subprocess.run([ff, "-v", "error", *pre, "-i", str(source),
+                          "-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"],
+                         capture_output=True, creationflags=NO_WINDOW)
+    if cached and (raw.returncode or raw.stderr or len(raw.stdout) != frames * 8):
+        raise SystemExit("The cached original is damaged or incomplete. Restore the source file.")
+    if raw.returncode != 0 or len(raw.stdout) < RATE * 8:
+        raise SystemExit("Couldn't read the sound from that file: " + raw.stderr.decode("utf-8", "replace")[-200:])
+    return raw.stdout
+
+
 def render(folder):
     folder = Path(folder)
     job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
-    if not Path(job["path"]).is_file():
-        raise SystemExit("The original file could not be found. Restore it to update this clip.")
-    job["start"], job["length"] = number(job["start"]), number(job["length"])
-    if job["start"] < 0 or not 0 < job["length"] <= MAX_LEN:
-        raise SystemExit("The saved clip timing is invalid. Add the clip again.")
-    ff, _ = ffmpeg()
-    _, codec = probe(job["path"])
     say = lambda p, step: print(f"progress {p:.3f} {step}", flush=True)
     say(0.02, "Cutting the clip")
-    pre = ["-drc_scale", "0"] if codec in ("ac3", "eac3") else []  # Dolby's own night mode off: the original is the original
-    raw = subprocess.run([ff, "-v", "error", *pre, "-ss", f"{job['start']:.3f}", "-t", f"{job['length']:.3f}", "-i", job["path"],
-                          "-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"],
-                         capture_output=True, creationflags=NO_WINDOW)
-    if raw.returncode != 0 or len(raw.stdout) < RATE * 8:
-        raise SystemExit("Couldn't read the sound from that file: " + raw.stderr.decode("utf-8", "replace")[-200:])
+    raw = _clip_pcm(folder, job)
+    ff, _ = ffmpeg()
     both = array.array("f")
-    both.frombytes(raw.stdout[:len(raw.stdout) // 8 * 8])
+    both.frombytes(raw[:len(raw) // 8 * 8])
+    del raw
     left, right = both[0::2], both[1::2]
+    del both  # release temporary interleaved copies before any plugin is loaded
     lib = chain.Library()
     versions, curves = {}, {}
     todo = list(VERSIONS)
@@ -491,12 +584,13 @@ def render(folder):
         if version != "original":
             for pid, values in chain.SOUND_MODES[version]["stages"]:
                 l, r = _run_stage(lib, pid, values, l, r)
-        inter = array.array("f", bytes(8 * len(l)))
+        inter = array.array("f", [0.]) * (2 * len(l))
         inter[0::2], inter[1::2] = l, r
         dst = folder / f"{version}.flac"
         enc = subprocess.run([ff, "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", "-",
                               "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", str(dst)],
-                             input=inter.tobytes(), capture_output=True, creationflags=NO_WINDOW)
+                             input=memoryview(inter).cast("B"), capture_output=True, creationflags=NO_WINDOW)
+        del inter, l, r
         if enc.returncode != 0:
             raise SystemExit("Couldn't save the clip: " + enc.stderr.decode("utf-8", "replace")[-200:])
         versions[version], curves[version] = _measure(dst)

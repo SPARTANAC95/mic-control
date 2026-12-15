@@ -1,4 +1,5 @@
 """Soundboard library/API validation. Temporary files only; no live mic recording."""
+import base64
 import io
 import json
 import math
@@ -26,6 +27,130 @@ def tone():
         wav.setparams((1, 2, 48000, 0, 'NONE', 'not compressed'))
         wav.writeframes(b''.join(struct.pack('<h', int(3000 * math.sin(i * math.tau * 440 / 48000))) for i in range(48000)))
     return stream.getvalue()
+
+
+class WaveformAndPollingTests(unittest.TestCase):
+    """No hardware, native helper, or user library involved."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.board = soundboard.Soundboard(APP, tmp.name)
+        self.native = []
+        self.devices = dict(inputs=[], outputs=[])
+        self.playing = []
+
+        def call(op, **kwargs):
+            self.native.append(op)
+            if op == 'devices':
+                return self.devices
+            if op == 'probe':
+                return {'duration': 1}
+            if op == 'status':
+                return dict(playing=self.playing, route=False, mic=False, recording=False)
+
+        self.board.call = call
+        self.board.add_file('test.wav', tone())
+        self.clip = self.board.clips[0]
+        self.path = self.board.root / self.clip['file']
+        self.native.clear()
+
+    def test_peaks_are_real_and_include_single_sample_stereo_transients(self):
+        with wave.open(str(self.path), 'wb') as wav:
+            wav.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            frames = bytearray(48000 * 4)
+            struct.pack_into('<hh', frames, 12000 * 4, 0, -32768)
+            struct.pack_into('<hh', frames, 36000 * 4, 8192, 0)
+            wav.writeframes(frames)
+        request = {'id': self.clip['id']}
+        with patch.object(soundboard, 'read_peaks', wraps=soundboard.read_peaks) as decode:
+            waveform = self.board.handle('waveform', request)
+            envelope = base64.b64decode(waveform['peaks'])
+            self.assertEqual(waveform['peakDb'], 0)
+            self.assertEqual([p for p in envelope if p], [255, 128])
+            self.assertEqual(envelope[len(envelope) // 4], 255)
+            self.assertEqual(envelope[3 * len(envelope) // 4], 128)
+            self.board.handle('update', dict(request, start=.4, end=.6))
+            self.assertEqual(self.board.handle('waveform', request), waveform)
+            self.assertEqual(decode.call_count, 1)
+            with wave.open(str(self.path), 'wb') as wav:
+                wav.setparams((1, 2, 48000, 0, 'NONE', 'not compressed'))
+                wav.writeframes(bytes(48000 * 2))
+            silent = self.board.handle('waveform', request)
+            self.assertIsNone(silent['peakDb'])
+            self.assertFalse(any(base64.b64decode(silent['peaks'])))
+            self.assertEqual(decode.call_count, 2)
+
+    def test_waveform_requires_known_clip_and_decoder_failure_preserves_edits(self):
+        with self.assertRaises(ValueError):
+            self.board.handle('waveform', {'path':str(self.path)})
+        with self.assertRaises(ValueError):
+            self.board.handle('waveform', {'id':str(self.path)})
+        self.path.write_bytes(b'undecodable')
+        with patch.object(soundboard.shutil, 'which', return_value=None):
+            with self.assertRaises(ValueError):
+                self.board.handle('waveform', self.clip)
+        self.board.handle('update', dict(id=self.clip['id'], start=.254, end=.674))
+        self.assertEqual(self.clip['start'], .254)
+
+    def test_slow_waveform_does_not_block_stop(self):
+        started = threading.Event()
+        finish = threading.Event()
+
+        def decode(*args):
+            started.set()
+            finish.wait(3)
+            return dict(peaks='AAAA', peakDb=None)
+
+        with patch.object(soundboard, 'read_peaks', side_effect=decode):
+            worker = threading.Thread(target=self.board.waveform, args=(self.clip['id'],))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                before = time.monotonic()
+                self.board.handle('stop', {})
+                self.assertIn('stop', self.native)
+                self.assertLess(time.monotonic() - before, 1)
+            finally:
+                finish.set()
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+
+    def test_deltas_cover_playback_edits_devices_and_recovery(self):
+        revision = self.board.revision
+        self.playing = [{'id':self.clip['id'], 'preview': True}]
+        status = self.board.handle('poll', {'revision':revision})
+        self.assertNotIn('clips', status)
+        self.assertNotIn('devices', status)
+        self.assertEqual(status['status']['playing'], self.playing)
+        self.board.handle('update', dict(id=self.clip['id'], name='Renamed'))
+        self.assertNotIn('configure', self.native)
+        changed = self.board.handle('poll', {'revision':revision})
+        self.assertEqual(changed['clips'][0]['name'], 'Renamed')
+        self.assertNotEqual(changed['revision'], revision)
+        self.board.handle('update', dict(id=self.clip['id'], name='Renamed'))
+        self.assertEqual(changed['revision'], self.board.revision)
+        self.devices = dict(inputs=[], outputs=[{'id':'new', 'name':'Speakers'}])
+        self.board.devices_at = 0
+        status = self.board.handle('poll', {'revision':changed['revision']})
+        self.assertEqual(status['devices'], self.devices)
+        self.assertNotEqual(status['revision'], changed['revision'])
+        self.board.meta.write_text('broken', encoding='utf8')
+        recovered = soundboard.Soundboard(APP, self.board.root.parent)
+        self.assertEqual(recovered.clips[0]['name'], 'Renamed')
+        self.assertEqual(recovered.meta.read_bytes(), recovered.meta.with_name('library.backup.json').read_bytes())
+        with patch.object(soundboard.Soundboard, 'write_atomic') as write:
+            clean = soundboard.Soundboard(APP, self.board.root.parent)
+            self.assertIsNone(clean.notice)
+            write.assert_not_called()
+
+    def test_warmup_only_starts_worker_for_global_hotkeys(self):
+        with patch.object(self.board, 'start') as start:
+            self.board.handle('warmup', {})
+            start.assert_not_called()
+            self.board.hotkeys = True
+            self.board.handle('warmup', {})
+            start.assert_called_once()
 
 
 class LibraryTests(unittest.TestCase):

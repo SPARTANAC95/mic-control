@@ -449,18 +449,22 @@
   @media (prefers-reduced-motion: reduce) { .scroll { scroll-behavior: auto; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
+<link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/tuner.css">
 </head>
 <body>
 <div class="app" inert aria-busy="true">
   <nav class="rail" aria-label="Pages">
-    <div class="logo" aria-hidden="true">
+    <div class="logo" aria-hidden="true"><span class="mark-bg">
       <svg width="34" height="34" viewBox="0 0 32 32" fill="none" stroke="var(--green)" stroke-width="3.3" stroke-linecap="round">
         <path d="M4 14v4m6-9v14m6-19v24m6-17v10m6-7v4"/>
-      </svg>
+      </svg></span>
+      <span>Mic Control</span>
     </div>
+    <button id="findAction" title="Find a preset, setting or action (Ctrl+K)" aria-label="Find controls"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>Find controls<kbd>Ctrl K</kbd></button>
     <button class="nav" data-go="mic" aria-label="Mic">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
-      <span class="tip">Mic</span><span class="dot" id="micDot" hidden></span>
+      <span class="tip">Microphone</span><span class="dot" id="micDot" hidden></span>
     </button>
     <button class="nav" data-go="guitar" aria-label="Guitar">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10l6-6M18 2l4 4"/><path d="M11.5 9.5c-1.6-1.2-4-1-5.5.6-1 1-1.2 2.3-.9 3.4-1.6.4-2.6 1.6-2.6 3.1 0 2.1 1.8 3.4 3.6 3.4 1.5 0 2.7-1 3.1-2.6 1.1.3 2.4.1 3.4-.9 1.6-1.5 1.8-3.9.6-5.5z"/><circle cx="8.5" cy="15.5" r="1.3"/></svg>
@@ -474,11 +478,12 @@
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
       <span class="tip">Sound modes</span><span class="dot" id="soundDot" hidden></span>
     </button>
+    <div id="railLibrary"></div>
+    <div class="spacer"></div>
     <button class="nav" data-go="settings" aria-label="Settings">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
       <span class="tip">Settings</span><span class="dot" id="setDot" hidden></span>
     </button>
-    <div class="spacer"></div>
     <button class="nav" data-go="help" aria-label="Help">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8M12 17.2v.1"/></svg>
       <span class="tip">Help</span>
@@ -487,7 +492,9 @@
 
   <div class="main">
     <header class="head">
-      <h1 id="title">Mic</h1>
+      <div class="page-intro"><h1 id="title">Mic</h1>
+        <button id="deviceQuick" title="Choose audio input in Settings"><span></span><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none"><path d="m3 4 3 3 3-3"/></svg></button>
+      </div>
       <span id="saveState" role="status">Connecting…</span>
       <span class="chip" id="latChip" title="Estimated delay reported by active plugins. Device and wireless delays are additional.">0 ms</span>
       <button class="icon-btn" id="undoBtn" disabled aria-label="Undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5 4 9l4 4"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
@@ -501,52 +508,57 @@
 
       <!-- ===================== MIC ===================== -->
       <section class="page" data-page="mic">
+        <div id="studioBar">
+          <div id="signalPath" aria-label="Jump to processing controls"></div>
+          <div class="snapshots" aria-label="Compare preview settings"><span>Snapshots</span>
+            <div id="snapA"></div><div id="snapB"></div>
+          </div>
+        </div>
         <div class="layout">
           <aside class="card presets" style="--i:0">
             <p class="sec">Presets</p>
             <div class="plist" id="micBuiltins"></div>
-            <p class="note">Presets keep your boost and gate threshold.</p>
-            <p class="sec">Custom</p>
+
+            <p class="sec user-sounds">Saved sounds</p>
             <div class="plist" id="micCustom"></div>
             <div class="save-row"><input id="micPresetName" aria-label="New mic preset name" maxlength="40" placeholder="Name this sound"><button class="btn" id="micSave">Save</button></div>
           </aside>
-          <div class="grid">
-            <section class="card" style="--i:1">
-              <div class="card-head"><div><h2>Mic boost</h2><p class="desc">Input level before processing.</p></div><label class="master">All effects<button class="tg" data-switch="enabled" role="switch" aria-label="All effects" title="Switch all processing on or off"></button></label></div>
+          <div class="grid" id="micGrid">
+            <section id="eqPanel" class="card" style="--i:4">
+              <div class="card-head"><div><h2>Parametric EQ</h2></div>
+                <button id="spectrumBtn" class="text-action" aria-pressed="false" title="Start the microphone meter to see a live spectrum"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><path d="M2 12h4l3-8 4 16 4-12 2 4h3"/></svg>Spectrum</button>
+                <button id="freezeGraph" class="text-action" hidden aria-pressed="false" title="Freeze the spectrum without stopping metering">Freeze</button>
+                <button id="resetEq" class="text-action" title="Reset the five EQ gains to zero. Undo restores your edits.">Reset</button>
+                <label class="btn ghost" style="gap:10px"><button class="tg" id="fineTg" role="switch" aria-checked="false" aria-controls="eqFine" aria-label="Fine-tune" title="Show frequency and width for the selected band, plus advanced processing controls"></button>Fine-tune</label></div>
+              <canvas id="curve" aria-label="EQ response. Drag the colored points or adjust a band with the controls below."></canvas>
+              <div class="band-strip" id="eqFaders"></div>
+              <div class="grid adv" id="eqFine" style="margin-top:18px"></div>
+              <div class="eq-foot"><span id="eqHint">Drag a point to change its frequency and gain.</span><button id="expandEq" title="Expand the equalizer" aria-pressed="false"><svg viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.7"><path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5"/></svg><span>Expand</span></button></div>
+
+            </section>
+            <section id="inputPanel" class="card" style="--i:1">
+              <div class="card-head"><div><h2>Input gain</h2></div><label class="master">All effects<button class="tg" data-switch="enabled" role="switch" aria-label="All effects" title="Switch all processing on or off"></button></label></div>
               <div class="dial-wrap" id="boostDial"></div>
-              <div class="level-row"><button class="btn" id="autoLevelBtn" title="Measures your voice and room, then sets the boost and the noise gate">Auto level</button><span class="desc" id="levelInfo"></span></div>
-              <div class="row" style="margin-top:18px"><div class="txt"><b>Plugged into</b><span id="routeHint">Choose your microphone input.</span></div></div>
+              <div id="inputMeter">
+                <button id="clearPeak" title="Reset peak hold and overload count"><span>Peak</span><strong id="peakDb">−∞ dBFS</strong></button>
+                <div class="meterPair"><div><i>L</i><b><em id="leftBar"></em></b></div><div><i>R</i><b><em id="rightBar"></em></b></div></div>
+                <div class="meterScale"><span>−60</span><span>−48</span><span>−36</span><span>−24</span><span>−12</span><span>0</span></div>
+              </div>
+              <div class="level-row"><button class="btn" id="autoLevelBtn" title="Measures your voice and room, then sets the boost and the noise gate"><svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 10v4m4-9v14m5-11v8m5-6v4m4-9v14"/></svg>Auto level</button><span class="desc" id="levelInfo"></span></div>
+              <div class="row routing-copy"><div class="txt"><b>Plugged into</b><span id="routeHint">Choose your microphone input.</span></div></div>
               <div class="seg h" id="routeSeg"></div>
             </section>
-
-            <section class="card" style="--i:2">
-              <div class="card-head"><div><h2>Noise suppression</h2><p class="desc">AI removes fans, keyboard and room noise from your voice (RNNoise).</p></div></div>
+            <section id="cleanupPanel" class="card" style="--i:2">
+              <div class="card-head"><div><h2>Noise suppression</h2><p class="desc">Reduce fans, keyboard taps and room noise.</p></div></div>
               <div class="seg" id="denoiseSeg"></div>
               <div style="margin-top:18px">
                 <div class="row" data-dim="lowcut.on"><div class="txt"><b>Low cut</b><span>Removes rumble, desk bumps and pops below this.</span><div class="sub-ctls" id="lowcutCtl"></div></div><button class="tg" data-switch="lowcut.on" role="switch" aria-label="Low cut"></button></div>
                 <div class="row" data-dim="gate.on"><div class="txt"><b>Noise gate</b><span>Turns the room down whenever you stop talking.</span><div class="sub-ctls" id="gateCtl"></div></div><button class="tg" data-switch="gate.on" role="switch" aria-label="Noise gate"></button></div>
-              </div>
-            </section>
-
-            <section class="card span2" style="--i:3">
-              <div class="card-head"><div><h2>Voice tone</h2><p class="desc">Bass and Clarity also adjust the Bass and Presence EQ bands.</p></div></div>
-              <div class="grid" style="gap:18px 34px">
-                <div id="toneCtl" style="display:grid;gap:16px;align-content:start"></div>
-                <div class="row" data-dim="warmth.on" style="border:0;padding-top:0"><div class="txt"><b>Warmth</b><span>Analog-style saturation (TDR SlickEQ "Deep" stage): weight and density at the same loudness, no added delay.</span><div class="sub-ctls" id="warmCtl"></div></div><button class="tg" data-switch="warmth.on" role="switch" aria-label="Warmth"></button></div>
-              </div>
-            </section>
-
-            <section class="card span2" style="--i:4">
-              <div class="card-head"><div><h2>Equalizer</h2><p class="desc">Drag the dots or the faders. Double-click to reset. Your voice shows in the background when the meter is on.</p></div>
-                <label class="btn ghost" style="gap:10px"><button class="tg" id="fineTg" role="switch" aria-label="Fine-tune"></button>Fine-tune</label></div>
-              <canvas id="curve" aria-label="EQ curve"></canvas>
-              <div class="faders" id="eqFaders"></div>
-              <div class="grid adv" id="eqFine" style="margin-top:18px"></div>
               <div class="row" data-dim="hicut.on" style="margin-top:14px"><div class="txt"><b>Hiss cut</b><span>Rolls off hiss and fizz above this.</span><div class="sub-ctls" id="hicutCtl"></div></div><button class="tg" data-switch="hicut.on" role="switch" aria-label="Hiss cut"></button></div>
+              </div>
             </section>
-
-            <section class="card span2" style="--i:4">
-              <div class="card-head"><div><h2>Dynamics</h2><p class="desc">TDR Kotelnikov compressor, TDR Nova de-esser and LoudMax limiter.</p></div></div>
+            <section id="dynamicsPanel" class="card" style="--i:4">
+              <div class="card-head"><div><h2>Dynamics</h2><p class="desc">Even out speech and control harsh peaks.</p></div></div>
               <div class="grid" style="gap:0 34px">
                 <div class="row" data-dim="comp.on" style="border:0;padding-top:0"><div class="txt"><b>Compressor</b><span>Evens out your level. The podcast sound.</span><div class="sub-ctls" id="compCtl"></div></div><button class="tg" data-switch="comp.on" role="switch" aria-label="Compressor"></button></div>
                 <div style="display:grid">
@@ -555,9 +567,15 @@
                 </div>
               </div>
             </section>
-
-            <section class="card span2" style="--i:5">
-              <div class="card-head"><div><h2>Effects</h2><p class="desc">Reverbs, delays, voice effects and more, in order from top to bottom. Every knob of every plugin is here.</p></div></div>
+            <section id="tonePanel" class="card span2" style="--i:3">
+              <div class="card-head"><div><h2>Tone &amp; warmth</h2><p class="desc">Bass and Clarity also adjust the Bass and Presence EQ bands.</p></div></div>
+              <div class="grid" style="gap:18px 34px">
+                <div id="toneCtl" style="display:grid;gap:16px;align-content:start"></div>
+                <div class="row" data-dim="warmth.on" style="border:0;padding-top:0"><div class="txt"><b>Warmth</b><span>Analog-style saturation (TDR SlickEQ "Deep" stage): weight and density at the same loudness, no added delay.</span><div class="sub-ctls" id="warmCtl"></div></div><button class="tg" data-switch="warmth.on" role="switch" aria-label="Warmth"></button></div>
+              </div>
+            </section>
+            <section id="effectsPanel" class="card span2" style="--i:5">
+              <div class="card-head"><div><h2>Effects</h2><p class="desc">Effects run from top to bottom before the limiter.</p></div></div>
               <div class="rack" id="micRack"></div>
             </section>
           </div>
@@ -566,13 +584,14 @@
 
       <!-- ===================== GUITAR ===================== -->
       <section class="page" data-page="guitar">
+        <div id="guitarTuner"></div>
         <div class="layout">
           <aside class="card presets" style="--i:0">
             <p class="sec">Presets</p>
             <div class="plist" id="gBuiltins"></div>
-            <p class="sec">Custom</p>
+            <p class="sec user-sounds">Saved sounds</p>
             <div class="plist" id="gCustom"></div>
-            <div class="save-row"><input id="gPresetName" aria-label="New guitar preset name" maxlength="40" placeholder="Name this guitar sound"><button class="btn" id="gSave">Save</button></div>
+            <div class="save-row"><input id="gPresetName" aria-label="New guitar preset name" maxlength="40" placeholder="Name this sound"><button class="btn" id="gSave">Save</button></div>
           </aside>
           <div class="grid" id="gGrid">
             <section class="card" style="--i:1">
@@ -584,7 +603,7 @@
               <div class="card-head"><div><h2>Clean-up</h2><p class="desc">Keep hum and buzz out between notes.</p></div></div>
               <div class="row" data-dim="guitar.gate.on"><div class="txt"><b>Noise gate</b><span>Mute the strings and set it just above the hum.</span><div class="sub-ctls" id="gGateCtl"></div></div><button class="tg" data-switch="guitar.gate.on" role="switch" aria-label="Guitar noise gate"></button></div>
               <div class="row"><div class="txt"><b>Low cut</b><span>Tightens the low end.</span><div class="sub-ctls" id="gLowCtl"></div></div></div>
-              <div class="row" data-dim="guitar.comp.on"><div class="txt"><b>Sustain</b><span>Compression: notes ring longer and even out (TDR Kotelnikov).</span><div class="sub-ctls" id="gSusCtl"></div></div><button class="tg" data-switch="guitar.comp.on" role="switch" aria-label="Sustain"></button></div>
+              <div class="row" data-dim="guitar.comp.on"><div class="txt"><b>Sustain</b><span>ReaComp helps quieter notes sustain longer.</span><div class="sub-ctls" id="gSusCtl"></div></div><button class="tg" data-switch="guitar.comp.on" role="switch" aria-label="Sustain"></button></div>
             </section>
             <section class="card span2" style="--i:3">
               <div class="card-head"><div><h2>Amp tone</h2><p class="desc">The knobs of an amp. Tone rolls off the harsh top of a direct guitar.</p></div></div>
@@ -684,6 +703,8 @@
           <section class="card" style="--i:4"><h2>Auto level and presets</h2><p class="desc"><b>Auto level</b> on the Mic page listens to your room and your voice for a few seconds, then sets the Mic boost so your voice sits where the presets expect it, and the noise gate just above your room's noise. The built-in presets are measured to be equally loud at that level, so switching between them changes the sound, not the volume. They keep your boost and gate threshold; your own saved sounds restore everything.</p></section>
           <section class="card" style="--i:4"><h2>Keyboard</h2>
             <div class="keys">
+              <span><kbd>Ctrl</kbd> <kbd>K</kbd></span><span>Search pages, effects and presets</span>
+              <span><kbd>Alt</kbd> <kbd>A</kbd> / <kbd>B</kbd></span><span>Capture or recall a mic snapshot. Add Shift to replace it. Snapshots last until the window closes.</span>
               <span><kbd>Ctrl</kbd> <kbd>S</kbd></span><span>Apply your changes</span>
               <span><kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Ctrl</kbd> <kbd>Y</kbd></span><span>Undo and redo an edit</span>
               <span><kbd>Ctrl</kbd> <kbd>M</kbd></span><span>Mute or unmute the mic</span>
@@ -715,6 +736,9 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="offline" role="alert" hidden><div><h2 style="font:500 22px var(--title)">Reconnecting to Mic Control</h2><p class="desc">Your unsaved changes stay in this window.<br>If the app is closed, open Mic Control again.</p><button class="btn" id="retryBtn" style="margin-top:16px">Retry connection</button></div></div>
 
+<script src="/meter-engine.js"></script>
+<script src="/tuner.js"></script>
+<script src="/studio.js"></script>
 <script>
 'use strict';
 // ============================================================== basics
@@ -780,9 +804,11 @@ function slider(container, spec) {
   input.addEventListener('pointerdown', newGesture);
   input.addEventListener('input', () => set(fromPos(+input.value)));
   input.addEventListener('dblclick', () => spec.def !== undefined && set(spec.def));
+  let previous;
   const sync = () => {
     const v = get();
-    if (v === undefined) return;
+    if (v === undefined || (previous === v && +input.value === +toPos(v))) return;
+    previous = v;
     if (document.activeElement !== input || !input.matches(':active')) input.value = toPos(v);
     out.textContent = spec.fmt(v);
     input.setAttribute('aria-valuetext', spec.fmt(v));
@@ -858,10 +884,11 @@ function dial(container, spec) {
     el.setAttribute('aria-valuetext', spec.fmt(v));
   };
   const animateTo = (target) => {  // smooth glide to new values that come from presets or the engine
-    cancelAnimationFrame(raf);
+    if (shown === target && !raf) return;
+    cancelAnimationFrame(raf); raf=0;
     if (shown === target || shown === null || dragging || matchMedia('(prefers-reduced-motion: reduce)').matches) { shown = target; draw(target); return; }
     const from = shown, t0 = performance.now();
-    const step = (t) => { const k = Math.min(1, (t - t0) / 260); const e = 1 - Math.pow(1 - k, 3); shown = from + (target - from) * e; draw(shown); if (k < 1) raf = requestAnimationFrame(step); };
+    const step = (t) => { const k = Math.min(1, (t - t0) / 260); const e = 1 - Math.pow(1 - k, 3); shown = from + (target - from) * e; draw(shown); if (k < 1) raf = requestAnimationFrame(step); else raf=0; };
     raf = requestAnimationFrame(step);
   };
   let dragging = false, startY = 0, startV = 0;
@@ -869,6 +896,7 @@ function dial(container, spec) {
   el.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; newGesture(); dragging = true; startY = e.clientY; startV = getPath(cur, spec.path); el.setPointerCapture(e.pointerId); });
   el.addEventListener('pointermove', (e) => { if (dragging) set(startV + (startY - e.clientY) * (spec.max - spec.min) / 260); });
   el.addEventListener('pointerup', () => { dragging = false; });
+  el.addEventListener('lostpointercapture', () => { dragging = false; });
   el.addEventListener('pointercancel', () => { dragging = false; });
   el.addEventListener('wheel', (e) => { e.preventDefault(); set(getPath(cur, spec.path) - Math.sign(e.deltaY) * spec.step); }, { passive: false });
   el.addEventListener('dblclick', () => set(spec.def));
@@ -914,7 +942,7 @@ function faders(container, bands, range = 12) {
 const ROUTES = [{ value: 'in1', label: 'Input 1' }, { value: 'in2', label: 'Input 2' }, { value: 'mix', label: 'Both' }, { value: 'stereo', label: 'Stereo' }];
 const BANDS = {
   bass: { label: 'Bass', type: 'LS', gain: [-12, 15], freq: [50, 300], q: [0.4, 1.6] },
-  mud: { label: 'Mud', type: 'PK', gain: [-12, 8], freq: [150, 800], q: [0.5, 3] },
+  mud: { label: 'Low mids', type: 'PK', gain: [-12, 8], freq: [150, 800], q: [0.5, 3] },
   presence: { label: 'Presence', type: 'PK', gain: [-10, 10], freq: [1500, 8000], q: [0.5, 3] },
   sibilance: { label: 'Sibilance', type: 'PK', gain: [-12, 3], freq: [4000, 12000], q: [1, 6] },
   air: { label: 'Air', type: 'HS', gain: [-10, 10], freq: [6000, 16000], q: [0.4, 1.4] },
@@ -926,7 +954,7 @@ function buildMic() {
   segmented($('#routeSeg'), ROUTES, () => (cur.route === 'guitar' ? 'in1' : cur.route), (v) => { cur.route = v; }, { vertical: false, disabled: () => cur.route === 'guitar' });
   syncers.push(() => { $('#routeHint').textContent = cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Select one input or mix both to centre your voice. Stereo keeps left and right separate.'; });
   segmented($('#denoiseSeg'), [{ value: 'off', label: 'Off' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }],
-    () => (cur.denoise.on ? cur.denoise.strength : 'off'), (v) => { cur.denoise.on = v !== 'off'; if (v !== 'off') cur.denoise.strength = v; });
+    () => (cur.denoise.on ? cur.denoise.strength : 'off'), (v) => { cur.denoise.on = v !== 'off'; if (v !== 'off') cur.denoise.strength = v; }, { vertical: false });
   switchFor($('[data-switch="lowcut.on"]'), 'lowcut.on');
   slider($('#lowcutCtl'), { path: 'lowcut.freq', min: 20, max: 300, log: true, fmt: fmtHz, label: 'Cut below', def: 80 });
   switchFor($('[data-switch="gate.on"]'), 'gate.on');
@@ -939,12 +967,16 @@ function buildMic() {
   slider($('#toneCtl'), { path: 'presence.gain', min: -10, max: 10, step: 0.5, center: 0, fmt: fmtDb, label: 'Clarity', def: 0 });
   switchFor($('[data-switch="warmth.on"]'), 'warmth.on');
   slider($('#warmCtl'), { path: 'warmth.drive', min: 0, max: 18, step: 0.5, fmt: fmtDb, label: 'Drive', def: 6 });
-  faders($('#eqFaders'), Object.entries(BANDS).map(([k, b]) => ({ path: `${k}.gain`, label: b.label, freq: `${k}.freq`, min: b.gain[0], max: b.gain[1] })), 15);
+  Studio.buildBands();
   const fine = $('#eqFine');
   for (const [k, b] of Object.entries(BANDS)) {
     const box = document.createElement('div');
-    box.innerHTML = `<p class="sec" style="margin-top:4px">${b.label}</p>`;
-    box.style.display = 'grid'; box.style.gap = '12px';
+    box.hidden = k !== Studio.selected;
+    box.dataset.band = k;
+    box.setAttribute('role','group');
+    box.setAttribute('aria-label',b.label + ' settings');
+    box.style.setProperty('--band', Studio.colors[Object.keys(BANDS).indexOf(k)]);
+    box.innerHTML = `<p class="sec">${b.label}</p>`;
     slider(box, { path: `${k}.freq`, min: b.freq[0], max: b.freq[1], log: true, fmt: fmtHz, label: 'Frequency' });
     slider(box, { path: `${k}.q`, min: b.q[0], max: b.q[1], step: 0.05, fmt: (v) => v.toFixed(2), label: 'Width (Q)' });
     fine.appendChild(box);
@@ -1180,33 +1212,47 @@ function presetList(kind) {
   // Built-in mic presets are balanced for a voice at one level and carry no Mic boost: the boost and the gate
   // threshold belong to your mic and room, so picking one keeps yours. Your own saved sounds restore everything.
   const keepLevel = (s) => { const t = clone(s); t.gain = cur.gain; t.gate.thresh = cur.gate.thresh; return t; };
-  const active = (p) => kind === 'mic' ? toneKey(p.builtin ? keepLevel(p.settings) : p.settings) === toneKey(cur) : gToneKey(p.settings) === gToneKey(cur.guitar);
+  // Cache once per server list. Built-ins leave the input level and gate threshold untouched.
+  const builtKey = s => toneKey({...s,gain:0,gate:{...s.gate,thresh:0}});
+  const keys = new Map(), buttons = new Map();
+  let previousList, previousKey;
+  const active = p => keys.get(p) === (kind === 'mic' && p.builtin ? currentBuilt : previousKey);
+  let currentBuilt;
   const use = (p) => {
     if (kind === 'mic') cur = { ...(p.builtin ? keepLevel(p.settings) : clone(p.settings)), route: cur.route, enabled: true, mute: cur.mute, guitar: clone(cur.guitar) };
     else cur.guitar = { ...clone(p.settings), on: cur.guitar.on, mute: cur.guitar.mute };
     changed();
   };
-  let sig = '';
   addSync(() => {
     if (!state) return;
-    const now = JSON.stringify(list().map(p => [p.name, p.builtin, active(p), p.builtin ? null : p.settings]));
-    if (now === sig) return;
-    sig = now;
-    $('span', toggle).textContent = list().find(active)?.name || 'Custom sound';
+    const presets = list(), rebuild = previousList !== presets;
+    const key = kind === 'mic' ? toneKey(cur) : gToneKey(cur.guitar);
+    if (!rebuild && previousKey===key) return;
+    previousKey=key;
+    if(kind==='mic') currentBuilt=builtKey(cur);
+    if (rebuild) {
+      buttons.clear(); keys.clear(); previousList=presets;
+      for (const p of presets) keys.set(p,kind==='mic' ? (p.builtin ? builtKey : toneKey)(p.settings) : gToneKey(p.settings));
+    }
+    $('span', toggle).textContent = presets.find(active)?.name || 'Custom sound';
+    if (!rebuild) {
+      for (const [p,b] of buttons) if (b.getAttribute('aria-pressed') !== String(active(p))) b.setAttribute('aria-pressed', String(active(p)));
+      return;
+    }
     for (const [el, builtin] of [[bEl, true], [cEl, false]]) {
       el.innerHTML = '';
       const items = list().filter((p) => p.builtin === builtin);
-      if (!builtin && !items.length) el.innerHTML = '<p class="empty" style="padding:0">Save your current sound below.</p>';
+      if (!builtin && !items.length) el.innerHTML = '<p class="empty" style="padding:0">No saved sounds yet.</p>';
       for (const p of items) {
         const b = document.createElement('button');
-        b.className = 'pitem'; b.title = p.name;
+        b.className = 'pitem'; b.title = p.name; buttons.set(p,b);
         b.setAttribute('aria-pressed', String(active(p)));
         b.innerHTML = `<span>${esc(p.name)}</span>`;
         b.addEventListener('click', () => use(p));
         if (!builtin) {
           const row = document.createElement('div');
           row.className = 'preset-item';
-          const took = (s) => { state.presets = s.presets; state.guitarPresets = s.guitarPresets; sig = ''; syncAll(); };
+          const took = (s) => { state.presets = s.presets; state.guitarPresets = s.guitarPresets; previousList = null; syncAll(); };
           const tool = (cls, label, icon, run) => {
             const t = document.createElement('button');
             t.className = 'icon-btn ' + cls; t.title = label; t.setAttribute('aria-label', `${label} ${p.name}`);
@@ -1225,7 +1271,7 @@ function presetList(kind) {
               const to = input.value.trim();
               try { if (keep && to && to !== p.name) { took(await api('/api/presets/rename', { name: p.name, to, kind })); toast(`Renamed to "${to}".`); return; } }
               catch (err) { toast(err.message); }
-              sig = ''; syncAll();
+              previousList = null; syncAll();
             };
             input.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); });
             input.addEventListener('blur', () => finish(true));
@@ -1255,7 +1301,7 @@ function presetList(kind) {
     }
     try {
       const s = await api('/api/presets/save', { name, kind, settings: cur });
-      state.presets = s.presets; state.guitarPresets = s.guitarPresets; sig = '';
+      state.presets = s.presets; state.guitarPresets = s.guitarPresets; previousList = null;
       nameEl.value = '';
       syncAll();
       toast(`Saved "${name}".`);
@@ -1300,91 +1346,146 @@ function handles(w, h) {
   if (!cur) return [];
   return Object.entries(BANDS).map(([k, b]) => ({ key: k, name: b.label, f: cur[k].freq, db: cur[k].gain, x: xOf(cur[k].freq, w), y: yOf(cur[k].gain, h) }));
 }
+// Rebuild the response only on a filter or resolution change. Meter frames only
+// need to composite the cached chart, the live spectrum and the five handles.
+const chart = document.createElement('canvas');
+let chartKey = '', curveOnScreen = true;
+new IntersectionObserver(([entry]) => {
+  curveOnScreen = entry.isIntersecting;
+  if (curveOnScreen) draw();
+}).observe(canvas);
+function renderChart(w,h,dpr) {
+  chart.width = canvas.width; chart.height = canvas.height;
+  const g = chart.getContext('2d');
+  g.scale(dpr,dpr);
+  g.font = '11px Lexend, Segoe UI, sans-serif';
+  g.lineWidth = 1;
+  for (const db of [-12,-6,0,6,12]) {
+    const y = Math.round(yOf(db,h)) + .5;
+    g.strokeStyle = db ? '#242a35' : '#404855';
+    g.beginPath(); g.moveTo(0,y); g.lineTo(w,y); g.stroke();
+    g.fillStyle = '#8893a6'; g.fillText((db>0?'+':'')+db,9,y-5);
+  }
+  g.textAlign = 'center';
+  for (const f of [30,40,50,60,80,100,150,200,300,400,500,600,800,1000,1500,2000,3000,4000,5000,6000,8000,10000,15000]) {
+    const x = Math.round(xOf(f,w)) + .5;
+    const major = (w<420?[100,500,1000,5000,10000]:[50,100,200,500,1000,2000,5000,10000]).includes(f);
+    g.strokeStyle = major ? '#272c39' : '#181d27';
+    g.beginPath(); g.moveTo(x,0); g.lineTo(x,h-22); g.stroke();
+    if (major) { g.fillStyle = '#99a4b8'; g.fillText(f>=1000?f/1000+'k':String(f),x,h-7); }
+  }
+  const trace = new Path2D();
+  const last = Math.min(w,xOf(FS*.49999,w));
+  for (let x=0; x<=Math.ceil(last); x++) {
+    const px=Math.min(x,last), y=clamp(yOf(responseAt(fOf(px,w)),h),-20,h+20);
+    if (x) trace.lineTo(px,y); else trace.moveTo(px,y);
+  }
+  const area = new Path2D(trace);
+  area.lineTo(last,h); area.lineTo(0,h); area.closePath();
+  const fill = g.createLinearGradient(0,0,0,h);
+  fill.addColorStop(0,'#9196ff66'); fill.addColorStop(.6,'#899aff22'); fill.addColorStop(1,'#758aff00');
+  g.fillStyle = fill; g.fill(area);
+  const line = g.createLinearGradient(0,0,w,0);
+  line.addColorStop(0,'#79dcdf'); line.addColorStop(.46,'#abb4ff'); line.addColorStop(1,'#d2b4ff');
+  g.lineWidth = 2.3; g.lineJoin='round'; g.strokeStyle = line; g.stroke(trace);
+}
 function draw() {
   if (!cur || !canvas.offsetParent) return;
   const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  if (!w || !h) return;
+  const key = [w,h,dpr,FS,...coefs].join('/');
+  if (chartKey !== key) {
+    chartKey = key;
+    if (canvas.width !== Math.round(w*dpr)) canvas.width = Math.round(w*dpr);
+    if (canvas.height !== Math.round(h*dpr)) canvas.height = Math.round(h*dpr);
+    renderChart(w,h,dpr);
+  }
   const g = g2;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, w, h);
-  g.font = '11px Lexend, sans-serif';
-  g.lineWidth = 1;
-  for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
-    const x = Math.round(xOf(f, w)) + .5;
-    g.strokeStyle = '#1a1a1a'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke();
-    g.fillStyle = '#90979b'; g.fillText(f >= 1000 ? f / 1000 + 'k' : String(f), x + 4, h - 6);
-  }
-  for (const db of [-10, -5, 0, 5, 10]) {
-    const y = Math.round(yOf(db, h)) + .5;
-    g.strokeStyle = db === 0 ? '#2a2a2a' : '#161616'; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
-  }
-  if (spectrum && analyser) {  // your live voice, as apps hear it
-    analyser.getFloatFrequencyData(spectrum);
+  g.setTransform(1,0,0,1,0,0); g.clearRect(0,0,canvas.width,canvas.height);
+  g.drawImage(chart,0,0); g.scale(dpr,dpr);
+  if (spectrum && analyser) {
+    if (!frozen) analyser.getFloatFrequencyData(spectrum);
     const binHz = ctx.sampleRate / analyser.fftSize, pts = Math.ceil(w / 3) + 1;
-    smooth = smooth && smooth.length === pts ? smooth : new Float32Array(pts);
-    g.beginPath(); g.moveTo(0, h);
-    for (let i = 0; i < pts; i++) {
-      const x = i * 3, f0 = fOf(x, w), f1 = fOf(x + 3, w);
-      const a = Math.max(1, Math.floor(f0 / binHz)), b = Math.max(a, Math.min(spectrum.length - 1, Math.floor(f1 / binHz)));
-      let m = -200; for (let k = a; k <= b; k++) m = Math.max(m, spectrum[k]);
-      const v = clamp((m + 3 * Math.log2(f0 / 1000) + 100) / 85, 0, 1);
-      smooth[i] = smooth[i] * 0.6 + v * 0.4;
-      g.lineTo(x, h - smooth[i] * (h - 8));
+    const reset = !smooth || smooth.length!==pts;
+    if (reset) smooth=new Float32Array(pts);
+    g.beginPath(); g.moveTo(0,h);
+    for (let i=0; i<pts; i++) {
+      const x=i*3;
+      if (!frozen || reset) {
+        const f=fOf(x,w), a=Math.max(1, Math.floor(f/binHz)), b=Math.min(spectrum.length-1,Math.floor(fOf(x+3,w)/binHz));
+        let m=-200;
+        for(let k=a;k<=b;k++) m=Math.max(m,spectrum[k]);
+        const v = clamp((m+3*Math.log2(f/1000)+100)/85,0,1);
+        smooth[i] = reset ? v : smooth[i]*.6+v*.4;
+      }
+      g.lineTo(x,h-smooth[i]*(h-8));
     }
-    g.lineTo(w, h); g.closePath();
-    g.fillStyle = 'rgba(255,255,255,.07)'; g.fill();
+    g.lineTo(w,h); g.closePath();
+    g.fillStyle='#5fddce22'; g.fill(); g.strokeStyle='#64daca99'; g.lineWidth=1.3; g.stroke();
   }
-  const zero = yOf(0, h), line = [];
-  for (let x = 0; x <= w; x += 2) line.push([x, yOf(clamp(responseAt(fOf(x, w)), -DBR - 2, DBR + 2), h)]);
-  g.beginPath(); g.moveTo(0, zero); for (const [x, y] of line) g.lineTo(x, y); g.lineTo(w, zero); g.closePath();
-  const fill = g.createLinearGradient(0, 0, 0, h);
-  fill.addColorStop(0, 'rgba(101,229,189,.15)'); fill.addColorStop(.5, 'rgba(255,255,255,.02)'); fill.addColorStop(1, 'rgba(101,229,189,.15)');
-  g.fillStyle = fill; g.fill();
-  g.beginPath(); line.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-  g.strokeStyle = cur.enabled && !bypass ? '#65e5bd' : '#555'; g.lineWidth = 2; g.stroke();
-  for (const hd of handles(w, h)) {
-    const on = drag?.key === hd.key || hover === hd.key;
-    g.beginPath(); g.arc(hd.x, hd.y, on ? 8 : 6, 0, Math.PI * 2);
-    g.fillStyle = on ? '#ffcf68' : '#ffffff'; g.fill();
-    g.lineWidth = 3; g.strokeStyle = '#0a0a0a'; g.stroke();
-  }
-  const tip = handles(w, h).find((hd) => hd.key === (drag?.key || hover));
-  if (tip) {
-    const text = `${tip.name}  ${fmtHz(tip.f)}  ${fmtDb(tip.db)}`;
-    g.font = '500 12px Lexend, sans-serif';
-    const tw = g.measureText(text).width + 16, tx = clamp(tip.x - tw / 2, 4, w - tw - 4), ty = tip.y > 40 ? tip.y - 34 : tip.y + 14;
-    g.fillStyle = '#222'; g.beginPath(); g.roundRect(tx, ty, tw, 22, 6); g.fill();
-    g.fillStyle = '#fff'; g.fillText(text, tx + 8, ty + 15);
-  }
+  const points=handles(w,h);
+  // A filter's gain and the combined response differ for shelves and overlapping
+  // bands. Join each control to its response value without moving the handle.
+  if (cur.enabled && !bypass) points.forEach((hd,i) => {
+    const y=yOf(responseAt(hd.f),h);
+    if (Math.abs(y-hd.y)<12) return;
+    g.beginPath(); g.moveTo(hd.x,hd.y); g.lineTo(hd.x,y);
+    g.lineWidth=1.25; g.strokeStyle=Studio.colors[i]+'bb'; g.stroke();
+    g.beginPath(); g.arc(hd.x,y,2.5,0,2*Math.PI); g.fillStyle=Studio.colors[i]; g.fill();
+  });
+  g.textAlign='center'; g.textBaseline='middle'; g.font='600 11px Lexend, Segoe UI, sans-serif';
+  const focus=drag?.key || hover || Studio.selected;
+  const paint = (hd,i) => {
+    const selected=hd.key===focus, color=Studio.colors[i];
+    if(selected) {
+      g.beginPath(); g.arc(hd.x,hd.y,15,0,2*Math.PI);
+      g.fillStyle=color+'30'; g.fill(); g.lineWidth=1; g.strokeStyle=color+'aa'; g.stroke();
+    }
+    g.beginPath(); g.arc(hd.x,hd.y,selected?10:9,0,2*Math.PI);
+    g.fillStyle=color; g.fill(); g.lineWidth=2; g.strokeStyle='#10141d'; g.stroke();
+    g.fillStyle='#10131b'; g.fillText(i+1,hd.x,hd.y+.5);
+  };
+  points.forEach((hd,i)=>{if(hd.key!==focus) paint(hd,i);});
+  const i=points.findIndex(hd=>hd.key===focus);
+  if(i===-1) return;
+  const hd=points[i]; paint(hd,i);
+  if (!drag && !hover) return;
+  const text=fmtHz(hd.f)+'    '+fmtDb(hd.db);
+  const size=g.measureText(text).width+20, x=clamp(hd.x,size/2+4,w-size/2-4), y=hd.y<46?hd.y+32:hd.y-32;
+  g.beginPath(); g.roundRect(x-size/2,y-12,size,24,6);
+  g.fillStyle='#e8e9f3'; g.fill(); g.fillStyle='#10151f'; g.fillText(text,x,y+.5);
 }
 function hit(e) {
   const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   let best = null, d0 = 16;
-  for (const hd of handles(r.width, r.height)) { const d = Math.hypot(hd.x - x, hd.y - y); if (d < d0) { best = hd.key; d0 = d; } }
+  for (const hd of handles(r.width, r.height).sort((a,b) => Number(b.key===Studio.selected)-Number(a.key===Studio.selected))) { const d = Math.hypot(hd.x - x, hd.y - y); if (d < d0) { best = hd.key; d0 = d; } }
   return { key: best, x, y, w: r.width, h: r.height };
 }
-canvas.addEventListener('pointerdown', (e) => { const t = hit(e); if (!t.key || e.button !== 0) return; drag = { key: t.key }; canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing'; });
+canvas.addEventListener('pointerdown', (e) => { const t = hit(e); if (drag || !t.key || e.button !== 0) return; const point = handles(t.w,t.h).find(p => p.key === t.key); drag = {key:t.key, dx:t.x-point.x, dy:t.y-point.y, id:e.pointerId}; Studio.selectBand(t.key); canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing'; });
 canvas.addEventListener('pointermove', (e) => {
   const t = hit(e);
   if (drag) {
+    if (e.pointerId !== drag.id) return;
     const b = BANDS[drag.key];
-    cur[drag.key].freq = clamp(roundHz(fOf(t.x, t.w)), b.freq[0], b.freq[1]);
-    cur[drag.key].gain = clamp(Math.round(dbOf(t.y, t.h) * 2) / 2, b.gain[0], b.gain[1]);
+    cur[drag.key].freq = clamp(roundHz(fOf(t.x - drag.dx, t.w)), b.freq[0], b.freq[1]);
+    cur[drag.key].gain = clamp(Math.round(dbOf(t.y - drag.dy, t.h) * 2) / 2, b.gain[0], b.gain[1]);
     changed(drag); return;
   }
-  if (hover !== t.key) { hover = t.key; canvas.style.cursor = t.key ? 'grab' : 'default'; if (!raf) draw(); }
+  if (hover !== t.key) { hover = t.key; canvas.style.cursor = t.key ? 'grab' : 'default'; draw(); }
 });
-const endDrag = () => { if (drag) { drag = null; canvas.style.cursor = hover ? 'grab' : 'default'; if (!raf) draw(); } };
-canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag);
-canvas.addEventListener('pointerleave', () => { if (!drag && hover) { hover = null; if (!raf) draw(); } });
+const endDrag = e => { if (drag && e.pointerId===drag.id) { drag = null; canvas.style.cursor = hover ? 'grab' : 'default'; draw(); } };
+canvas.addEventListener('lostpointercapture', endDrag); canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('pointerleave', () => { if (!drag && hover) { hover = null; draw(); } });
 canvas.addEventListener('dblclick', (e) => { const t = hit(e); if (t.key) { cur[t.key].gain = 0; changed(); } });
 
 // ============================================================== sync with the engine
+let queuedUi = 0;
 function syncAll() {
+  if (queuedUi) { cancelAnimationFrame(queuedUi); queuedUi = 0; }
   for (const s of syncers) s();
   rebuildFilters();
   renderStatus();
-  if (!raf) draw();
+  draw();
 }
 // Live preview. Every update makes Equalizer APO reload all plugins, which restarts them (a tiny gap you
 // can hear), so the sound updates when you pause or let go, and at most every 0.65 s during a long drag.
@@ -1433,7 +1534,8 @@ function changed(control = null) {
   lastEdit = now;
   bypass = false;
   state.dirty = JSON.stringify(cur) !== JSON.stringify(state.applied);
-  syncAll();
+  if (!control) syncAll();
+  else if (!queuedUi) queuedUi=requestAnimationFrame(syncAll);
   clearTimeout(previewTimer);
   previewTimer = setTimeout(() => { previewTimer = null; sendPreview().catch((e) => toast(e.message)); },
     Math.min(SETTLE, Math.max(0, burstStart + MAX_WAIT - now)));
@@ -1443,7 +1545,7 @@ async function sendPreview() {
   const sent = JSON.stringify(cur);
   const r = await api('/api/preview', { settings: cur });
   if (seq !== previewSeq || sent !== JSON.stringify(cur)) return;
-  state.bypass = false; state.apo.error = r.error; state.latency = r.latency; state.guitarLatency = r.guitarLatency;
+  bypass = state.bypass = false; state.current = JSON.parse(sent); state.apo.error = r.error; state.latency = r.latency; state.guitarLatency = r.guitarLatency;
   renderStatus();
   if (r.error) throw new Error(r.error);
 }
@@ -1488,7 +1590,9 @@ async function mixer(body) {
     if ('guitarOn' in body) { local.route = s.current.route; local.guitar.on = s.current.guitar.on; }
     takeState(s); cur = local; state.dirty = JSON.stringify(cur) !== JSON.stringify(s.applied); syncAll();
     histLast = JSON.stringify(cur);
-    if (state.dirty) await sendPreview();
+    // A mute may interrupt the last debounced edit, even an undo to the applied
+    // settings. Re-send only the missing edit. Previewing would also end bypass.
+    if (!s.bypass && JSON.stringify(local) !== JSON.stringify(s.current)) await sendPreview();
   });
 }
 const currentDevice = () => state?.devices.find((d) => d.id === state.deviceId);
@@ -1545,12 +1649,14 @@ function renderStatus() {
   $('#redoBtn').disabled = !redoStack.length;
   renderLevel();
   renderHotkey();
+  Studio.refresh();
   $('#abBtn').classList.toggle('on', bypass);
   $('#abBtn').setAttribute('aria-pressed', String(bypass));
   $('#abBtn').textContent = bypass ? 'Back to processed' : 'A/B original';
   $('#saveState').textContent = state.dirty ? 'Preview · not saved' : 'Changes saved';
   $('#saveState').classList.toggle('dirty', state.dirty);
-  renderSettings();
+  $('#saveState').title = state.dirty ? 'Changes are being previewed. Apply to keep them.' : 'Changes saved';
+  if (page === 'settings') renderSettings();
 }
 function renderSound() {
   const snd = state?.sound;
@@ -1562,21 +1668,23 @@ function renderSound() {
     !ready ? 'Waiting for output' : '');
   const live = snd.mode !== 'off' && !pause;
   const mode = snd.modes.find((m) => m.id === snd.mode) || snd.modes[0];
-  const grid = snd.modes.map((m) => `<button class="mode" data-mode="${esc(m.id)}" aria-pressed="${m.id === snd.mode}"><b>${esc(m.name)}</b><span>${esc(m.desc)}</span><small>${esc(m.effect)}</small></button>`).join('');
-  const g = $('#modeGrid');
-  if (g.dataset.html !== grid) { g.innerHTML = grid; g.dataset.html = grid; }
-  const setup = active.length ? '' : `<div class="banner" style="margin-bottom:16px"><div><b>Not on any output yet</b><p>Open Device Selector, tick your headphones or speakers under Playback devices, OK, then restart the PC once. Until then the modes are saved but nothing you hear changes.</p></div><button class="btn white" data-act="setup">Open Device Selector</button></div>`;
-  const su = $('#soundSetup');
-  if (su.dataset.html !== setup) { su.innerHTML = setup; su.dataset.html = setup; }
-  $('#soundLat').textContent = pause || (snd.mode === 'off' ? 'No delay' : `${snd.latency} ms delay`);
-  const status = (o) => !o.apo ? '<span style="color:var(--faint)">Not set up</span>'
-    : o.restartNeeded ? '<b style="color:var(--yellow)">Restart PC</b>'
-    : !o.channels ? 'Unknown format'
-    : o.channels !== 2 ? '<b style="color:var(--yellow)">Stereo required</b>'
-    : live ? '<b style="color:var(--green)">Active</b>' : pause || 'Ready';
-  const real = snd.outputs.filter((o) => o.apo || !/virtual|cable|steam streaming|audiorelay/i.test(`${o.name} ${o.adapter}`));
-  const info = real.map((o) => `<span>${esc(o.name)} · ${esc(o.adapter)}</span><div>${status(o)}</div>`).join('') || '<span>Outputs</span><div>None found</div>';
-  if ($('#outInfo').dataset.html !== info) { $('#outInfo').innerHTML = info; $('#outInfo').dataset.html = info; }
+  if (page === 'sound') {
+    const grid = snd.modes.map((m) => `<button class="mode" data-mode="${esc(m.id)}" aria-pressed="${m.id === snd.mode}"><b>${esc(m.name)}</b><span>${esc(m.desc)}</span><small>${esc(m.effect)}</small></button>`).join('');
+    const g = $('#modeGrid');
+    if (g.dataset.html !== grid) { g.innerHTML = grid; g.dataset.html = grid; }
+    const setup = active.length ? '' : `<div class="banner" style="margin-bottom:16px"><div><b>Not on any output yet</b><p>Open Device Selector, tick your headphones or speakers under Playback devices, OK, then restart the PC once. Until then the modes are saved but nothing you hear changes.</p></div><button class="btn white" data-act="setup">Open Device Selector</button></div>`;
+    const su = $('#soundSetup');
+    if (su.dataset.html !== setup) { su.innerHTML = setup; su.dataset.html = setup; }
+    $('#soundLat').textContent = pause || (snd.mode === 'off' ? 'No delay' : `${snd.latency} ms delay`);
+    const status = (o) => !o.apo ? '<span style="color:var(--faint)">Not set up</span>'
+      : o.restartNeeded ? '<b style="color:var(--yellow)">Restart PC</b>'
+      : !o.channels ? 'Unknown format'
+      : o.channels !== 2 ? '<b style="color:var(--yellow)">Stereo required</b>'
+      : live ? '<b style="color:var(--green)">Active</b>' : pause || 'Ready';
+    const real = snd.outputs.filter((o) => o.apo || !/virtual|cable|steam streaming|audiorelay/i.test(`${o.name} ${o.adapter}`));
+    const info = real.map((o) => `<span>${esc(o.name)} · ${esc(o.adapter)}</span><div>${status(o)}</div>`).join('') || '<span>Outputs</span><div>None found</div>';
+    if ($('#outInfo').dataset.html !== info) { $('#outInfo').innerHTML = info; $('#outInfo').dataset.html = info; }
+  }
   $('#stSound span').textContent = snd.mode === 'off' ? 'Sound Off' : live ? mode.name : mode.name + ' · Paused';
   $('#stSound').classList.toggle('hot', live);
   $('#stSound').title = pause || 'Sound mode for what you hear';
@@ -1687,7 +1795,7 @@ $('#fineTg').addEventListener('click', () => { const on = !document.body.classLi
 if (store.get('fine', false)) { document.body.classList.add('fine'); $('#fineTg').setAttribute('aria-checked', 'true'); }
 
 // ============================================================== pages
-const TITLES = { mic: 'Mic', guitar: 'Guitar', soundboard: 'Soundboard', sound: 'Sound modes', settings: 'Settings', help: 'Help' };
+const TITLES = { mic: 'Microphone', guitar: 'Guitar', soundboard: 'Soundboard', sound: 'Sound modes', settings: 'Settings', help: 'Help' };
 let page = TITLES[store.get('page', 'mic')] ? store.get('page', 'mic') : 'mic';
 function go(p) {
   page = p; store.set('page', p);
@@ -1697,6 +1805,8 @@ function go(p) {
     else n.removeAttribute('aria-current');
   }
   $('#title').textContent = TITLES[p];
+  Studio.showPage(p);
+  if (p === 'sound' && state) renderSound();
   for (const id of ['saveState', 'latChip', 'undoBtn', 'redoBtn', 'abBtn', 'revertBtn', 'applyBtn']) $('#'+id).hidden = p === 'soundboard' || p === 'sound';
   $('#scroll').scrollTop = 0;
   if (cur) requestAnimationFrame(syncAll);
@@ -1704,8 +1814,9 @@ function go(p) {
 for (const n of $$('.nav[data-go]')) n.addEventListener('click', () => go(n.dataset.go));
 
 // ============================================================== audio: meter, monitor, test
-let ctx = null, stream = null, source = null, analyser = null, anL = null, anR = null, raf = 0, buf = null, chans = 2;
-let recorder = null, clipUrl = null, peakHold = -120, peakAt = 0;
+let ctx = null, stream = null, source = null, analyser = null, meterTap = null;
+let reportLevel = null, raf = 0, frozen = false, lastPaint = 0;
+let recorder = null, clipUrl = null;
 const player = new Audio();
 let micOpening = null, micRequest = 0;
 async function ensureMic() {
@@ -1724,12 +1835,19 @@ function releaseMic() {
 }
 function stopMeter() {
   stream?.getTracks().forEach((t) => t.stop()); stream = null;
+  Studio.resetTuner();
+  meterTap?.disconnect(); meterTap = null;
+  reportLevel = null;
   source?.disconnect(); source = null;
-  analyser?.disconnect(); anL?.disconnect(); anR?.disconnect();
-  analyser = anL = anR = null; spectrum = smooth = null;
-  cancelAnimationFrame(raf); raf = 0; peakHold = -120;
-  lvl.L = lvl.R = 0; $('#peak').style.color = '';
-  $('#mL').style.width = $('#mR').style.width = '0%'; $('#peak').textContent = '−∞';
+  analyser?.disconnect(); analyser = spectrum = smooth = null;
+  frozen = false;
+  $('#spectrumBtn').setAttribute('aria-pressed','false');
+  $('#spectrumBtn').title = 'Start the microphone meter to see a live spectrum';
+  $('#freezeGraph').hidden = true;
+  $('#freezeGraph').textContent = 'Freeze';
+  $('#freezeGraph').setAttribute('aria-pressed','false');
+  cancelAnimationFrame(raf); raf = 0;
+  resetReadout();
   $('#meterBtn').setAttribute('aria-pressed', 'false'); $('#meterBtn').classList.remove('hot');
   if (ctx) ctx.suspend().catch(() => {});
   draw();
@@ -1739,7 +1857,7 @@ $('#meterBtn').addEventListener('click', async () => {
   if (stream || micOpening) releaseMic(); else await ensureMic();
 });
 async function openStream(request) {
-  stopMeter();
+  if (source || stream || meterTap) stopMeter();
   try {
   const dev = currentDevice();
   if (!dev) throw Error('The selected microphone is unavailable. Check Settings.');
@@ -1767,15 +1885,17 @@ async function openStream(request) {
   ctx = ctx || new AudioContext({ latencyHint: 'interactive' });
   await ctx.resume();
   if (request !== micRequest) return false;
-  chans = stream.getAudioTracks()[0].getSettings().channelCount || 2;
   source = ctx.createMediaStreamSource(stream);
   analyser = ctx.createAnalyser(); analyser.fftSize = 8192; analyser.smoothingTimeConstant = 0.75;
-  spectrum = new Float32Array(analyser.frequencyBinCount);
+  spectrum = new Float32Array(analyser.frequencyBinCount).fill(-Infinity);
   source.connect(analyser);
-  const split = ctx.createChannelSplitter(2); source.connect(split);
-  anL = ctx.createAnalyser(); anR = ctx.createAnalyser(); anL.fftSize = anR.fftSize = 1024; buf = new Float32Array(1024);
-  split.connect(anL, 0); split.connect(anR, 1);
-  if (!raf) raf = requestAnimationFrame(loop);
+  meterTap = MicMeter.connect(ctx, source, onFrame);
+  const mode = await meterTap.ready;
+  if (request !== micRequest) return false;
+  if (mode === 'closed' || !opened.active) throw Error('The input stopped. Try reconnecting it.');
+  $('#spectrumBtn').setAttribute('aria-pressed', 'true');
+  $('#freezeGraph').hidden = false;
+  $('#spectrumBtn').title = mode === 'worklet' ? 'Live spectrum and 20 ms audio-thread metering' : 'Live spectrum and fallback metering';
   $('#meterBtn').setAttribute('aria-pressed', 'true'); $('#meterBtn').classList.add('hot');
   stream.getAudioTracks()[0].addEventListener('ended', () => {
     if (stream !== opened) return;
@@ -1791,23 +1911,46 @@ async function openStream(request) {
 }
 const toDb = (x) => x > 1e-6 ? 20 * Math.log10(x) : -120;
 const lvl = { L: 0, R: 0 };
-function read(an) { an.getFloatTimeDomainData(buf); let pk = 0, sq = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > pk) pk = v; sq += v * v; } return { pk: toDb(pk), rms: toDb(Math.sqrt(sq / buf.length)) }; }
-function loop(t) {
-  raf = requestAnimationFrame(loop);
-  if (!analyser) return;
-  const L = read(anL), R = chans > 1 ? read(anR) : L;
-  for (const [side, m] of [['L', L], ['R', R]]) {
-    const target = clamp((m.rms + 3 + 60) / 60, 0, 1);
-    lvl[side] = target > lvl[side] ? target : lvl[side] * 0.9 + target * 0.1;  // fast up, smooth down
-    $('#m' + side).style.width = (lvl[side] * 100).toFixed(1) + '%';
+function resetReadout() {
+  lvl.L = lvl.R = 0;
+  $('#peak').style.color = ''; $('#peak').textContent = '−∞';
+  for (const id of ['mL','mR','leftBar','rightBar']) $('#'+id).style.clipPath = 'inset(0 100% 0 0)';
+  $('#peakDb').textContent = meterTap ? '−∞ dBFS' : 'Start meter';
+  $('#clearPeak span').textContent = 'Peak';
+  $('#clearPeak').classList.remove('clipped');
+  $('#clearPeak').title = meterTap ? 'Reset peak hold and overload count' : 'Start input metering';
+}
+function onFrame(frame) {
+  if (recorder?.state === 'recording') take.push({rms:frame.rms, pk:frame.pk});
+  reportLevel?.(frame);
+  if (!raf && !document.hidden) raf = requestAnimationFrame(paintMeter);
+}
+function paintMeter(time) {
+  raf = 0;
+  if (!meterTap?.latest || document.hidden) return;
+  // Meter data is never throttled. Cap only the visualizer's raster work.
+  if (time - lastPaint < 30) { raf = requestAnimationFrame(paintMeter); return; }
+  lastPaint = time;
+  const frame = meterTap.latest;
+  for (const side of ['L','R']) {
+    const target = clamp((frame[side].rms + 60)/60, 0, 1);
+    lvl[side] = Math.max(target, lvl[side]*0.78 + target*0.22);
+    const scale = 'inset(0 ' + ((1-lvl[side])*100).toFixed(2) + '% 0 0)';
+    $('#m'+side).style.clipPath = scale;
+    $(side === 'L' ? '#leftBar' : '#rightBar').style.clipPath = scale;
   }
-  const pk = Math.max(L.pk, R.pk);
-  if (recorder?.state === 'recording') take.push({ rms: Math.max(L.rms, R.rms), pk });
-  if (pk >= peakHold || t - peakAt > 1500) { peakHold = pk; peakAt = t; }
-  const p = $('#peak');
-  p.textContent = peakHold <= -100 ? '−∞' : (peakHold >= -0.1 ? 'CLIP' : peakHold.toFixed(1));
-  p.style.color = peakHold >= -0.1 ? 'var(--red)' : '';
-  if (page === 'mic') draw();
+  const peak = frame.peakHold <= -100 ? '−∞' : frame.peakHold.toFixed(1);
+  const label = frame.peakHold >= 0 ? 'CLIP' : peak;
+  if ($('#peak').textContent !== label) {
+    $('#peak').textContent = label;
+    $('#peak').style.color = frame.peakHold >= 0 ? 'var(--red)' : '';
+  }
+  const count = frame.clipCount;
+  const text = count ? `${count} clipped sample${count===1?'':'s'}` : 'Peak';
+  if ($('#clearPeak span').textContent !== text) $('#clearPeak span').textContent = text;
+  if ($('#peakDb').textContent !== peak+' dBFS') $('#peakDb').textContent = peak + ' dBFS';
+  $('#clearPeak').classList.toggle('clipped', count>0);
+  if (!frozen && page === 'mic' && curveOnScreen) draw();
 }
 // The monitor itself is native (monitor/MicMonitor.exe, run by the engine): a browser adds 30-60 ms.
 const effectsDelay = () => (page === 'guitar' || cur?.route === 'guitar' ? Math.max(state.latency || 0, state.guitarLatency || 0) : state.latency || 0);
@@ -2046,24 +2189,32 @@ function autoLevel() {
   const power = (p) => 10 * Math.log10(p + 1e-12);
   const listen = (ms, title, hint) => new Promise((resolve) => {
     show(`<p class="wiz-step">${title}</p><p class="desc">${hint}</p><div class="wiz-meter"><b></b></div><div class="wiz-bar"><i></i></div><div class="wiz-actions"><button class="btn" data-w="cancel">Cancel</button></div>`);
-    const frames = [], t0 = performance.now(), bar = $('.wiz-bar i', body), level = $('.wiz-meter b', body);
-    stopListening = resolve;
-    timer = setInterval(() => {
-      const t = performance.now() - t0;
-      if (!anL || !stream?.active || t > ms + 1500) { clearInterval(timer); resolve(null); return; }
-      let p = 0, pk = 0;
-      for (const an of chans > 1 ? [anL, anR] : [anL]) {  // the louder side: in Stereo the mic may be on either
-        an.getFloatTimeDomainData(buf);
-        let sq = 0, top = 0;
-        for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > top) top = v; sq += v * v; }
-        if (sq / buf.length > p) p = sq / buf.length;
-        if (top > pk) pk = top;
+    const frames = [], start = ctx.currentTime, bar = $('.wiz-bar i', body), level = $('.wiz-meter b', body);
+    let lastUI = 0;
+    const finish = value => {
+      clearInterval(timer);
+      reportLevel = stopListening = null;
+      resolve(value);
+    };
+    stopListening = finish;
+    reportLevel = frame => {
+      const t = (frame.time - start) * 1000;
+      if (t <= 0) return;
+      if (t > 400) frames.push({p:frame.p, pk:frame.peak});
+      if (t - lastUI > 40) {
+        bar.style.width = Math.min(100, t / ms * 100) + '%';
+        level.style.width = clamp((frame.rms + 70) / 70, 0, 1) * 100 + '%';
+        lastUI = t;
       }
-      if (t > 400) frames.push({ p, pk });  // the first moment is Equalizer APO switching the effects off
-      bar.style.width = Math.min(100, t / ms * 100) + '%';
-      level.style.width = clamp((power(p) + 70) / 70, 0, 1) * 100 + '%';
-      if (t >= ms) { clearInterval(timer); resolve(frames); }
-    }, 20);
+      if (t >= ms) finish(frames);
+    };
+    const began = performance.now();
+    timer = setInterval(() => {
+      if (!stream?.active || !meterTap || performance.now() - began > ms + 2000) {
+        if (stream?.active) toast('The audio clock stopped. Try Auto level again.');
+        finish(null);
+      }
+    }, 80);
   });
   const analyse = (quiet, talk) => {
     const q = quiet.map((f) => power(f.p)).sort((a, b) => a - b);
@@ -2236,22 +2387,49 @@ function toast(msg, ms = 3200, undoAction = null) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.classList.remove('show'); $('button', t)?.remove(); }, ms);
 }
-let misses = 0, versions = null, newVersion = null, pingSeq = 0;
+let misses = 0, versions = null, newVersion = null, pingPending = false;
+function mergeLiveSwitches(status) {
+  const mute = typeof status.muted === 'boolean' && cur.mute !== status.muted;
+  const route = typeof status.guitarOn === 'boolean' && (cur.route === 'guitar') !== status.guitarOn;
+  const guitarMute = typeof status.guitarMute === 'boolean' && cur.guitar.mute !== status.guitarMute;
+  if (!mute && !route && !guitarMute) return false;
+  for (const s of [cur, state.current, state.applied]) {
+    if (mute) s.mute = status.muted;
+    if (guitarMute) s.guitar.mute = status.guitarMute;
+    if (route) { s.guitar.on = status.guitarOn; s.route = status.guitarOn ? 'guitar' : 'in1'; }
+  }
+  histLast = JSON.stringify(cur); newGesture();
+  state.dirty = histLast !== JSON.stringify(state.applied);
+  return true;
+}
+function mergeWhileEditing(fresh) {
+  // Keep local edits, comparison slots and undo history. Device loss, crash
+  // notices and physical switches must still reach a window with a preview.
+  const {applied, dirty} = state;
+  state = {...fresh, applied, dirty};
+  bypass = fresh.bypass;
+  mergeLiveSwitches({muted:fresh.current.mute, guitarOn:fresh.current.route==='guitar', guitarMute:fresh.current.guitar.mute});
+  renderDevices();
+  syncAll();
+}
 async function ping() {
-  const seq = ++pingSeq, atStart = state, priorMonitor = monitorChange, priorQueue = mutationQueue;
+  // Keep just one heartbeat in flight. Otherwise a slow reply or timeout
+  // would always be invalidated by the next tick, hiding a lost connection.
+  if (pingPending) return;
+  pingPending = true;
+  const atStart = state, priorMonitor = monitorChange, priorQueue = mutationQueue;
   try {
-    const r = await api('/api/ping');
-    if (!state || seq !== pingSeq || state !== atStart || priorQueue !== mutationQueue) return;
-    if (!state.dirty && !actionBusy && !previewTimer && Date.now() - lastEdit > 1500 && !$('.modal')) {
+    const r = await api('/api/ping?window=1');
+    if (!state || state !== atStart || priorQueue !== mutationQueue) return;
+    if ((!r.revision || r.revision !== state.revision) && !actionBusy && !previewTimer &&
+        Date.now() - lastEdit > 1500 && !$('.modal') && !$('.presets .rename')) {
       const edit = lastEdit, prior = state, fresh = await api('/api/state');
-      if (seq !== pingSeq || prior !== state || priorQueue !== mutationQueue || edit !== lastEdit) return;
-      if (!actionBusy && !state.dirty && !$('.modal') && priorMonitor === monitorChange) {
-        if (JSON.stringify(fresh) !== JSON.stringify(state)) takeState(fresh);
+      if (prior !== state || priorQueue !== mutationQueue || edit !== lastEdit) return;
+      if (!actionBusy && !$('.modal') && !$('.presets .rename') && priorMonitor === monitorChange) {
+        if (state.dirty) mergeWhileEditing(fresh);
+        else takeState(fresh);
       }
-    }
-    else if (!actionBusy && typeof r.muted === 'boolean' && r.muted !== cur.mute) {
-      cur.mute = state.current.mute = state.applied.mute = r.muted; syncAll();
-    }
+    } else if (!actionBusy && mergeLiveSwitches(r)) syncAll();
     if (atStart === state && !actionBusy && !$('.modal') && !previewTimer) {
       if (typeof r.bypass === 'boolean' && r.bypass !== bypass && Date.now() - lastEdit > 1500) {
         bypass = state.bypass = r.bypass;
@@ -2261,40 +2439,53 @@ async function ping() {
         state.apo.error = r.apoError;
         renderStatus();
       }
+      if (state.sound && r.soundMode && state.sound.mode !== r.soundMode) {
+        state.sound.mode = r.soundMode;
+        if (typeof r.soundLatency === 'number') state.sound.latency = r.soundLatency;
+        renderSound();
+      }
       if (state.sound && typeof r.soundHeld === 'boolean' && state.sound.held !== r.soundHeld) {
         state.sound.held = r.soundHeld;
         renderSound();
       }
     }
     misses = 0; $('#offline').hidden = true;
-    if (!actionBusy && priorMonitor === monitorChange && state?.monitor && r.monitor) { Object.assign(state.monitor, r.monitor); renderMonitor(); }
-    if (state?.hotkeys && typeof r.muteHotkey === 'string') { Object.assign(state.hotkeys, { mute: r.muteHotkey, ok: r.hotkeyOk, tray: r.tray }); renderHotkey(); }
+    if (atStart === state && !actionBusy && priorMonitor === monitorChange && state?.monitor && r.monitor &&
+        (state.monitor.on || r.monitor.on || state.monitor.error !== r.monitor.error)) {
+      Object.assign(state.monitor, r.monitor); renderMonitor();
+    }
+    if (atStart === state && state?.hotkeys && typeof r.muteHotkey === 'string') { Object.assign(state.hotkeys, { mute: r.muteHotkey, ok: r.hotkeyOk, tray: r.tray }); renderHotkey(); }
     // Updated: pick it up, but only once two checks in a row saw the same new version. A page that is still
     // being written (a copy in progress) must not be loaded half-finished.
     const v = `${r.engine}|${r.page}`;
     if (versions && v !== versions && !state?.dirty && !actionBusy && !$('.modal') && !micOpening && !recorder && !stream && player.paused && !capturingHotkey && !document.activeElement?.matches('input,select,textarea')) { if (v === newVersion) location.reload(); newVersion = v; }
     else newVersion = null;
     versions = versions || v;
-  } catch { if (seq === pingSeq && ++misses >= 2) $('#offline').hidden = false; }
+  } catch { if (++misses >= 2) $('#offline').hidden = false; }
+  finally { pingPending = false; }
 }
 setInterval(ping, 3000);
 window.addEventListener('focus', () => { if (state && !drag && Date.now() - lastEdit >= 1500) ping(); });
-window.addEventListener('resize', () => { if (!raf) draw(); });
+window.addEventListener('resize', () => { draw(); });
 window.addEventListener('beforeunload', (e) => { if (state?.dirty || recorder?.state === 'recording') { e.preventDefault(); e.returnValue = ''; } });
 window.addEventListener('pagehide', () => { fetch('/api/closing', { method: 'POST', keepalive: true, headers: { 'X-Mic-Control': '1' } }).catch(() => {}); });
 
 $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload());
 (async () => {
   try {
+    const initialState = api('/api/state').catch(() => null);
     catalog = await api('/api/catalog');
+    Studio.init();
+    resetReadout();
     buildMic();
     buildGuitar();
+    Studio.decorateDials();
     const pl = $('#plugList');
     pl.innerHTML = Object.values(catalog).map((p) => `<div${p.installed === false ? ' style="opacity:.45"' : ''}>${esc(p.name)}<span>${esc(p.vendor)} · ${esc(p.category)}${p.latency ? ` · ${(p.latency / 48).toFixed(1)} ms` : ''}${p.installed === false ? ' · not installed (run tools\\get_plugins.py)' : ''}</span></div>`).join('')
       + '<div>ReaGate<span>Cockos · noise gate</span></div><div>ReaComp<span>Cockos · guitar sustain, zero delay</span></div>';
     go(page);
     for (let tries = 0; ; tries++) {  // keep asking until the engine answers (it may be restarting)
-      try { takeState(await api('/api/state')); break; }
+      try { takeState((tries === 0 && await initialState) || await api('/api/state')); break; }
       catch (e) { if (tries === 2) toast('Waiting for Mic Control to respond...'); await new Promise((r) => setTimeout(r, 2000)); }
     }
     $('#offline').hidden = true;

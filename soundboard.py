@@ -1,4 +1,6 @@
 """Persistent sound library and supervised native audio worker. No changes to APO settings."""
+import base64
+from collections import OrderedDict
 import copy
 import io
 import json
@@ -6,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import threading
 import time
@@ -81,6 +84,59 @@ def effects(raw):
     return result
 
 
+def read_peaks(path, duration):
+    """Compact time-domain envelope of the source, independent of trim, gain and effects."""
+    # PCM pads are common. This path works without a codec install, including the
+    # built-in pack. Keep every source channel, so a transient on the right counts.
+    raw = None
+    if path.suffix.lower() == '.wav':
+        try:
+            with wave.open(str(path), 'rb') as wav:
+                channels = wav.getnchannels()
+                if wav.getsampwidth() == 2 and channels in (1, 2) and wav.getnframes() <= 120 * 192000:
+                    raw = wav.readframes(wav.getnframes())
+        except (wave.Error, EOFError):
+            pass
+    if raw is None:
+        # Same optional decoder as Sound Modes Player. Limit it to a local audio
+        # file and 120 seconds. No sound device is opened by this analysis.
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            raise ValueError('No waveform decoder for this file. Install FFmpeg or use the time fields.')
+        try:
+            decoded = subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-threads', '1',
+                '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'wav,aiff,flac,mp3,mov,aac,asf',
+                '-i', str(path), '-map', '0:a:0', '-t', '120', '-ar', '48000',
+                '-af', 'aformat=channel_layouts=mono|stereo', '-c:a', 'pcm_s16le',
+                '-f', 'wav', 'pipe:1'], capture_output=True, timeout=12,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError('Waveform analysis timed out. You can still use the time fields.') from exc
+        if decoded.returncode:
+            raise ValueError('No waveform for this format. You can still use the time fields.')
+        # Keep mono sources mono. Expanding them to stereo reduces their
+        # measured peak by about 3 dB and needlessly doubles the scan work.
+        with wave.open(io.BytesIO(decoded.stdout), 'rb') as wav:
+            channels = wav.getnchannels()
+            raw = wav.readframes(120 * 48000)
+    if not raw or len(raw) % (channels * 2):
+        raise ValueError('This clip has no readable waveform.')
+    samples = memoryview(raw).cast('h')  # Windows PCM16, little-endian
+    frames = len(samples) // channels
+    bins = min(frames, max(512, math.ceil(duration * 200)), 16384)
+    envelope = bytearray(bins)
+    highest = 0
+    # At most 7.4 ms per bucket. Square-root scaling keeps low-level sounds
+    # visible without normalizing away their relative volume.
+    for i in range(bins):
+        window = samples[(i * frames // bins) * channels:((i + 1) * frames // bins) * channels]
+        peak = max(-min(window), max(window))
+        highest = max(highest, peak)
+        envelope[i] = round(255 * math.sqrt(peak / 32768))
+    return dict(peaks=base64.b64encode(envelope).decode('ascii'),
+                peakDb=round(20 * math.log10(highest / 32768), 1) if highest else None)
+
+
 class Soundboard:
     def __init__(self, app_dir, data_dir):
         self.root = Path(data_dir) / 'soundboard-data'
@@ -99,6 +155,10 @@ class Soundboard:
         self.devices = dict(inputs=[], outputs=[])
         self.devices_at = 0
         self.notice = None  # shown once in the window after a recovery
+        self.revision = uuid.uuid4().hex
+        # Decoding can take longer than a hotkey or Stop request should wait.
+        self.wave_lock = threading.Lock()
+        self.wave_cache = OrderedDict()
         self.load()
 
     def parse(self, data):
@@ -134,7 +194,8 @@ class Soundboard:
             if not path.exists():
                 continue
             try:
-                self.clips, self.hotkeys, self.listen, self.listen_output = self.parse(json.loads(path.read_text('utf-8-sig')))
+                content = path.read_bytes()
+                self.clips, self.hotkeys, self.listen, self.listen_output = self.parse(json.loads(content.decode('utf-8-sig')))
             except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
                 if path == self.meta:
                     broken = self.meta.with_name(f"library.broken-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.json")
@@ -147,22 +208,69 @@ class Soundboard:
                 continue
             if path == self.meta:
                 try:
-                    backup.write_bytes(self.meta.read_bytes())  # this one loads: the new last good copy
+                    if backup.read_bytes() == content:
+                        return
                 except OSError:
                     pass
+                self.keep_backup(content)
             else:
                 self.notice = (self.notice or 'Your sound library file was missing.') + ' The board was restored from the last good copy.'
+                if not self.meta.exists():
+                    try:
+                        self.write_atomic(self.meta, content)
+                    except OSError:
+                        self.notice += ' The repaired library could not be saved.'
             return
         if self.notice:
             self.notice += ' There was no earlier copy, so the board starts empty: add your sounds again.'
 
+    @staticmethod
+    def write_atomic(target, content):
+        tmp = target.with_suffix('.tmp')
+        try:
+            with open(tmp, 'wb') as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, target)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def keep_backup(self, content):
+        try:
+            self.write_atomic(self.meta.with_name('library.backup.json'), content)
+        except OSError:
+            self.notice = 'The sound library is saved, but its backup could not be updated.'
+
     def save(self):
-        tmp = self.meta.with_suffix('.tmp')
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(dict(clips=self.clips, hotkeys=self.hotkeys, listen=self.listen, listenOutput=self.listen_output), f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())  # after a power cut the library is the old one or the new one, never an empty file
-        os.replace(tmp, self.meta)
+        content = json.dumps(dict(clips=self.clips, hotkeys=self.hotkeys, listen=self.listen,
+                                  listenOutput=self.listen_output), indent=2).encode('utf-8')
+        self.write_atomic(self.meta, content)
+        self.revision = uuid.uuid4().hex
+        self.keep_backup(content)
+
+    def waveform(self, ident):
+        # Resolve by library ID only. Never accept a path from the browser.
+        with self.lock:
+            clip = next((c for c in self.clips if c['id'] == ident), None)
+            if not clip:
+                raise ValueError('Clip not found.')
+            path = self.root / clip['file']
+            duration = clip['duration']
+        if path.suffix.lower() not in EXTENSIONS or path.resolve().parent != self.root.resolve():
+            raise ValueError('The original audio file is no longer in the library.')
+        with self.wave_lock:
+            stat = path.stat()
+            key = (path.name, stat.st_size, stat.st_mtime_ns)
+            if key not in self.wave_cache:
+                self.wave_cache[key] = read_peaks(path, duration)
+                if len(self.wave_cache) > 24:
+                    self.wave_cache.popitem(last=False)
+            self.wave_cache.move_to_end(key)
+            return dict(id=ident, **self.wave_cache[key])
 
     def start(self):
         if self.proc and self.proc.poll() is None:
@@ -211,18 +319,26 @@ class Soundboard:
         return self.call('configure', clips=self.native_clips(), hotkeys=self.hotkeys,
                          listen=self.listen, listenOutput=self.listen_output)
 
-    def snapshot(self, refresh=False):
+    def snapshot(self, refresh=False, revision=None):
         with self.lock:
             status = self.call('status')
             if not status.get('route') or not status.get('mic'):
                 self.mic_fx_id = None
             if refresh or time.monotonic() - self.devices_at > 15:
-                self.devices = self.call('devices')
+                devices = self.call('devices')
+                if self.devices != devices:
+                    self.revision = uuid.uuid4().hex
+                    self.devices = devices
                 self.devices_at = time.monotonic()
-            notice, self.notice = self.notice, None  # said once; it stays on screen until the next action
-            return dict(clips=copy.deepcopy(self.clips), hotkeys=self.hotkeys, devices=self.devices, status=status,
-                        listen=self.listen, listenOutput=self.listen_output,
-                        pendingRecording=bool(self.record_id), micFxId=self.mic_fx_id, error=notice)
+            notice, self.notice = self.notice, None
+            result = dict(revision=self.revision, status=status, pendingRecording=bool(self.record_id),
+                          micFxId=self.mic_fx_id, error=notice)
+            # All persistent edits and device changes advance the revision.
+            # Playback, recording and live mic effects always travel separately.
+            if revision != self.revision:
+                result.update(clips=copy.deepcopy(self.clips), hotkeys=self.hotkeys, devices=self.devices,
+                              listen=self.listen, listenOutput=self.listen_output)
+            return result
 
     def clean(self, data, clip):
         name = str(data.get('name', clip.get('name', 'Clip'))).strip()[:80] or 'Clip'
@@ -309,7 +425,16 @@ class Soundboard:
         self.configure()
 
     def handle(self, action, data):
+        if action == 'waveform':
+            return self.waveform(data.get('id'))
+        if action == 'poll':
+            return self.snapshot(revision=data.get('revision'))
         with self.lock:
+            if action == 'warmup':
+                # Hidden pages don't need a native worker unless hotkeys are active.
+                if self.hotkeys:
+                    self.start()
+                return {'ready': True}
             if action == 'starter-pack':
                 self.add_pack()
             elif action == 'update':
@@ -320,14 +445,17 @@ class Soundboard:
                 if clean['hotkey'] and any(c['id'] != clip['id'] and c['hotkey'] == clean['hotkey'] for c in self.clips):
                     raise ValueError('That hotkey already belongs to another clip.')
                 old = clip.copy()
+                if all(old.get(k) == v for k, v in clean.items()):
+                    return self.snapshot()
                 clip.update(clean)
                 try:
                     self.save()
                 except Exception:
                     clip.update(old)
                     raise
-                self.configure()
-                if self.mic_fx_id == clip['id'] and 'fx' in data:
+                if any(clip[k] != old.get(k) for k in ('start', 'end', 'loop', 'hotkey', 'fx')):
+                    self.configure()
+                if self.mic_fx_id == clip['id'] and old.get('fx') != clip['fx']:
                     self.call('micfx', fx=clip['fx'])
             elif action == 'remove':
                 clip = next((c for c in self.clips if c['id'] == data.get('id')), None)

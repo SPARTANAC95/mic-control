@@ -21,6 +21,17 @@ even while this window is closed.
 - **Sound modes** for what you *hear* (Movie, Night, Game, Competitive, Voice, Music): no more riding
   the volume between quiet dialogue and loud explosions, in every app
 
+## Studio workspace
+
+![Mic Control Studio with a synthetic test signal](docs/Studio.png)
+
+Press **Ctrl+K** to find a preset, effect or page. On wide windows the active instrument's presets stay in the sidebar. On smaller windows open **Presets** above the controls.
+
+- Drag a numbered EQ point to change its frequency and gain. The line shows the combined filter response. A short stem shows where a band's gain differs from that response. Turn on **Fine-tune**, then select the band name to adjust its frequency and Q. **Reset** zeros the five gains, and **Ctrl+Z** undoes the reset.
+- **Alt+A** and **Alt+B** capture the current mic sound in empty slots or recall a saved slot. Add **Shift** to overwrite it. Mute, routing, the effects switch and the guitar stay put. Slots live in this window only. Use **Apply** to keep the settings or save a named preset.
+- **Spectrum** opens the same input as **Meter**. **Freeze** holds the graph while the input meter continues. The two bars show RMS levels. Click the peak readout to clear the 1.5-second hold and the overload count. These are sample peaks. The graph uses a separate scale for the live spectrum and the filter response.
+- On **Guitar**, start the tuner and pluck one string at a time. It listens to the processed mix, so stay quiet and turn off pitch effects. Leaving the page stops tuning. A meter already running stays on.
+
 ## Install
 
 1. **Equalizer APO**: install it from <https://sourceforge.net/projects/equalizerapo/>. In its
@@ -120,15 +131,13 @@ a surround output (a TV over HDMI set to 5.1) is skipped and plays untouched.
 
 ### Sound Modes Player
 
-**Sound Modes Player** (desktop shortcut, or *Compare in the player* on the Sound modes page) plays a clip
-from any movie, episode, game recording or song in every mode at once, sample-aligned, so `1`-`7` switches
-mid-play with no gap. **Match loudness** (on by default) plays every version at the original's loudness, so
-no mode wins by being louder; **Blind test** hides the names. The graph shows short-term loudness of the
-original and the version you hear. While it plays, the live sound mode pauses so nothing is processed twice.
+Open **Compare in the player** from Sound modes. Press `1` through `7` to select a version, then `A` to compare the last two at the same time position. The player keeps a bounded set of decoded versions. Loading a new version can take a moment. The current version continues playing while it loads.
+
+Drag across the loudness graph or use `I` and `O` to mark a passage. Press `R` to loop it. **Match loudness** is on by default, and **Blind test** hides the names. The graph shows short-term loudness for the original and selected version. Live processing pauses during playback so effects are applied only once.
 
 Use **Rename** to label a clip without changing its source. You can cancel an import or retry
 a failed load. When two players are open, live processing resumes after the last one stops.
-Existing audio stays in place until its replacement finishes rendering.
+Existing audio stays in place until its replacement finishes rendering. If the source has moved, a recipe update can use the original FLAC saved with the clip. The player checks its format, duration, decode status and frame count first.
 
 Clips are cut with ffmpeg (downmixed to stereo, Dolby's own night mode off) and rendered in a child process
 through the same plugin DLLs and settings Equalizer APO uses; they're kept in `player/` (not in git).
@@ -137,6 +146,9 @@ The modes load their own renamed plugin copies (`config\MicControl\sound\SoundMo
 ever crashes Windows audio, the crash guard switches the sound mode off and never touches your mic.
 
 ## Soundboard
+
+Choose **Edit** on a pad to adjust the waveform selection. Drag a handle or use the arrow keys to move it in 10 ms steps. Hold Shift for 1 ms steps. **Trim silence** suggests the audible region, and **Undo trim** recovers the previous selection. These edits leave the source audio intact. Numeric controls remain available when a waveform cannot be decoded.
+
 
 The large pads start in **Listen here** mode (private preview). Switch to **Send to chat**
 after enabling **Voice-chat setup**. Click a pad again to stop; **Escape** or the red
@@ -225,13 +237,31 @@ node tools/soundboard_state_smoke.js
 The first command starts an isolated server on port 47827 with temporary settings, simulated
 devices and muted Chromium. It checks all six pages at 13 window sizes, exercises the mic
 and soundboard, and saves screenshots under `output/ui-checks/output/`. It expects the supplied
-native helpers and the plugins installed by `setup.bat`. The two standalone suites mock the API.
+native helpers and the plugins installed by `setup.bat`. The two standalone suites mock the API. The mixer checks include a synthetic input, a complete Auto level cycle, tuner and meter ownership, snapshot recall, interrupted edits and an unavailable engine.
+
+For additional offline diagnostics run the following from the repository root.
+
+```console
+node tools/test_meter.js
+node tools/test_meter_browser.js
+node tools/test_tuner.js
+node tools/test_tuner_ui.js
+python tools/test_engine_performance.py --benchmark
+python tools/test_player.py --benchmark
+python tools/test_player.py --render-test
+monitor/bin/MicMonitor.exe --selftest
+monitor/bin/MicMonitor.exe --benchmark
+soundboard/bin/MicSoundboard.exe --selftest
+```
+
+The render check needs FFmpeg and installed plugins. Benchmarks exercise individual components with simulated devices or generated audio. Measure end-to-end latency separately on the target interface.
 
 ## For developers
 
 - `server.py`: the engine (local web server on port 47820, writes Equalizer APO's config, runs the monitor and tray)
 - `chain.py`: settings and the Equalizer APO config it generates
-- `index.html`: the app UI
+- `index.html`, `studio.js` and `studio.css` contain the mixer and editing controls.
+- `meter-engine.js` and `meter-worklet.js` measure the input in 20 ms windows. `tuner-worker.js` runs pitch detection off the UI thread.
 - `monitor/`, `tray/`: the native monitor and tray icon (.NET 9; `dotnet publish -c Release -o bin`)
 - `tools/selftest.py`, `tools/stresstest.py`: tests through Equalizer APO's own engine (`Benchmark.exe`).
   The config under test only reaches the Benchmark device (`tools/apobench.py`): your mic keeps its

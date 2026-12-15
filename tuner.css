@@ -1,0 +1,149 @@
+/* The tuner shares the studio's panel rhythm but its scale is sized to the available card. */
+.guitar-tuner {
+  --gt-key: #a5adff;
+  --gt-good: #63dfce;
+  --gt-dim: #9ba6b6;
+  --gt-reading: var(--gt-key);
+  container-type: inline-size;
+  color: #edf0f7;
+  color-scheme: dark;
+  margin-bottom: 14px;
+  font: 400 13px/1.4 var(--font, "Lexend", sans-serif);
+  font-variant-numeric: tabular-nums;
+}
+.guitar-tuner[data-tone=tuned] { --gt-reading: var(--gt-good); }
+.guitar-tuner[data-tone=far] { --gt-reading: #ffbf87; }
+.guitar-tuner[data-tone=idle] { --gt-reading: var(--gt-dim); }
+.gt-frame {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 16px 20px;
+  border-radius: var(--radius, 18px);
+  background: var(--card, #151a21);
+  box-shadow: inset 0 0 0 1px #ffffff0c;
+}
+.gt-top, .gt-settings, .gt-settings label, .gt-top h2 { display: flex; align-items: center; gap: 10px; }
+.gt-top h2 { margin: 0 auto 0 0; gap: 7px; font-size: 16px; font-weight: 500; }
+.gt-top svg { width: 20px; height: 20px; color: var(--gt-key); }
+.gt-settings label { gap: 6px; color: var(--gt-dim); font-size: 12px; }
+.guitar-tuner button, .guitar-tuner select {
+  border: 1px solid #ffffff15;
+  background: #10141b;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  border-radius: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.guitar-tuner select { color: #e1e6ef; }
+.guitar-tuner button:hover, .guitar-tuner select:hover { border-color: #a5adff89; }
+.guitar-tuner :is(button, select):focus-visible { outline: 2px solid var(--gt-key); outline-offset: 2px; }
+.guitar-tuner .gt-start {
+  background: var(--gt-key);
+  color: #0b0e1a;
+  min-width: 101px;
+  font-weight: 550;
+  padding-inline: 12px;
+}
+.guitar-tuner .gt-start:hover { background: #bac0ff; }
+.guitar-tuner .gt-start[aria-pressed=true] { background: #63dfce16; color: var(--gt-good); border-color: #63dfce54; }
+.guitar-tuner .gt-start[aria-pressed=true]:hover { border-color: var(--gt-good); }
+
+.gt-panel {
+  background: #0b0e13;
+  box-shadow: inset 0 0 0 1px #ffffff0c;
+  border-radius: 11px;
+  display: grid;
+  grid-template-columns: 114px minmax(0, 1fr) 114px;
+  align-items: center;
+  padding: 10px 4px;
+  gap: 10px;
+}
+.gt-readout { text-align: center; }
+.gt-readout strong { display: block; font-weight: 550; height: 34px; line-height: 34px; }
+.gt-note { font-size: 29px; }
+.gt-cents { font-size: 20px; color: var(--gt-reading); }
+.gt-readout small { display: block; font-size: 11px; color: var(--gt-dim); }
+.guitar-tuner[data-tone=tuned] :is(.gt-note, .gt-action) { color: var(--gt-good); }
+
+.gt-rule { height: 34px; display: flex; align-items: center; justify-content: space-between; position: relative; }
+.gt-rule i { display: block; width: 1px; height: 10px; background: #46536a; }
+.gt-rule .major { height: 17px; background: #7d8aa0; }
+.gt-rule i:nth-child(10n+1) { height: 23px; }
+.gt-rule i.zero { height: 29px; width: 2px; background: var(--gt-good); }
+.gt-rule::before {
+  content: "";
+  position: absolute;
+  inset: 0 47%;
+  background: #63dfce0e;
+  border-inline: 1px solid #63dfce21;
+}
+.gt-needle[hidden] { display: none; }
+.gt-needle {
+  position: absolute;
+  top: 1px;
+  width: 3px;
+  height: 32px;
+  transform: translateX(-50%);
+  background: var(--gt-reading);
+  border-radius: 3px;
+  box-shadow: 0 0 12px var(--gt-reading);
+}
+.gt-needle::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: -2px;
+  border: 5px solid transparent;
+  border-top: 7px solid var(--gt-reading);
+}
+.gt-labels { display: flex; justify-content: space-between; color: var(--gt-dim); font-size: 10px; }
+.gt-labels span { display: flex; width: 0; justify-content: center; }
+.gt-labels span:nth-child(3) { color: var(--gt-good); }
+
+.gt-strings { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.gt-strings button { display: flex; justify-content: center; align-items: center; gap: 7px; font-weight: 500; }
+.gt-strings b { font-size: 13px; font-weight: 500; }
+.gt-strings small { color: var(--gt-dim); font-size: 10px; font-weight: 400; }
+.gt-strings button[aria-pressed=true] { color: var(--gt-key); background: #a5adff14; border-color: #a5adff70; }
+.gt-strings button.gt-detected { color: var(--gt-reading); box-shadow: inset 0 -2px var(--gt-reading); }
+.gt-hint { margin: 0; font-size: 12px; color: var(--gt-dim); }
+.gt-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .gt-needle { transition: left 75ms linear; }
+  .guitar-tuner button { transition: background-color .15s, color .15s, border-color .15s; }
+}
+@container (max-width: 850px) {
+  .gt-strings button { flex-direction: column; gap: 0; padding-inline: 2px; }
+}
+@container (max-width: 590px) {
+  .gt-frame { padding: 14px; }
+  .gt-top { flex-wrap: wrap; gap: 8px; }
+  .gt-settings { order: 1; width: 100%; }
+  .gt-settings > select { flex: 1; }
+  .gt-panel { grid-template-columns: 84px minmax(0, 1fr) 84px; gap: 12px; }
+  .gt-cents { font-size: 17px; }
+  .gt-strings { gap: 4px; }
+  .gt-strings small { display: none; }
+}
+@container (max-width: 400px) {
+  .gt-frame { padding: 12px; }
+  .gt-panel { grid-template-columns: 1fr 1fr; gap: 4px; }
+  .gt-scale { grid-area: 2 / 1 / 3 / -1; margin-inline: 16px; }
+  .gt-hint { font-size: 11px; }
+  .gt-strings { gap: 3px; }
+  .gt-strings button, .gt-strings b { font-size: 11px; padding-inline: 0; }
+}
+@container (max-width: 288px) {
+  .gt-settings { gap: 5px; }
+  .gt-settings select { padding-inline: 2px; }
+  .gt-strings { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .gt-strings button:first-child { grid-column: 1 / -1; }
+}

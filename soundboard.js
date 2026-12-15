@@ -5,7 +5,8 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const flat = {volume:.7,pitch:0,robot:0,echo:0,reverb:0,drive:0,telephone:false};
   const presets={Clean:{},Deep:{pitch:-5},Chipmunk:{pitch:7},Robot:{robot:1,pitch:-2},Radio:{telephone:true,drive:.2},Space:{reverb:.65,echo:.35}};
-  let board, selected, busy = false, saving, timer, pollBusy = false, padSignature = '';
+  let board, selected, busy = false, saving, timer, pollBusy = false, pollTimer, waveEditor;
+  const padNodes = new Map();
   const pending = new Map();
   let mode = 'preview', favoritesOnly = false, query = '', stopping;
   let revision = 0, actions = Promise.resolve(), queued = 0, stopGeneration = 0;
@@ -50,50 +51,101 @@
     </div>`;
 
   function error(e) {$('#sbError').hidden = !e; $('#sbError').textContent = e ? e.message || String(e) : '';}
-  async function request(action, data) {
-    if(data!==undefined)revision++;
+  async function request(action, data, signal) {
+    if(data!==undefined && !['waveform','poll','warmup'].includes(action))revision++;
     const r = await fetch('/api/soundboard/' + action, {
-      signal:AbortSignal.timeout(30000),
+      signal:signal || AbortSignal.timeout(30000),
       ...(data===undefined?{}:{method:'POST',headers:{'X-Mic-Control':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
     });
     const body = await r.json(); if (!r.ok) throw Error(body.error || 'Soundboard request failed.'); return body;
   }
-  function accept(data) {
+  function accept(data, selectId) {
     const old = board;
+    if(!data.clips && old && data.revision === old.revision) {
+      const same = old.pendingRecording === data.pendingRecording && old.micFxId === data.micFxId &&
+        JSON.stringify(old.status) === JSON.stringify(data.status);
+      if (same && !data.error) return;
+      board = {...old, ...data};
+      if (old.micFxId !== board.micFxId && board.micFxId && selected !== board.micFxId) {
+        selected = board.micFxId;
+        editor();
+      }
+      if (old.micFxId !== board.micFxId || JSON.stringify(old.status.playing)!==JSON.stringify(board.status.playing)) pads();
+      status();
+      if (board.error) error(board.error);
+      return;
+    }
     board = data;
     for (const [id,patch] of pending) {const c = board.clips.find(c => c.id === id); if(c) Object.assign(c,patch);}
-    if (!current() || (board.micFxId && selected !== board.micFxId)) {
-      selected = board.micFxId || board.clips[0]?.id;
+    if (selectId || !current() || (board.micFxId && selected !== board.micFxId)) {
+      selected = board.micFxId || selectId || board.clips[0]?.id;
       editor();
     }else if(!pending.has(selected) && !saving)syncEditor(current());
     if(!old || old.listenOutput!==board.listenOutput || JSON.stringify(old.devices)!==JSON.stringify(board.devices))deviceOptions();
     $('.sb-grid').inert=false;
-    pads(); status(); if (board.error) error(board.error);
+    pads(); status(); schedulePoll(); if (board.error) error(board.error);
   }
   $('.sb-grid').inert=true;
   const current = () => board?.clips.find(c => c.id === selected);
   const visibleClips = () => (board?.clips || []).filter(c => (!favoritesOnly || c.favorite) && c.name.toLowerCase().includes(query));
   function pads() {
     if (!board) return;
-    const signature = JSON.stringify([board.clips.map(({fx,...pad})=>pad),board.status.playing,selected,board.hotkeys,mode,query,favoritesOnly]);
-    if(signature===padSignature)return;
-    padSignature=signature;
     const visible=visibleClips();
     $('#sbCount').textContent = (visible.length!==board.clips.length?visible.length+' of ':'')+board.clips.length + (board.clips.length===1?' sound':' sounds');
     $('#sbRandom').disabled = !visible.length;
-    const focused = document.activeElement;
-    const focusId = focused?.closest('.sb-pad')?.dataset.id, focusAction = focused?.dataset.action;
-    $('#sbPads').innerHTML = visible.map((c,i) => {
-      const id=esc(c.id);
+    const container = $('#sbPads');
+    const desired = new Set(visible.map(c => c.id));
+    for (const [id,entry] of padNodes) {
+      if (!desired.has(id)) { entry.node.remove(); padNodes.delete(id); }
+    }
+    if (!visible.length) {
+      container.innerHTML = board.clips.length ?
+        '<div class="sb-empty"><strong>No matching sounds</strong>Try another search or turn off Favorites.</div>' :
+        '<div class="sb-empty"><strong>Add your first sound</strong>Drop an audio file here, record a clip or add the reaction pack.</div>';
+      return;
+    }
+    container.querySelector('.sb-empty')?.remove();
+    // Reuse the pad and its three buttons. A playing indicator or a trim
+    // change must not recreate a hundred pads or steal keyboard focus.
+    visible.forEach((c,i) => {
       const active = board.status.playing.filter(v => v.id === c.id);
-      const playing = active.some(v=>v.preview===(mode==='preview'));
-      const duration=c.end-c.start;
-      return `<article class="sb-pad ${selected===c.id?'selected':''} ${active.length?'playing':''}" data-id="${id}">
-        <div class="sb-pad-top"><span>${i<9?'Key '+(i+1):'Sound'}</span><button class="sb-star" data-favorite="${id}" data-action="favorite" aria-pressed="${!!c.favorite}" aria-label="Favorite ${esc(c.name)}">${c.favorite?'★':'☆'}</button></div>
-        <button class="sb-trigger" data-play="${id}" data-action="play" aria-label="${playing?'Stop':mode==='preview'?'Preview':'Send'} ${esc(c.name)}"><span class="sb-play-icon">${playing?'■':'▶'}</span><strong>${esc(c.name)}</strong><small>${duration.toFixed(duration<1?2:1)}s${c.loop?' · Loop':''}</small></button>
-        <div class="sb-pad-bottom"><span>${active.length?active.some(v=>!v.preview)?'On air':'Previewing':c.hotkey&&board.hotkeys?'Ctrl+Alt+'+c.hotkey:'Ready'}</span><button class="btn" data-edit="${id}" data-action="edit" aria-label="Edit ${esc(c.name)}">Edit</button></div></article>`;
-    }).join('') || (board.clips.length ? '<div class="sb-empty"><strong>No matching sounds</strong>Try another search or turn off Favorites.</div>' : '<div class="sb-empty"><strong>Ready for your first reaction?</strong>Add the reaction pack below, drop in an audio file,<br>or record something you hear.</div>');
-    if(focusId && focusAction) [...root.querySelectorAll('.sb-pad')].find(el=>el.dataset.id===focusId)?.querySelector(`[data-action="${focusAction}"]`)?.focus({preventScroll:true});
+      const playing = active.some(v => v.preview === (mode === 'preview'));
+      const key = JSON.stringify([i, mode, c.name, c.favorite, c.start, c.end, c.loop, c.hotkey,
+        board.hotkeys, active, selected===c.id]);
+      let entry = padNodes.get(c.id);
+      if (!entry) {
+        const node = document.createElement('article');
+        node.className = 'sb-pad';
+        node.dataset.id = c.id;
+        node.innerHTML = `<div class="sb-pad-top"><span></span><button class="sb-star" data-action="favorite"></button></div>
+          <button class="sb-trigger" data-action="play"><span class="sb-play-icon" aria-hidden="true"></span><strong></strong><small></small></button>
+          <div class="sb-pad-bottom"><span></span><button class="btn" data-action="edit">Edit</button></div>`;
+        entry = { node, star:node.querySelector('.sb-star'), trigger:node.querySelector('.sb-trigger'),
+                  edit:node.querySelector('[data-action="edit"]') };
+        entry.star.dataset.favorite = entry.trigger.dataset.play = entry.edit.dataset.edit = c.id;
+        padNodes.set(c.id, entry);
+      }
+      const {node, star, trigger, edit} = entry;
+      if (container.children[i] !== node) container.insertBefore(node, container.children[i] || null);
+      if (entry.key === key) return;
+      entry.key = key;
+      node.classList.toggle('selected', selected === c.id);
+      node.classList.toggle('playing', !!active.length);
+      node.querySelector('.sb-pad-top span').textContent = i < 9 ? 'Key ' + (i+1) : 'Sound';
+      star.setAttribute('aria-pressed',String(!!c.favorite));
+      star.setAttribute('aria-label','Favorite ' + c.name);
+      star.textContent = c.favorite ? '★' : '☆';
+      trigger.setAttribute('aria-label', (playing ? 'Stop ' : mode==='preview' ? 'Preview ' : 'Send ') + c.name);
+      trigger.querySelector('.sb-play-icon').textContent = playing ? '■' : '▶';
+      trigger.querySelector('strong').textContent = c.name;
+      const duration = c.end-c.start;
+      trigger.querySelector('small').textContent = duration.toFixed(duration<1?2:1) + 's' + (c.loop ? ' · Loop' : '');
+      node.querySelector('.sb-pad-bottom span').textContent = active.length ?
+        (active.some(v=>!v.preview) ? 'On air' : 'Previewing') :
+        c.hotkey && board.hotkeys ? 'Ctrl+Alt+' + c.hotkey : 'Ready';
+      edit.setAttribute('aria-label', 'Edit ' + c.name);
+      edit.setAttribute('aria-pressed', String(selected===c.id));
+    });
   }
   function status() {
     if (!board) return;
@@ -164,10 +216,11 @@
   // A second window can edit the same clip. Keep controls in sync without
   // replacing the editor or disturbing an unfinished name or trim.
   function syncEditor(c){
-    for(const [id,value] of [['sbName',c.name],['sbStart',c.start.toFixed(2)],['sbEnd',c.end.toFixed(2)],['sbHotkey',String(c.hotkey)]]){
+    for(const [id,value] of [['sbName',c.name],['sbHotkey',String(c.hotkey || 0)]]){
       const el=$('#'+id);
       if(el!==document.activeElement && el.value!==value)el.value=value;
     }
+    waveEditor?.sync(c);
     $('#sbLoop').checked=c.loop;
     $('#sbTelephone').checked=c.fx.telephone;
     for(const [key] of controls){
@@ -179,13 +232,229 @@
     }
     showPreset(c.fx);
   }
+  function mountWaveform({id,duration,start,end}) {
+    const track=$('.sb-timeline'), canvas=$('#sbWave'), notice=$('#sbWaveNotice'), area=$('#sbRange');
+    const handles=[$('#sbIn'),$('#sbOut')], fields=[$('#sbStart'),$('#sbEnd')];
+    const zoom=$('#sbZoom'), undo=$('#sbUndoTrim'), silence=$('#sbCutSilence');
+    const controller=new AbortController();
+    const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+    const ms=n=>Math.round(n*1000)/1000;
+    let left=0, right=duration, peaks, crop, previous, drag, frame, loading=false;
+    const ratio=t=>(t-left)/(right-left);
+    // Paint only when the selection, data or rendered size changes.
+    function paint(){
+      frame=null;
+      const w=track.clientWidth, h=track.clientHeight;
+      if(!w || !h)return;
+      const scale=Math.min(3,window.devicePixelRatio||1);
+      canvas.width=w*scale;canvas.height=h*scale;
+      const ctx=canvas.getContext('2d');
+      ctx.scale(scale,scale);
+      const from=ratio(start)*w, to=ratio(end)*w, axis=(h-20)/2;
+      ctx.fillStyle='#63dfce12';
+      ctx.fillRect(from,0,to-from,h-20);
+      ctx.font='10px Lexend, sans-serif';
+      const steps=w<320?2:4;
+      for(let i=0;i<=steps;i++){
+        const x=i*w/steps;
+        ctx.fillStyle='#ffffff16';ctx.fillRect(Math.floor(x),0,1,h-20);
+        ctx.fillStyle='#a1adbf';ctx.textAlign=i===0?'left':i===steps?'right':'center';
+        ctx.fillText((left+(right-left)*i/steps).toFixed(right-left<1?3:2)+'s',clamp(x,6,w-6),h-5);
+      }
+      ctx.fillStyle='#ffffff26';ctx.fillRect(0,axis,w,1);
+      if(!peaks)return;
+      // Preserve short transients, even in a two-minute clip on a narrow screen.
+      const bin=x=>Math.floor((left+(right-left)*x/w)*peaks.length/duration);
+      for(let x=0;x<w;x+=2){
+        const first=bin(x), last=Math.min(peaks.length,Math.max(first+1,bin(x+2)));
+        let peak=0;
+        for(let i=first;i<last;i++)peak=Math.max(peak,peaks[i]);
+        const radius=Math.max(.65,(axis-5)*peak/255);
+        ctx.fillStyle=x>=from && x<to?'#63dfce':'#53647a';
+        ctx.fillRect(x,axis-radius,1.45,2*radius);
+      }
+    }
+    function draw(){if(!frame)frame=requestAnimationFrame(paint);}
+    const observer=new ResizeObserver(draw);
+    observer.observe(track);
+    function displayRange(force=false){
+      if(start<left || end>right){left=0;right=duration;}
+      const full=start===0 && end===duration, zoomed=left>0 || right<duration;
+      area.style.left=ratio(start)*100+'%';
+      area.style.width=(ratio(end)-ratio(start))*100+'%';
+      area.classList.toggle('full',full);
+      handles.forEach((el,i)=>{
+        const value=i?end:start;
+        el.style.left=ratio(value)*100+'%';
+        el.setAttribute('aria-valuemin',i?ms(start+.01):0);
+        el.setAttribute('aria-valuemax',i?ms(duration):ms(end-.01));
+        el.setAttribute('aria-valuenow',ms(value));
+        el.setAttribute('aria-valuetext',value.toFixed(3)+' seconds');
+        if(force || document.activeElement!==fields[i])fields[i].value=value.toFixed(3);
+      });
+      $('#sbSelection').textContent=(end-start).toFixed(3)+' s selected';
+      zoom.textContent=zoomed?'Zoom out':'Zoom in';
+      zoom.disabled=!zoomed && full;
+      zoom.setAttribute('aria-pressed',String(zoomed));
+      silence.disabled=!crop || (crop[0]===start && crop[1]===end);
+      undo.disabled=!previous;
+      $('#sbFull').disabled=full;
+      draw();
+    }
+    function commit(a,b,prior=[start,end]){
+      [start,end]=[a,b];
+      if(a!==prior[0] || b!==prior[1]){
+        previous=prior;
+        edit({start,end});
+      }
+      displayRange(true);
+    }
+    function boundary(i,value,a=start,b=end){
+      if(i)return [a,value>=ms(duration)?duration:clamp(ms(value),a+.01,duration)];
+      return [clamp(ms(value),0,Math.max(0,b-.01)),b];
+    }
+    handles.forEach((el,i)=>{
+      el.onkeydown=e=>{
+        const step=e.shiftKey ? .001 : e.ctrlKey ? .1 : .01, value=i?end:start;
+        const target={ArrowLeft:value-step,ArrowDown:value-step,ArrowRight:value+step,
+          ArrowUp:value+step,Home:0,End:duration}[e.key];
+        if(typeof target!=='number' || drag)return;
+        e.preventDefault();
+        commit(...boundary(i,target));
+      };
+      const field=fields[i];
+      field.onchange=()=>{
+        const value=field.valueAsNumber;
+        if(Number.isFinite(value))commit(...boundary(i,value));
+        else displayRange(true);
+      };
+      field.onkeydown=e=>{
+        if(e.key==='Escape')displayRange(true);
+        if(e.key==='Enter')field.blur();
+      };
+    });
+    zoom.onclick=()=>{
+      if(left>0 || right<duration){left=0;right=duration;}
+      else {
+        const pad=Math.min((end-start)*.12,Math.max(start,duration-end)/2);
+        left=Math.max(0,start-pad);right=Math.min(duration,end+pad);
+      }
+      displayRange();
+    };
+    $('#sbFull').onclick=()=>commit(0,duration);
+    undo.onclick=()=>{if(previous){const range=previous;commit(...range);previous=null;undo.disabled=true;}};
+    silence.onclick=()=>{if(crop)commit(...crop);};
+    function timeAt(e){
+      const rect=track.getBoundingClientRect();
+      return left+clamp((e.clientX-rect.left)/rect.width,0,1)*(right-left);
+    }
+    track.onpointerdown=e=>{
+      if(e.button!==0 || drag)return;
+      e.preventDefault();
+      if(fields.includes(document.activeElement))document.activeElement.blur();
+      const time=timeAt(e), distance=12*(right-left)/track.clientWidth;
+      const nearEdge=time<start+distance || time>end-distance;
+      const edge=nearEdge || handles.includes(e.target) ? (time<=(start+end)/2?0:1) : -1;
+      const creating=edge===-1 && (e.shiftKey || (start===0 && end===duration));
+      const anchor=edge===0?start:end;
+      const offset=edge!==-1 && Math.abs(time-anchor)<=distance ? time-anchor : 0;
+      handles[edge]?.focus({preventScroll:true});
+      track.setPointerCapture(e.pointerId);
+      drag={pointer:e.pointerId,time,start,end,edge,offset,creating};
+      track.classList.toggle('moving',edge===-1 && !creating);
+    };
+    track.onpointermove=e=>{
+      if(drag?.pointer!==e.pointerId)return;
+      const time=timeAt(e);
+      if(drag.creating){
+        const a=clamp(ms(Math.min(time,drag.time)),left,right);
+        const b=clamp(ms(Math.max(time,drag.time)),left,right);
+        if(b-a>=.01-1e-12){start=a;end=b;}
+        else {start=drag.start;end=drag.end;}
+      }else if(drag.edge===-1){
+        const shift=clamp(ms(time-drag.time),left-drag.start,right-drag.end);
+        start=Math.max(left,drag.start+shift);end=Math.min(right,drag.end+shift);
+      }else [start,end]=boundary(drag.edge,time-drag.offset,drag.start,drag.end);
+      displayRange(true);
+    };
+    track.onpointerup=e=>{
+      if(drag?.pointer!==e.pointerId)return;
+      track.onpointermove(e);
+      const original=[drag.start,drag.end];
+      drag=null;track.classList.remove('moving');
+      commit(start,end,original);
+    };
+    function cancel(){
+      if(!drag)return;
+      ({start,end}=drag);drag=null;track.classList.remove('moving');
+      displayRange(true);
+    }
+    track.onlostpointercapture=track.onpointercancel=cancel;
+    async function load(){
+      if(!activePage() || loading || peaks)return;
+      loading=true;
+      try{
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(18000)]);
+        const data=await request('waveform',{id},signal);
+        if(signal.aborted || data.id!==id || !data.peaks)throw Error();
+        peaks=Uint8Array.from(atob(data.peaks),ch=>ch.charCodeAt(0));
+        notice.hidden=true;
+        $('#sbPeak').textContent=data.peakDb==null?'Silent':data.peakDb.toFixed(1)+' dBFS';
+        // The server encodes sqrt(amplitude). One tenth of the peak here
+        // corresponds to a -40 dB gate. Leave 15 ms around the detected audio.
+        const gate=Math.max(1,Math.max(...peaks)*.1);
+        const a=peaks.findIndex(p=>p>=gate), b=peaks.findLastIndex(p=>p>=gate);
+        if(a>=0){
+          const first=Math.max(0,ms(duration*a/peaks.length-.015));
+          const last=Math.min(duration,ms(duration*(b+1)/peaks.length+.015));
+          if(first || last<duration)crop=[first,last];
+        }
+        displayRange();
+      }catch{
+        if(!controller.signal.aborted)notice.textContent='Waveform unavailable. Drag to trim.';
+      }finally{loading=false;}
+    }
+    displayRange();load();
+    return {
+      load,cancel,
+      get dragging(){return !!drag;},
+      sync(c){
+        if(drag || (c.start===start && c.end===end))return;
+        start=c.start;end=c.end;previous=null;displayRange();
+      },
+      destroy(){controller.abort();observer.disconnect();cancelAnimationFrame(frame);}
+    };
+  }
+
   function editor() {
+    waveEditor?.destroy();
+    waveEditor = null;
     const c=current();
     if(!c) {$('#sbEditor').innerHTML='<div class="sb-empty"><strong>Select a sound</strong>Import audio or record a phrase to start.</div>';return;}
     $('#sbEditor').innerHTML=`<label>Clip name<input id="sbName" type="text" maxlength="80" value="${esc(c.name)}"></label>
       <div class="sb-actions" style="margin-top:14px"><button class="btn white" id="sbListen">▶ Preview</button><button class="btn" id="sbSend">▶ Send to chat</button><button class="btn" id="sbClipStop">■ Stop</button></div>
       <label class="sb-toggle"><input id="sbLoop" type="checkbox" ${c.loop?'checked':''}>Loop this clip until stopped</label>
-      <div class="sb-fields"><label>Trim start (seconds)<input id="sbStart" type="number" min="0" max="${c.duration}" step=".01" value="${c.start.toFixed(2)}"></label><label>Trim end (seconds)<input id="sbEnd" type="number" min=".01" max="${c.duration}" step=".01" value="${c.end.toFixed(2)}"></label></div>
+      <div class="sb-trim" role="group" aria-label="Trim audio">
+        <div class="sb-range-info"><span id="sbSelection"></span><span id="sbPeak" title="Source peak before trim and effects"></span></div>
+        <div class="sb-timeline">
+          <canvas id="sbWave" aria-hidden="true"></canvas>
+          <div id="sbRange" aria-hidden="true"></div>
+          <div class="sb-boundary" id="sbIn" role="slider" tabindex="0" aria-label="Trim start" aria-describedby="sbTrimHint"></div>
+          <div class="sb-boundary" id="sbOut" role="slider" tabindex="0" aria-label="Trim end" aria-describedby="sbTrimHint"></div>
+          <span id="sbWaveNotice" role="status">Loading waveform…</span>
+        </div>
+        <p id="sbTrimHint">Drag to select, then move the selection or its edges. Arrow keys adjust by 10 ms, Shift + arrow by 1 ms.</p>
+        <div class="sb-fields">
+          <label>Start (s)<input id="sbStart" type="number" min="0" max="${c.duration.toFixed(3)}" step=".001"></label>
+          <label>End (s)<input id="sbEnd" type="number" min=".01" max="${c.duration.toFixed(3)}" step=".001"></label>
+        </div>
+        <div class="sb-trim-tools">
+          <button class="btn" id="sbCutSilence" disabled>Trim silence</button>
+          <button class="btn" id="sbZoom" disabled>Zoom in</button>
+          <button class="btn" id="sbUndoTrim" disabled>Undo trim</button>
+          <button class="btn" id="sbFull">Reset</button>
+        </div>
+      </div>
       <label>Global shortcut<select id="sbHotkey"><option value="0">No shortcut</option>${Array.from({length:9},(_,i)=>{const used=board.clips.some(other=>other.id!==c.id && other.hotkey===i+1);return `<option value="${i+1}" ${c.hotkey===i+1?'selected':''} ${used?'disabled':''}>Ctrl + Alt + ${i+1}${used?' (in use)':''}</option>`;}).join('')}</select></label>
       <div class="sb-fx"><p class="sec">Live effects</p><div class="sb-presets">${Object.keys(presets).map(n=>`<button class="btn" data-preset="${n}">${n}</button>`).join('')}</div>
       ${controls.map(([key,label,min,max,step])=>`<label for="sbFx-${key}"><span>${label}</span><input id="sbFx-${key}" data-fx="${key}" type="range" min="${min}" max="${max}" step="${step}" value="${c.fx[key]}"><output id="sbVal-${key}">${display(key,c.fx[key])}</output></label>`).join('')}</div>
@@ -198,18 +467,7 @@
       edit({name:e.target.value});
     };
     $('#sbLoop').onchange=e=>edit({loop:e.target.checked},true);
-    const trim=()=>{
-      const start=$('#sbStart').valueAsNumber,rawEnd=$('#sbEnd').valueAsNumber;
-      const end=Math.min(rawEnd,c.duration);
-      if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||rawEnd>c.duration+.005||end-start<.01-1e-12) {
-        error('Keep at least 0.01 seconds within the clip.');
-        $('#sbStart').value=current().start.toFixed(2);
-        $('#sbEnd').value=current().end.toFixed(2);
-        return;
-      }
-      edit({start,end});
-    };
-    $('#sbStart').onchange=trim; $('#sbEnd').onchange=trim;
+    waveEditor = mountWaveform(c);
     $('#sbHotkey').onchange=e=>edit({hotkey:Number(e.target.value)});
     $('#sbListen').onclick=()=>enqueuePlay(c.id,true);
     $('#sbSend').onclick=()=>enqueuePlay(c.id,false);
@@ -234,7 +492,7 @@
     };
     $('#sbRemove').onclick=()=>{$('#sbRemoveConfirm').hidden=false;$('#sbRemoveYes').focus();};
     $('#sbRemoveNo').onclick=()=>{$('#sbRemoveConfirm').hidden=true;$('#sbRemove').focus();};
-    $('#sbRemoveYes').onclick=()=>act(async()=>{await flush();await resetMicFx();accept(await request('remove',{id:c.id}));editor();});
+    $('#sbRemoveYes').onclick=()=>act(async()=>{await flush();await resetMicFx();accept(await request('remove',{id:c.id}));});
     showPreset(c.fx);
     status();
   }
@@ -242,6 +500,7 @@
     if(!current())return;
     const id=selected;Object.assign(current(),patch);pending.set(id,{...pending.get(id),...patch});
     if(patch.fx)showPreset(patch.fx);
+    if('start' in patch || 'end' in patch) pads();
     $('#sbSaveState').classList.remove('failed');
     $('#sbSaveState').textContent='Saving…';
     clearTimeout(timer);timer=setTimeout(()=>act(flush),immediate?0:90);
@@ -263,7 +522,12 @@
         }
       }
     })();
-    try{await saving;$('#sbSaveState').classList.remove('failed');$('#sbSaveState').textContent='Saved';}finally{saving=null;}
+    try{
+      await saving;
+      $('#sbSaveState').classList.remove('failed');
+      $('#sbSaveState').textContent='Saved';
+      if(current() && !pending.has(selected))syncEditor(current());
+    }finally{saving=null;}
   }
   async function mutate(action,data){accept(await request(action,data));}
   function setMode(next){
@@ -309,8 +573,11 @@
       act(async()=>{
         try{
           await flush();
-          if(id!==selected)await resetMicFx();
-          selected=id;editor();pads();
+          if(id!==selected){
+            await resetMicFx();
+            selected=id;editor();pads();
+          }
+          $('.sb-editor').scrollTop=0;
           if(matchMedia('(max-width:1000px)').matches)$('#sbEditor').scrollIntoView({block:'start'});
         }finally{$('#sbEditor').inert=false;}
         $('#sbName')?.focus({preventScroll:true});
@@ -327,7 +594,7 @@
   $('#sbImport').onclick=()=>$('#sbFile').click();
   function importFiles(files){return act(async()=>{
     $('#sbImport').disabled=true;
-    let added=0;const failed=[];
+    let added=0,last;const failed=[];
     try{await flush();await resetMicFx();for(const [i,file] of files.entries()){
       $('#sbNotice').textContent=`Adding ${i+1} of ${files.length}: ${file.name}`;
       try{
@@ -336,9 +603,12 @@
       revision++;
       const r=await fetch('/api/soundboard/import?name='+encodeURIComponent(file.name),{method:'POST',headers:{'X-Mic-Control':'1'},body:file,signal:AbortSignal.timeout(60000)});
       const data=await r.json();if(!r.ok)throw Error(data.error);
-      accept(data);selected=data.clips.at(-1).id;editor();pads();added++;
+      last=data;added++;
       }catch(e){failed.push(`${file.name}: ${e.message}`);}
-    }$('#sbNotice').textContent=`Added ${added} sound${added===1?'':'s'}.`;if(failed.length)error(failed.join(' · '));
+    }
+    // Build the editor and decode a waveform just once for a batch import.
+    if(last)accept(last,last.clips.at(-1).id);
+    $('#sbNotice').textContent=`Added ${added} sound${added===1?'':'s'}.`;if(failed.length)error(failed.join(' · '));
     }finally{$('#sbImport').disabled=false;}
   });}
   $('#sbFile').onchange=()=>{const files=[...$('#sbFile').files];$('#sbFile').value='';importFiles(files);};
@@ -363,8 +633,8 @@
   $('#sbStop').onclick=stopAll;
   document.addEventListener('keydown',e=>{
     if(!root.classList.contains('on') || e.repeat || root.closest('[inert]') || e.defaultPrevented)return;
-    if(e.key==='Escape'){e.preventDefault();stopAll();return;}
-    if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||e.target.closest('input,select,textarea,[contenteditable]'))return;
+    if(e.key==='Escape'){e.preventDefault();waveEditor?.cancel();stopAll();return;}
+    if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||e.target.closest('input,select,textarea,[contenteditable],[role=slider]'))return;
     if(/^[1-9]$/.test(e.key)){const c=visibleClips()[Number(e.key)-1];if(c){e.preventDefault();trigger(c.id);}}
   });
   $('#sbKeys').onchange=e=>{const on=e.target.checked;act(async()=>{try{await mutate('hotkeys',{on});}finally{$('#sbKeys').checked=board.hotkeys;}});};
@@ -397,17 +667,31 @@
   };
   $('#sbHearSent').onchange=saveListening;
   $('#sbPreview').onchange=saveListening;
+  const activePage = () => root.classList.contains('on') && !document.hidden;
+  function schedulePoll(delay) {
+    clearTimeout(pollTimer);
+    if (!activePage()) return;
+    const active = board?.status.playing.length || board?.status.recording;
+    pollTimer = setTimeout(poll, delay ?? (active ? 350 : board?.hotkeys ? 750 : 2000));
+  }
   async function poll(){
-    if(pollBusy || saving || busy || pending.size || queued)return;
-    // Initialize the native worker once even before the first visit, so
-    // enabled global soundboard hotkeys are still registered at startup.
-    if(!root.classList.contains('on') && board)return;
+    if (!activePage() || pollBusy) return;
+    if (saving || busy || pending.size || queued || waveEditor?.dragging) { schedulePoll(350); return; }
     pollBusy=true;
     const startedAt=revision;
-    try{const data=await request('state');if(!saving && !pending.size && !queued && startedAt===revision)accept(data);}
-    catch(e){error(e);}finally{pollBusy=false;}
+    try {
+      const data = board?.revision ? await request('poll',{revision:board.revision}) : await request('state');
+      if (!saving && !pending.size && !queued && !waveEditor?.dragging && startedAt===revision) accept(data);
+    } catch(e){error(e);}
+    finally {pollBusy=false;schedulePoll();}
   }
-  new MutationObserver(()=>{if(root.classList.contains('on'))poll();}).observe(root,{attributes:true,attributeFilter:['class']});
-  setInterval(poll,1000);
+  function pageChange(){
+    if(activePage()) { poll(); waveEditor?.load(); }
+    else { clearTimeout(pollTimer); waveEditor?.cancel(); }
+  }
+  new MutationObserver(pageChange).observe(root,{attributes:true,attributeFilter:['class']});
+  document.addEventListener('visibilitychange',pageChange);
+  if (activePage()) poll();
+  else request('warmup',{}).catch(()=>{}); // The native worker is only needed for saved global hotkeys.
   window.addEventListener('beforeunload',e=>{if(pending.size || saving || queued){e.preventDefault();e.returnValue='';}});
 })();

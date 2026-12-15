@@ -11,6 +11,7 @@
 //   MicMonitor --capture <endpoint id> [--render <endpoint id>|default] [--volume 0..1.5] [--exclusive]
 //   MicMonitor --probe <render endpoint id>|default      -> periods the output supports (JSON)
 //   MicMonitor --list                                    -> active outputs with their default roles (JSON)
+//   MicMonitor --selftest | --benchmark                  -> offline buffer checks; no audio devices
 // stdin: "v <volume>" changes the volume, "q" quits.  stdout: one JSON status line per second.
 
 using System;
@@ -32,6 +33,8 @@ static class Program
     {
         try
         {
+            if (Array.IndexOf(args, "--selftest") >= 0) return Monitor.CheckBuffer();
+            if (Array.IndexOf(args, "--benchmark") >= 0) return Monitor.Benchmark();
             if (Arg(args, "--probe") is string probe) { Console.WriteLine(Probe(probe)); return 0; }
             if (Array.IndexOf(args, "--list") >= 0) { Console.WriteLine(Audio.ListOutputs()); return 0; }
             string capId = Arg(args, "--capture"), renId = Arg(args, "--render");
@@ -83,7 +86,7 @@ static class Program
     }
 }
 
-sealed class Monitor
+sealed partial class Monitor
 {
     readonly string capId, renId;
     readonly bool exclusive;
@@ -126,7 +129,6 @@ sealed class Monitor
         int inCh = capFmt.nChannels;
         bool inFloat = Audio.IsFloat(capFmtPtr);
         int inBits = capFmt.wBitsPerSample;
-        minMargin = rate / 1000; maxMargin = rate * 12 / 1000; margin = rate * 2 / 1000;
 
         // ---- capture: shared (so the effects apply), smallest period Windows offers
         var capEvt = new AutoResetEvent(false);
@@ -152,8 +154,7 @@ sealed class Monitor
         bool renFloat = Audio.IsFloat(renFmtPtr); int renBits = rf.wBitsPerSample;
         Audio.Check(ren.GetBufferSize(out uint renBuf), "output buffer");
 
-        ringFrames = Math.Max(16384, capPacket * 16);
-        ring = new float[ringFrames * outCh];
+        InitializeBuffer();
 
         var capGuid = typeof(IAudioCaptureClient).GUID; var renGuid = typeof(IAudioRenderClient).GUID;
         Audio.Check(cap.GetService(ref capGuid, out var cs), "mic service");
@@ -266,18 +267,41 @@ sealed class Monitor
         return 0;
     }
 
+    void InitializeBuffer()
+    {
+        minMargin = rate / 1000;
+        maxMargin = rate * 12 / 1000;
+        margin = rate * 2 / 1000;
+        // Keep all unread audio through the 100 ms limit, even at 192 kHz. Reserve space for
+        // an active crossfade and its previous stream when skipping or replaying a short region.
+        ringFrames = Math.Max(Math.Max(16384, capPacket * 16), rate / 10 + maxMargin + XF);
+        ring = new float[ringFrames * outCh];
+    }
+
     void Push(float[] src, int frames)
     {
         lock (ringLock)
         {
-            for (int f = 0; f < frames; f++)
+            // Interleaved channels are contiguous. One block copy, or two across the wrap point.
+            // For an oversized packet only its newest ring capacity can ever be read.
+            int count = Math.Min(frames, ringFrames);
+            int skip = frames - count;
+            int start = (int)((writePos + skip) % ringFrames);
+            int first = Math.Min(count, ringFrames - start);
+            src.AsSpan(skip * outCh, first * outCh).CopyTo(ring.AsSpan(start * outCh));
+            if (first < count)
+                src.AsSpan((skip + first) * outCh, (count - first) * outCh).CopyTo(ring);
+            writePos += frames;
+
+            if (writePos - readPos > rate / 10)
             {
-                Array.Copy(src, f * outCh, ring, (int)(writePos % ringFrames) * outCh, outCh);
-                writePos++;
+                int keep = Math.Min(rate / 10, margin + capPacket);
+                trimmed += writePos - readPos - keep;
+                readPos = writePos - keep;
+                // A pending splice was computed on the old queue, before this hard resync.
+                fadeLeft = 0;
+                pending = 0;
             }
-            // safety valve (output stalled): never let more than 100 ms pile up
-            long keep = margin + capPacket;
-            if (writePos - readPos > rate / 10) { trimmed += writePos - readPos - keep; readPos = writePos - keep; fadeLeft = 0; }
         }
     }
 
@@ -289,7 +313,8 @@ sealed class Monitor
             if (!playing) { if (avail < capPacket / 2) return 0; playing = true; }
             if (pending != 0 && fadeLeft == 0)
             {
-                if (pending > 0 ? avail >= pending + XF : avail >= XF && writePos - (readPos + pending) < ringFrames)
+                if (pending > 0 ? avail >= pending + XF
+                                : avail >= XF && readPos + pending >= 0 && avail - pending < ringFrames)
                 {
                     fadeOld = readPos; readPos += pending; fadeLeft = XF;
                     if (pending > 0) trimmed += pending; else stretched -= pending;
@@ -298,18 +323,25 @@ sealed class Monitor
                 pending = 0;
             }
             int n = (int)Math.Min(frames, avail);
-            for (int f = 0; f < n; f++)
+            // Only the splice needs per-frame math. Carry any unfinished fade into the next pull.
+            int blend = Math.Min(n, fadeLeft);
+            for (int f = 0; f < blend; f++)
             {
                 int at = (int)(readPos % ringFrames) * outCh, o = f * outCh;
-                if (fadeLeft > 0)
-                {
-                    float g = fadeLeft / (float)XF;
-                    int old = (int)(fadeOld % ringFrames) * outCh;
-                    for (int c = 0; c < outCh; c++) dst[o + c] = ring[at + c] * (1 - g) + ring[old + c] * g;
-                    fadeLeft--; fadeOld++;
-                }
-                else Array.Copy(ring, at, dst, o, outCh);
-                readPos++;
+                float g = fadeLeft / (float)XF;
+                int old = (int)(fadeOld % ringFrames) * outCh;
+                for (int c = 0; c < outCh; c++) dst[o + c] = ring[at + c] * (1 - g) + ring[old + c] * g;
+                fadeLeft--; fadeOld++; readPos++;
+            }
+            if (blend < n)
+            {
+                int start = (int)(readPos % ringFrames);
+                int count = n - blend;
+                int first = Math.Min(count, ringFrames - start);
+                ring.AsSpan(start * outCh, first * outCh).CopyTo(dst.AsSpan(blend * outCh));
+                if (first < count)
+                    ring.AsSpan(0, (count - first) * outCh).CopyTo(dst.AsSpan((blend + first) * outCh));
+                readPos += count;
             }
             if (n < frames && framesOut > rate)  // ran dry: a dropout; keep a bigger cushion from now on
             {
@@ -328,9 +360,9 @@ sealed class Monitor
     // Every half second: move the low point of the buffer to `margin` with one crossfaded splice.
     void Adapt()
     {
-        if (playing && minFill != long.MaxValue) { lowSum += minFill; lowCount++; }
         if (playing && minFill != long.MaxValue)
         {
+            lowSum += minFill; lowCount++;
             if (minFill > margin + rate / 2000) pending = minFill - margin;       // waiting too long: skip ahead
             else if (minFill < margin / 2) pending = minFill - margin;            // cutting it close: replay a moment
         }
@@ -345,7 +377,8 @@ sealed class Monitor
         lock (ringLock)
         {
             low = lowCount > 0 ? lowSum / lowCount : margin; pad = padCount > 0 ? padSum / padCount : renPeriod;
-            padSum = 0; padCount = 0; tr = trimmed; st = stretched; un = underruns;
+            // Both latency terms should describe this interval, even after hours of monitoring.
+            lowSum = padSum = 0; lowCount = padCount = 0; tr = trimmed; st = stretched; un = underruns;
         }
         cap.GetStreamLatency(out long cl); ren.GetStreamLatency(out long rl);
         double ms(double fr) => fr * 1000.0 / rate;

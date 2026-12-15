@@ -1,5 +1,5 @@
-/* Soundboard page. Same language as the rest of the app: dark cards, white "on" states, pill switches,
-   thin sliders. Yellow means one thing only: this pad is playing. */
+/* Soundboard. Live playback stays amber and editing stays cool-toned. */
+[data-page="soundboard"] {--sb-accent:#a5adff;--sb-signal:#63dfce}
 .sb-top {display:flex;align-items:center;gap:12px;flex-wrap:wrap;position:sticky;top:-1px;z-index:3;background:var(--bg);padding:10px 0;margin:0 0 18px}
 .sb-top .desc {flex:1;min-width:180px}
 .sb-top #sbActivity.active {color:var(--yellow)}
@@ -11,7 +11,7 @@
 #sbSaveState.failed {color:#ff9ca8;background:#38191e}
 #sbNotice {margin:0 0 14px;color:var(--text-2)}
 #sbNotice:empty {display:none}
-.sb-live {display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:99px;background:#1c1c1c;color:var(--muted);font-size:12px;white-space:nowrap}
+.sb-live {display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:99px;background:#202735;color:#bdc8da;font-size:12px;white-space:nowrap}
 
 .sb-grid {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(290px,1fr);gap:14px;align-items:start}
 .sb-grid > * {min-width:0}
@@ -23,10 +23,10 @@
 .sb-empty strong {display:block;color:var(--text);font-size:18px;font-weight:400;margin-bottom:8px}
 
 /* where pads play: the same segmented look as the mic page */
-.sb-mode {display:flex;gap:2px;margin:18px 0 9px;padding:4px;background:#1b1b1b;border-radius:8px;width:fit-content;max-width:100%}
+.sb-mode {display:flex;gap:2px;margin:18px 0 9px;padding:4px;background:#0b0e13;border-radius:8px;width:fit-content;max-width:100%}
 .sb-mode .btn {height:28px;background:none;font-weight:400;font-size:13px}
-.sb-mode .btn.on {background:var(--text);color:#000}
-.sb-grid .btn.on:hover:not(:disabled) {color:#000;background:#e5e5e5}
+.sb-grid .btn.on,.sb-mode .btn.on {background:var(--sb-accent);color:#0b0e13}
+.sb-grid .btn.on:hover:not(:disabled) {color:#0b0e13;background:#c5caff}
 .sb-toolbar {display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
 .sb-toolbar input {flex:1;min-width:100px}
 .sb-listen {display:flex;align-items:center;gap:10px 20px;flex-wrap:wrap;margin:14px 0 8px}
@@ -42,22 +42,22 @@
 
 /* switches: the app's pill, drawn on a real checkbox so the keyboard and screen readers keep working */
 .sb-toggle {display:flex!important;align-items:center;gap:10px;margin:14px 0;cursor:pointer;color:var(--text-2)!important;font-size:13.5px!important}
-.sb-toggle input {appearance:none;-webkit-appearance:none;flex:none;position:relative;width:36px;height:20px;margin:0;border-radius:99px;background:#3a3a3a;cursor:pointer;transition:background .2s}
+.sb-toggle input {appearance:none;-webkit-appearance:none;flex:none;position:relative;width:36px;height:20px;margin:0;border-radius:99px;background:#394252;cursor:pointer;transition:background .2s}
 .sb-toggle input::after {content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#161616;transition:transform .22s var(--ease),background .2s}
-.sb-toggle input:checked {background:var(--text)}
+.sb-toggle input:checked {background:var(--sb-accent)}
 .sb-toggle input:checked::after {transform:translateX(16px);background:#000}
 .sb-toggle input:disabled {opacity:.35;cursor:default}
 
 /* pads */
 .sb-pads {display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:10px;margin-top:18px}
-.sb-pad {position:relative;min-width:0;padding:10px;border:1px solid var(--line-2);border-radius:10px;background:var(--well);transition:border-color .18s,background .18s}
-.sb-pad.selected {border-color:#878787;background:var(--card-2)}
+.sb-pad {content-visibility:auto;contain-intrinsic-block-size:auto 169px;position:relative;min-width:0;padding:10px;border:1px solid var(--line-2);border-radius:10px;background:var(--well);transition:border-color .18s,background .18s}
+.sb-pad.selected {border-color:var(--sb-accent);background:#1c2234}
 .sb-pad.selected .sb-pad-top {color:var(--text-2)}
 .sb-pad.playing {border-color:var(--yellow);background:#1c1a0a}
 .sb-pad-top {display:flex;justify-content:space-between;align-items:center;color:var(--dim);font-size:11.5px}
 .sb-star {border:0;background:transparent;color:var(--dim);font-size:21px;line-height:1;padding:4px 6px;border-radius:6px}
 .sb-star:hover {color:var(--text)}
-.sb-star[aria-pressed=true] {color:var(--text)}
+.sb-star[aria-pressed=true] {color:var(--sb-accent)}
 .sb-trigger {display:flex;flex-direction:column;align-items:flex-start;text-align:left;width:100%;min-height:104px;padding:8px 4px;border:0;background:transparent;border-radius:6px}
 .sb-trigger:hover {background:#ffffff0a}
 .sb-trigger strong {font-size:15px;font-weight:500;line-height:1.4;overflow-wrap:anywhere;margin-top:10px}
@@ -76,9 +76,37 @@
 .sb-fx output {text-align:right;font-variant-numeric:tabular-nums;font-size:12px;color:var(--text)}
 .sb-fx input[type=range] {-webkit-appearance:none;appearance:none;width:100%;min-width:0;height:20px;margin:0;background:transparent;cursor:pointer}
 .sb-fx input[type=range]::-webkit-slider-runnable-track {height:4px;border-radius:4px;background:var(--track)}
-.sb-fx input[type=range]::-webkit-slider-thumb {-webkit-appearance:none;width:10px;height:20px;margin-top:-8px;border-radius:3px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+.sb-fx input[type=range]::-webkit-slider-thumb {-webkit-appearance:none;width:10px;height:20px;margin-top:-8px;border-radius:3px;background:var(--sb-accent);box-shadow:0 1px 4px rgba(0,0,0,.6)}
 .sb-presets {display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
 .sb-presets .btn {height:28px;padding:0 10px;font-size:12px}
+
+/* A fixed-height canvas and movable DOM handles keep editing accurate at any DPI. */
+.sb-trim {margin:16px 0 18px;padding:14px 0 16px;border-block:1px solid var(--line);font-variant-numeric:tabular-nums}
+.sb-range-info {display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;color:var(--sb-signal);font-size:12px}
+#sbPeak {color:var(--muted)}
+.sb-timeline {position:relative;isolation:isolate;margin:10px 8px 8px;height:126px;background:#0b0e13;touch-action:none;cursor:ew-resize;user-select:none}
+.sb-timeline::before {position:absolute;inset:0 -8px;content:'';z-index:-1;background:inherit;border:1px solid #283241;border-radius:9px}
+#sbRange {position:absolute;inset-block:0 20px;cursor:grab}
+#sbRange.full {cursor:crosshair}
+.sb-timeline.moving,.sb-timeline.moving #sbRange {cursor:grabbing}
+#sbWave {display:block;width:100%;height:100%}
+#sbWaveNotice {position:absolute;top:41%;left:50%;transform:translate(-50%,-50%);pointer-events:none;width:max-content;max-width:90%;padding:4px 8px;border-radius:6px;background:#10161f;color:#bdc8da;font-size:12px;text-align:center}
+.sb-boundary {position:absolute;top:0;bottom:20px;width:24px;transform:translateX(-50%);cursor:ew-resize;outline:none;z-index:1}
+.sb-boundary::before {content:'';position:absolute;left:11px;inset-block:0;width:2px;background:var(--sb-accent)}
+.sb-boundary::after {position:absolute;content:'';width:14px;height:26px;left:5px;border-radius:4px;background:linear-gradient(#171e32,#171e32) center / 2px 12px no-repeat,var(--sb-accent);box-shadow:0 2px 6px #06091666}
+#sbIn::after {top:0}
+#sbOut::after {bottom:0}
+.sb-boundary:is(:hover,:focus-visible) {z-index:2;--sb-accent:#e1e6ff}
+.sb-boundary:focus-visible::after {outline:2px solid #fff;outline-offset:3px}
+#sbTrimHint {font-size:11.5px;color:var(--muted);line-height:1.55}
+.sb-trim .sb-fields {grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0}
+.sb-trim input[type=number] {font-variant-numeric:tabular-nums}
+.sb-trim-tools {display:flex;gap:6px;flex-wrap:wrap}
+.sb-trim-tools .btn {flex:1 1 auto;font-size:11.5px;height:30px;padding-inline:8px}
+.sb-trim-tools .btn[aria-pressed=true] {color:var(--sb-accent);background:#22283d}
+#sbCutSilence:not(:disabled) {color:var(--sb-signal)}
+#sbSaveState:not(.failed) {color:var(--sb-signal);background:#173132}
+.sb-editor {scrollbar-width:thin;scrollbar-color:#374151 transparent}
 
 /* capture and voice-chat setup */
 .sb-routing {margin-top:14px}
@@ -87,7 +115,8 @@
 .sb-routing summary span {display:inline-block;font-size:12px;color:var(--muted);font-weight:400;margin-left:8px}
 .sb-routing:not([open]) summary {margin:0}
 
-@media(max-height:1060px){.sb-editor{position:static}}
+@media(min-width:1001px){.sb-editor{max-height:calc(100dvh - 170px);overflow:auto}}
+@media(max-height:560px){.sb-editor{position:static;max-height:none}}
 @media(max-width:1000px){.sb-grid{grid-template-columns:1fr}.sb-editor{position:static}}
 @media(max-width:520px){
   .sb-top .desc{display:none}

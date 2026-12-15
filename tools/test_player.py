@@ -67,6 +67,48 @@ class PlayerTests(unittest.TestCase):
         self.assertFalse(clip["curve"]["values"])
         self.assertEqual(self.engine.file(self.cid, "original").read_bytes(), b"correct")
 
+    def test_cached_measurements_are_independent_and_refresh_after_replacement(self):
+        info = self.folder / "info.json"
+        info.write_text(json.dumps({"versions": {"original": {"lufs": -20, "lra": 3, "peak": -4}},
+                                    "curve": {"step": 0.5, "values": {"original": [-19, -16]}}}))
+        with patch.object(self.engine, "_read_info", wraps=self.engine._read_info) as read:
+            state = self.engine.state()
+            clip = state["clips"][0]
+            clip["curve"]["values"]["original"].pop()
+            clip["versions"]["original"]["lufs"] = 8
+            cached = self.engine.state()["clips"][0]
+            self.assertEqual(cached["versions"]["original"]["lufs"], -20)
+            self.assertEqual(cached["curve"]["values"]["original"], [-19, -16])
+            self.assertEqual(read.call_count, 1)
+            replacement = info.with_suffix(".tmp")
+            replacement.write_text(info.read_text().replace("-20", "-21"))
+            replacement.replace(info)
+            fresh = self.engine.state()
+            self.assertEqual(fresh["clips"][0]["versions"]["original"]["lufs"], -21)
+            self.assertNotEqual(fresh["libraryVersion"], state["libraryVersion"])
+            self.assertEqual(read.call_count, 2)
+            info.unlink()
+            self.assertFalse(self.engine.info(self.cid))
+            self.assertNotIn(self.cid, self.engine._metadata)
+
+    def test_progress_sync_skips_metadata_until_the_library_changes(self):
+        state = self.engine.state()
+        known = {"libraryVersion": state["libraryVersion"]}
+        self.engine.jobs["job"] = {"progress": 0.1, "step": "Importing"}
+        with patch.object(self.engine, "_info", side_effect=AssertionError("unnecessary metadata lookup")):
+            progress = self.engine.handle("sync", known)
+        self.assertEqual(progress, dict(known, jobs=self.engine.jobs))
+        progress["jobs"]["job"]["progress"] = 1
+        self.assertEqual(self.engine.jobs["job"]["progress"], 0.1)
+        self.engine.rename(self.cid, "Renamed")
+        changed = self.engine.handle("sync", known)
+        self.assertNotEqual(state["libraryVersion"], changed["libraryVersion"])
+        self.assertEqual(changed["clips"][0]["name"], "Renamed")
+        self.assertIn("clips", self.open().handle("sync", changed))
+        self.engine.delete(self.cid)
+        self.assertNotIn(self.cid, self.engine._metadata)
+        self.assertEqual(self.engine.handle("sync", changed)["clips"], [])
+
     def test_cancel_cannot_delete_a_completed_clip_or_dismiss_an_active_render(self):
         with self.assertRaises(ValueError):
             self.engine.handle("cancel", {"id": self.cid})
@@ -123,13 +165,63 @@ class PlayerTests(unittest.TestCase):
         return launch
 
     def test_update_publishes_only_complete_versions(self):
+        initial = self.engine.state()
+        self.assertEqual(self.engine.file(self.cid, "original", "").read_bytes(), b"good")
+        self.assertIsNone(self.engine.file(self.cid, "original", "abcdef123456"))
         for fail in (True, False):
             self.engine.jobs[self.cid] = {"error": None}
             with patch.object(player.subprocess, "Popen", side_effect=self.renderer(fail)):
                 self.engine._render(self.entry, True)
             if fail:
                 self.assertTrue(self.engine.jobs[self.cid]["error"])
+                self.assertEqual(self.engine.state()["libraryVersion"], initial["libraryVersion"])
+            else:
+                updated = self.engine.handle("sync", initial)
+                revision = updated["clips"][0]["revision"]
+                self.assertNotEqual(updated["libraryVersion"], initial["libraryVersion"])
+                self.assertTrue(revision)
+                self.assertIsNone(self.engine.file(self.cid, "original", ""))
+                self.assertEqual(self.engine.file(self.cid, "original", revision).read_bytes(), b"updated")
             self.assertEqual(self.open().file(self.cid, "original").read_bytes(), b"good" if fail else b"updated")
+
+    def test_missing_source_uses_published_cut_once_without_rewriting_job(self):
+        target = self.folder / "render-123456789abc"
+        target.mkdir()
+        revision = "fedcba654321"
+        current = self.folder / ("render-" + revision)
+        current.mkdir()
+        audio = current / "original.flac"
+        audio.write_bytes(b"flac")
+        self.source.unlink()
+        job_path = self.folder / "job.json"
+        job = dict(path=str(self.source), start=250.5, length=10)
+        job_path.write_text(json.dumps(job))
+        frames = player.RATE * 10 - 1  # the actual cut need not end on a millisecond
+        length = frames / player.RATE
+        (self.folder / "info.json").write_text(json.dumps(dict(revision=revision, length=length)))
+        pcm = bytes(frames * 8)
+        with patch.object(player, "probe", return_value=(length, "flac")), \
+                patch.object(player.subprocess, "run", return_value=Mock(returncode=0, stdout=pcm, stderr=b"")) as run:
+            self.assertEqual(player._clip_pcm(target, job), pcm)
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index("-i") + 1], str(audio))
+            self.assertNotIn("-ss", args)
+        self.assertEqual(job, json.loads(job_path.read_text()))
+        self.assertEqual(job["start"], 250.5)
+
+    def test_reject_damaged_cache_even_with_an_intact_header(self):
+        self.source.unlink()
+        target = self.folder / "render-123456789abc"
+        job = dict(path=str(self.source), start=40, length=10)
+        with self.assertRaisesRegex(SystemExit, "duration"):
+            player._clip_pcm(target, job)  # fixture probe reports a different length and codec
+        with patch.object(player, "probe", return_value=(10, "flac")):
+            for pcm, error in ((bytes(player.RATE * 80 - 8), b""), (bytes(player.RATE * 80), b"bad CRC")):
+                result = Mock(returncode=0, stdout=pcm, stderr=error)
+                with patch.object(player.subprocess, "run", return_value=result), self.assertRaisesRegex(SystemExit, "damaged"):
+                    player._clip_pcm(target, job)
+        with self.assertRaisesRegex(SystemExit, "could not be found"):
+            player._clip_pcm(self.folder, job)  # initial imports never fall back
 
     def test_plugin_latency_does_not_erase_clip_end(self):
         class Delay:
@@ -152,5 +244,92 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(right, audio)
 
 
+def benchmark(repeats=20):
+    """Use realistic, generated three-minute curves. Does not open an audio device."""
+    from statistics import median
+    from time import perf_counter
+    with tempfile.TemporaryDirectory() as tmp, patch.object(player.threading.Thread, "start"):
+        folder = Path(tmp) / 'player'
+        folder.mkdir()
+        entries = []
+        meta = json.dumps({
+            'recipes': player.chain.SOUND_VERSION,
+            'versions': {v: dict(lufs=-17, peak=-1, lra=5) for v in player.VERSIONS},
+            'curve': {'step': .5, 'values': {v: [round(-26 + .1*(i % 90), 1) for i in range(360)]
+                                            for v in player.VERSIONS}}
+        })
+        for i in range(player.MAX_CLIPS):
+            cid = f'{i:012x}'
+            entries.append(dict(id=cid, name=f'Clip {i}', length=180, start=0, source='example.wav'))
+            (folder / cid).mkdir()
+            (folder / cid / 'info.json').write_text(meta)
+        (folder / 'clips.json').write_text(json.dumps(entries))
+        engine = player.Player(player.APP_DIR, tmp, print)
+        engine.jobs['abcd12345678'] = dict(name='Import', progress=.5, step='Rendering', error=None)
+        version = engine.state().get('libraryVersion')
+        cases = [('state', engine.state)]
+        if version:
+            cases.append(('progress', lambda: engine.handle('sync', {'libraryVersion': version})))
+        for name, read in cases:
+            data = []
+            for _ in range(repeats):
+                t = perf_counter()
+                response = read()
+                ready = perf_counter()
+                payload = json.dumps(response).encode()
+                data.append(((ready - t) * 1000, (perf_counter() - t) * 1000))
+            print(f'{name}: {median(x for x, _ in data):.3f} ms state, '
+                  f'{median(x for _, x in data):.3f} ms incl. JSON, {len(payload)} bytes')
+
+
+
+def render_test():
+    """Optional integration test with local ffmpeg and installed VSTs, entirely offline."""
+    import math
+    import subprocess
+    import wave
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        src = folder / "test.wav"
+        seconds = 5
+        frames = seconds * player.RATE
+        with wave.open(str(src), "wb") as wav:
+            wav.setparams((2, 2, player.RATE, frames, "NONE", ""))
+            tone = array.array("h", (int(4000 * math.sin(440 * math.tau * (i // 2) / player.RATE))
+                                     for i in range(frames * 2)))
+            wav.writeframes(tone.tobytes())
+        (folder / "job.json").write_text(json.dumps({"path": str(src), "start": 0, "length": seconds}))
+        render = subprocess.run([sys.executable, player.__file__, "--render", tmp], timeout=120,
+                                capture_output=True, text=True, creationflags=player.NO_WINDOW)
+        assert render.returncode == 0, render.stdout + render.stderr
+        info = json.loads((folder / "info.json").read_text())
+        for version in player.VERSIONS:
+            assert info["curve"]["values"][version], version
+            dst = folder / (version + ".flac")
+            pcm = subprocess.run([player.ffmpeg()[0], "-v", "error", "-i", str(dst), "-f", "f32le", "-"],
+                                 capture_output=True, timeout=30, check=True, creationflags=player.NO_WINDOW)
+            assert len(pcm.stdout) == frames * 8, version
+            assert any(pcm.stdout), version
+            if version == "original":
+                decoded = array.array("f", pcm.stdout)
+                assert all(abs(x / 32768 - y) < 1e-6 for x, y in zip(tone, decoded)), version
+        # Simulate a moved movie with an offset. Reuse every frame from its cached cut.
+        original = folder / "original.flac"
+        update = folder / "render-abcabcabcabc"
+        update.mkdir()
+        job = dict(path=str(folder / "missing.wav"), start=123, length=seconds)
+        restored = array.array("f", player._clip_pcm(update, job))
+        assert restored == decoded
+        original.write_bytes(original.read_bytes()[:-100])
+        with unittest.TestCase().assertRaises((SystemExit, ValueError)):
+            player._clip_pcm(update, job)
+        print(f"{len(player.VERSIONS)} stereo renders verified, each {frames} frames. Cached recovery verified.")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--benchmark"]:
+        benchmark()
+    elif sys.argv[1:] == ["--render-test"]:
+        render_test()
+    else:
+        unittest.main()

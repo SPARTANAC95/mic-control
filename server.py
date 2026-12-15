@@ -43,11 +43,12 @@ PORT = 47820
 URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
-PAGES = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"),
-         "/player": ("player.html", "text/html; charset=utf-8"),
-         "/soundboard.js": ("soundboard.js", "text/javascript; charset=utf-8"),
-         "/soundboard.css": ("soundboard.css", "text/css; charset=utf-8")}
-PAGE_FILES = ("index.html", "soundboard.js", "soundboard.css")  # the window reloads itself when one of these changes
+PAGE_FILES = ("index.html", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
+              "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js")
+PAGE_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
+PAGES = {"/" + name: (name, PAGE_TYPES[Path(name).suffix] + "; charset=utf-8") for name in PAGE_FILES}
+PAGES["/"] = PAGES["/index.html"]
+PAGES["/player"] = ("player.html", "text/html; charset=utf-8")
 MIME = {".woff2": "font/woff2", ".ttf": "font/ttf", ".svg": "image/svg+xml", ".png": "image/png"}
 PLAYER_TITLE = "Sound Modes Player"
 PLAYER_HOLD = 15  # seconds the live sound mode stays paused after the player's last "still playing"
@@ -199,16 +200,39 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def code_version(path):
-    """Fingerprint of one of the app's own files, to notice when it has been updated on disk."""
+_code_cache = {}
+
+
+def code_version(path, stat=None):
+    """Reuse fingerprints until the file changes. Recheck preserved timestamps once a minute."""
     try:
-        return hashlib.sha1(path.read_bytes()).hexdigest()[:12]
+        stat = stat or path.stat()
+        stamp = stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
+        now = time.monotonic()
+        entry = _code_cache.get(path)
+        if entry and entry[0] == stamp and 0 <= now - entry[1] < 60:
+            return entry[2]
+        version = hashlib.sha1(path.read_bytes()).hexdigest()[:12]
+        _code_cache[path] = stamp, now, version
+        return version
     except OSError:
+        _code_cache.pop(path, None)
         return None
 
 
+def app_versions(names):
+    """On Windows a single directory enumeration supplies metadata for every app file."""
+    try:
+        with os.scandir(APP_DIR) as files:
+            versions = {entry.name: code_version(APP_DIR / entry.name, entry.stat())
+                        for entry in files if entry.name in names}
+    except OSError:
+        versions = {name: code_version(APP_DIR / name) for name in names}
+    return "|".join(versions.get(name) or "-" for name in names)
+
+
 def page_version():
-    return "|".join(code_version(APP_DIR / name) or "-" for name in PAGE_FILES)
+    return hashlib.sha1(app_versions(PAGE_FILES).encode()).hexdigest()[:16]
 
 
 def diagnostics():
@@ -299,6 +323,8 @@ def endpoints(key):
             try:
                 with winreg.OpenKey(root, guid) as dk:
                     state = winreg.QueryValueEx(dk, "DeviceState")[0]
+                if state != 1:  # don't query formats for disconnected endpoints
+                    continue
                 with winreg.OpenKey(root, guid + r"\Properties") as pk:
                     name = winreg.QueryValueEx(pk, PKEY_ENDPOINT_NAME)[0]
                     adapter = winreg.QueryValueEx(pk, PKEY_ADAPTER_NAME)[0]
@@ -309,8 +335,6 @@ def endpoints(key):
                     except (OSError, TypeError, struct.error):
                         channels, rate = None, None
             except OSError:
-                continue
-            if state != 1:  # 1 = active (plugged in and enabled)
                 continue
             gid = guid.lower()
             devices.append({"id": gid, "name": name, "adapter": re.sub(r"^\d+-\s*", "", adapter),
@@ -385,7 +409,8 @@ class Monitor:
         self.retry_at = 0
         self.outputs = []
         self.outputs_at = None    # when the outputs were last listed (None = never). Timers here use the
-        self.listing = False      # monotonic clock: setting the PC's clock can't stall a retry or a refresh
+        self.output_generation = 0
+        self.listing = threading.Lock()  # one native enumeration even when multiple windows open
         self.lock = threading.Lock()
 
     def settings(self):
@@ -395,13 +420,20 @@ class Monitor:
         """The outputs Windows has right now. Asking Windows means starting MicMonitor.exe, so the answer is
         cached and refreshed in the background: nothing that holds the settings ever waits for it (only the
         very first call does, once)."""
+        if not MONITOR_EXE.exists():
+            return self.outputs
         first = self.outputs_at is None
-        if (first or time.monotonic() - self.outputs_at > max_age) and MONITOR_EXE.exists():
-            if first:
+        if (first or time.monotonic() - self.outputs_at > max_age) and self.listing.acquire(blocking=first):
+            if first and self.outputs_at is not None:  # finished while waiting for the first result
+                self.listing.release()
+            elif first:
                 self._list()
-            elif not self.listing:
-                self.listing = True
-                threading.Thread(target=self._list, daemon=True, name="list-outputs").start()
+            else:
+                try:
+                    threading.Thread(target=self._list, daemon=True, name="list-outputs").start()
+                except RuntimeError:
+                    self.listing.release()
+                    raise
         return self.outputs
 
     def _list(self):
@@ -410,12 +442,15 @@ class Monitor:
                                  creationflags=NO_WINDOW).stdout
             found = json.loads(out)
             if isinstance(found, list):
-                self.outputs = [o for o in found if isinstance(o, dict) and isinstance(o.get("id"), str)]
+                outputs = [o for o in found if isinstance(o, dict) and isinstance(o.get("id"), str)]
+                if self.outputs != outputs:
+                    self.outputs = outputs
+                    self.output_generation += 1
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             log(f"couldn't list outputs: {e}")
         finally:
             self.outputs_at = time.monotonic()
-            self.listing = False
+            self.listing.release()
 
     def target(self, capture_guid):
         """What the process should run with right now: (capture id, output id, exclusive)."""
@@ -511,11 +546,15 @@ class Monitor:
             self.on = False
             self._stop()
 
+    def activity(self):
+        proc = self.proc
+        running = proc is not None and proc.poll() is None
+        return {"on": self.on, "running": running, "status": self.status if running else {},
+                "error": self.error if self.on else None}
+
     def public(self):
-        running = self.proc is not None and self.proc.poll() is None
-        return {"on": self.on, "running": running, "output": self.output, "volume": self.volume, "mode": self.mode,
-                "outputs": [{k: o.get(k) for k in ("id", "name", "default", "comms")} for o in self.outputs],
-                "status": self.status if running else {}, "error": self.error if self.on else None}
+        return {**self.activity(), **self.settings(),
+                "outputs": [{k: o.get(k) for k in ("id", "name", "default", "comms")} for o in self.outputs]}
 
 
 class TrayIcon:
@@ -532,7 +571,8 @@ class TrayIcon:
         self.gave_up = False
 
     def alive(self):
-        return self.proc is not None and self.proc.poll() is None
+        proc = self.proc
+        return proc is not None and proc.poll() is None
 
     def problem(self):
         """In words, why there is no tray icon although there should be one (None when all is well)."""
@@ -708,6 +748,51 @@ class WatchedLock:
         return "".join(traceback.format_stack(frame)) if frame else "(unknown)"
 
 
+class RegistrySignal:
+    """Read-only Windows notifications. A missing/inaccessible key falls back to periodic scans."""
+
+    def __init__(self, path):
+        self.key = self.event = None
+        try:
+            self.key = winreg.OpenKey(HKLM, path, 0, winreg.KEY_NOTIFY)
+            self.kernel = ctypes.WinDLL("kernel32")
+            self.kernel.CreateEventW.restype = ctypes.c_void_p
+            self.notify = ctypes.WinDLL("advapi32").RegNotifyChangeKeyValue
+            handle = self.kernel.CreateEventW(None, False, False, None)  # auto-reset
+            if not handle:
+                raise OSError("could not create endpoint event")
+            self.event = ctypes.c_void_p(handle)
+            self.arm()
+        except (OSError, AttributeError):
+            self.close()
+
+    def arm(self):
+        # Watch the subtree for key creation/deletion and value writes. The same watchdog
+        # thread owns the asynchronous notification and rearms it before reading the devices.
+        if self.notify(ctypes.c_void_p(int(self.key)), True, 0x01 | 0x04, self.event, True):
+            self.close()
+
+    def changed(self):
+        if not self.event:
+            return None
+        result = self.kernel.WaitForSingleObject(self.event, 0)
+        if result == 258:  # WAIT_TIMEOUT
+            return False
+        if result != 0:
+            self.close()
+            return None
+        self.arm()
+        return True
+
+    def close(self):
+        if self.key is not None:
+            self.key.Close()
+            self.key = None
+        if self.event:
+            self.kernel.CloseHandle(self.event)
+            self.event = None
+
+
 class MicControl:
     def __init__(self):
         self.lock = WatchedLock()
@@ -763,6 +848,10 @@ class MicControl:
         self.install_dir, self.config_dir = apo_paths()
         self.devices = []
         self.last_ping = None
+        self.last_window = None  # a tray ping alone does not need an active device browser
+        self.last_player = None
+        self._generation = int.from_bytes(os.urandom(8), "big")  # different even after an engine restart
+        self._environment = None
         self.closing_at = None
         self.restart_requested = False
         self.update_problem = None  # why updated code on disk was not switched to (shown in the window)
@@ -771,9 +860,28 @@ class MicControl:
         self.refresh_devices()
 
     # ----- devices -------------------------------------------------------
+    def poll_devices(self, now, changed):
+        """A hotplug wakes the next watchdog tick. Recheck periodically even if Windows misses one."""
+        active = self.last_window is not None and now - self.last_window < 12
+        interval = 3 if active and changed is None else 15
+        if not changed and 0 <= now - self._last_scan < interval:
+            return
+        previous = self.outputs
+        self.refresh_devices()
+        if active:
+            self._environment = self.connection_state()
+        if active or self.monitor.on:
+            # The native helper also reports the Windows default and chat roles. Check those
+            # occasionally even when the list itself is stable, and immediately on replug.
+            max_age = 3 if changed else 10
+            self.monitor.list_outputs(max_age=0 if self.outputs != previous else max_age)
+
     def refresh_devices(self):
-        self.devices = capture_devices()
-        self.outputs = playback_devices()
+        devices, outputs = capture_devices(), playback_devices()
+        self._last_scan = time.monotonic()
+        if devices != self.devices or outputs != self.outputs:
+            self.devices, self.outputs = devices, outputs
+            self._generation += 1
         previous = self.device_info
         if not self.device_id and self.devices:
             self.device_id = self.devices[0]["id"]  # first run: pick the Focusrite (sorted first)
@@ -1122,6 +1230,7 @@ class MicControl:
                 + (f"; switching {pid} off" if pid and pid not in self.crashed else ""))
             if pid and pid not in self.crashed:
                 self.crashed[pid] = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
+                self._generation += 1  # remains disabled even when saving fails
                 self.lib.disabled = set(self.crashed)
                 self.last_text = None  # rewrite without it
                 self.write_mic(now=True)
@@ -1170,6 +1279,7 @@ class MicControl:
         keep_history()
         text = json.dumps(data, indent=1)
         write_atomic(STATE_FILE, text, durable=True)
+        self._generation += 1
         keep_backup(text)
 
     def save_changes(self, **changes):
@@ -1276,34 +1386,71 @@ class MicControl:
                 self.write_sound()
 
     # ----- API -------------------------------------------------------------
+    def connection_state(self):
+        """Occasional external checks, never run by a ping."""
+        def restart_needed(device):
+            changed = key_mtime(device["apoKey"]) if device and device["apo"] else None
+            return changed is not None and changed > boot_time()
+
+        return (restart_needed(self.device()), tuple(map(restart_needed, self.outputs)),
+                autostart_enabled(), self.is_hooked(), self.plugins_ok(), self.sound_plugins_ok(),
+                tray.problem() if use_tray else None)
+
+    def revision(self):
+        # Saves, previews and device changes advance the generation. The remaining independent
+        # switches can change without saving. Live monitor counters travel in each ping instead.
+        return format(hash((self._generation, self._environment, self.notice, self.update_problem,
+                            self.error, self.bypass, self.held, self.sound, self.sound_crash,
+                            self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
+                            self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
+                            tray.alive(), tray.gave_up, self.monitor.on, self.monitor.output_generation)), "x")
+
+    def ping(self, window=False, player=False):
+        self.last_ping = time.monotonic()
+        if window:
+            self.last_window = self.last_ping
+        if player:
+            self.last_player = self.last_ping
+        return {"ok": True, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
+                "muted": bool(self.current["mute"]), "guitarOn": self.current["route"] == "guitar",
+                "guitarMute": self.current["guitar"]["mute"], "tray": tray.alive(),
+                "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
+                "soundMode": self.sound, "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
+                "muteHotkey": self.mute_hotkey, "hotkeyOk": self.hotkey_ok, "monitor": self.monitor.activity()}
+
+    def window_closed(self, now):
+        # A hidden player checks in every 45 seconds. Closing the mixer must not shut it down
+        # before the next heartbeat, even without a tray icon or active playback.
+        player_active = self.last_player is not None and now - self.last_player < 90
+        return (self.closing_at is not None and now - self.closing_at > 4
+                and (self.last_ping or 0) < self.closing_at and not player_active)
+
     def snapshot(self, refresh=False):
         if refresh:
             self.refresh_devices()
-            self.monitor.list_outputs(max_age=3)
+            self.monitor.list_outputs()
         dev = self.device()
-        restart_needed = False
-        if dev and dev["apo"]:
-            changed = key_mtime(dev["apoKey"])
-            restart_needed = changed is not None and changed > boot_time()
+        self._environment = self.connection_state()
+        restart_needed, output_restarts, autostart, hooked, plugins, sound_plugins, tray_problem = self._environment
         presets = [{"name": n, "builtin": True, "settings": s} for n, s in self.builtin.items()]
         presets += [{"name": n, "builtin": False, "settings": s} for n, s in sorted(self.presets.items())]
         gpresets = [{"name": n, "builtin": True, "settings": g} for n, g in self.builtin_guitar.items()]
         gpresets += [{"name": n, "builtin": False, "settings": g} for n, g in sorted(self.guitar_presets.items())]
         outputs = []
-        for o in self.outputs:
-            changed = key_mtime(o["apoKey"]) if o["apo"] else None
+        for o, restart in zip(self.outputs, output_restarts):
             outputs.append({"id": o["id"], "name": o["name"], "adapter": o["adapter"], "apo": o["apo"],
-                            "channels": o["channels"], "restartNeeded": changed is not None and changed > boot_time()})
+                            "channels": o["channels"], "restartNeeded": restart})
         return {
+            "revision": self.revision(),
             "engine": self.engine_version,
             "notice": self.notice,
             "hotkeys": {"mute": self.mute_hotkey, "ok": self.hotkey_ok, "tray": tray.alive()},
-            "trayProblem": tray.problem() if use_tray else None,
+            "trayProblem": tray_problem,
             "updateProblem": self.update_problem,
             "level": self.level,
             "levelTarget": chain.LEVEL_TARGET,
             "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs, "crash": self.sound_crash,
-                      "latency": chain.sound_latency_ms(self.lib, self.sound), "plugins": self.sound_plugins_ok()},
+                      "latency": chain.sound_latency_ms(self.lib, self.sound), "plugins": sound_plugins},
             "page": page_version(),
             "current": self.current,
             "applied": self.applied,
@@ -1312,7 +1459,7 @@ class MicControl:
             "latency": 0 if self.bypass else chain.chain_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
             "guitarLatency": 0 if self.bypass else chain.guitar_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
             "monitor": self.monitor.public(),
-            "autostart": autostart_enabled(),
+            "autostart": autostart,
             "crashGuard": [{"id": pid, "name": self.lib.plugins[pid]["name"], "when": when} for pid, when in self.crashed.items()],
             "tray": tray.alive(),
             "presets": presets,
@@ -1323,9 +1470,9 @@ class MicControl:
                 "installed": self.config_dir is not None,
                 "onDevice": bool(dev and dev["apo"]),
                 "restartNeeded": restart_needed,
-                "hooked": self.is_hooked(),
+                "hooked": hooked,
                 "detached": self.detached,
-                "plugins": self.plugins_ok(),
+                "plugins": plugins,
                 "missingPlugins": sorted(({p["file"] for p in self.lib.plugins.values()} | {chain.GATE_DLL, chain.COMP_DLL}) - self.lib.files),
                 "error": self.error,
             },
@@ -1351,6 +1498,8 @@ class MicControl:
                 if "guitar" in (new["route"], self.current["route"]):
                     new["route"] = self.current["route"]
                 new["guitar"]["on"] = new["route"] == "guitar"
+                if new != self.current:
+                    self._generation += 1
                 self.current = new
                 self.bypass, self.level_hold = False, None
                 self.write_mic()
@@ -1366,6 +1515,8 @@ class MicControl:
             elif path in ("/api/revert", "/api/bypass"):
                 before = self.current, self.bypass, self.level_hold
                 if path == "/api/revert":
+                    if self.current != self.applied:
+                        self._generation += 1
                     self.current = copy.deepcopy(self.applied)
                     self.bypass, self.level_hold = False, None
                 else:
@@ -1541,6 +1692,7 @@ class MicControl:
                 pid = body.get("id")
                 if pid in self.crashed:
                     del self.crashed[pid]
+                    self._generation += 1
                     self.lib.disabled = set(self.crashed)
                     self.write_mic(now=True)
                     self.save()
@@ -1564,6 +1716,7 @@ class MicControl:
                 return {"ok": True}
             elif path == "/api/autostart":
                 set_autostart(bool(body.get("on")))
+                self._generation += 1
                 return {"autostart": autostart_enabled()}
             else:
                 return None
@@ -1582,15 +1735,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, payload, ctype="application/json", cache=False, headers=None):
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self._headers(code, ctype, len(data), cache, headers)
+        self.wfile.write(data)
+
+    def _headers(self, code, ctype, length, cache, headers=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(data)
+
+    def _stream_clip(self, path, versioned):
+        """Pin the opened render and cap each simultaneous FLAC transfer to a 64 KiB buffer."""
+        try:
+            stream = path.open("rb")
+        except FileNotFoundError:
+            return self._send(404, {"error": "not found"})
+        with stream:
+            self._headers(200, "audio/flac", os.fstat(stream.fileno()).st_size, versioned)
+            try:
+                shutil.copyfileobj(stream, self.wfile, length=64 * 1024)
+            except OSError:
+                # A second response after headers would corrupt the FLAC. Close the connection
+                # instead so a short transfer is detected by its declared Content-Length.
+                self.close_connection = True
 
     def _trusted(self):
         # Only answer our own page: blocks other websites and DNS-rebinding tricks.
@@ -1618,21 +1789,21 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype = PAGES[path]
             return self._send(200, (APP_DIR / name).read_bytes(), ctype)
         if path == "/api/ping":
-            app.last_ping = time.monotonic()
-            # the window reloads itself when either version changes
-            m = app.monitor.public()
-            return self._send(200, {"ok": True, "engine": app.engine_version, "page": page_version(),
-                                    "muted": bool(app.current["mute"]), "tray": tray.alive(), "soundMode": app.sound, "soundHeld": app.held,
-                                    "apoError": app.error, "bypass": app.bypass,
-                                    "muteHotkey": app.mute_hotkey, "hotkeyOk": app.hotkey_ok,
-                                    "monitor": {k: m[k] for k in ("on", "running", "status", "error")}})
+            query = parse_qs(url.query)
+            return self._send(200, app.ping(window=query.get("window") == ["1"], player=query.get("player") == ["1"]))
         if path == "/api/state":
             with app.lock:
-                state = app.snapshot(refresh=True)
+                app.last_window = time.monotonic()
+                # Preserve explicit refreshes but merge an initial load with a just-completed scan.
+                if not 0 <= app.last_window - app._last_scan < 0.5:
+                    app.refresh_devices()
+                app.monitor.list_outputs()
+                state = app.snapshot()
             return self._send(200, state)  # sent after the lock is released: a slow reader can't hold the settings
         if path == "/api/soundboard/state":
             return self._send(200, board.snapshot(refresh="refresh=1" in url.query))
         if path == "/api/player/state":
+            app.last_player = time.monotonic()
             return self._send(200, players.state())
         if path == "/api/catalog":
             return self._send(200, app.lib.public())
@@ -1649,8 +1820,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"lockHeld": app.lock.locked(), "threads": dump})
         m = re.match(r"^/player/clip/([0-9a-f]{12})/([a-z]+)\.flac$", path)
         if m:
-            f = players.file(m.group(1), m.group(2))
-            return self._send(200, f.read_bytes(), "audio/flac", cache=True) if f else self._send(404, {"error": "not found"})
+            revision = parse_qs(url.query, keep_blank_values=True).get("rev", [None])[0]
+            f = players.file(m.group(1), m.group(2), revision)
+            return self._stream_clip(f, bool(revision)) if f else self._send(404, {"error": "not found"})
         for prefix, folder in STATIC.items():
             if path.startswith(prefix):
                 f = folder / Path(path[len(prefix):]).name  # no folders, no ".."
@@ -1705,7 +1877,8 @@ use_tray = False
 
 
 def current_engine_version():
-    return "|".join(code_version(p) or "-" for p in (CODE_FILES[0], CODE_FILES[2], CODE_FILES[3], *SOUNDBOARD_FILES))
+    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name)
+    return app_versions(names) + "|" + (code_version(SOUNDBOARD_FILES[1]) or "-")
 
 
 class UpdateWatch:
@@ -1781,7 +1954,20 @@ def selfcheck():
     board.close()
 
 
-def watchdog():
+def watch_windows_devices():
+    # The thread that arms a Windows registry notification must stay alive to receive it.
+    signals = []
+    try:
+        if not APO_CONFIG_OVERRIDE and not os.environ.get("MICCONTROL_HOME"):
+            for path in (CAPTURE_KEY, RENDER_KEY, APO_KEY):
+                signals.append(RegistrySignal(path))
+        watchdog(signals)
+    finally:
+        for signal in signals:
+            signal.close()
+
+
+def watchdog(signals=()):
     """Shut down once the window is gone (closed, or silent for a long time), and restart into the new
     code when it has been updated - once its files have settled and it has shown that it starts, right away
     if nothing is unapplied, otherwise when asked."""
@@ -1805,15 +1991,16 @@ def watchdog():
                 tray.keep()
             # Don't exit while a replacement tray icon is starting or a player window is listening.
             background = tray.alive() or (use_tray and not tray.problem() and tray.failures > 0) or app.held
-            closed = app.closing_at and now - app.closing_at > 4 and (app.last_ping or 0) < app.closing_at and not background
             silent = app.last_ping and now - app.last_ping > 180 and not background
             app.monitor.sync(app.device_id)
+            closed = not background and app.window_closed(now)
             # reading the Windows crash log can take a moment: do it before taking the settings lock
             crashes = app.find_crashes() if ticks % CRASH_CHECK_EVERY == 0 else []
             if app.lock.acquire(timeout=5):
                 try:
-                    if ticks % 15 == 0:
-                        app.refresh_devices()  # also with the window closed: the monitor and mic.txt follow a replugged mic
+                    events = [signal.changed() for signal in signals]
+                    changed = True if any(events) else None if not events or None in events else False
+                    app.poll_devices(now, changed)
                     if ticks % 5 == 0:
                         app.heal()
                     if crashes:
@@ -1834,6 +2021,7 @@ def watchdog():
                     app.update_problem = None
                     # During preflight another app window can start editing, or the update can change again.
                     with app.lock:
+                        _code_cache.clear()  # revalidate the actual contents before handing over
                         restart = (not app.quit_requested and current_engine_version() == version
                                    and (app.restart_requested or (app.current == app.applied and not app.bypass and not app.held)))
         except Exception:  # noqa: BLE001 - the watchdog must outlive anything: it repairs, restarts and quits
@@ -2008,7 +2196,7 @@ def main():
     use_tray = ("--port" not in sys.argv or "--tray" in sys.argv) and "--no-tray" not in sys.argv
     if use_tray:
         tray.keep()
-    threading.Thread(target=watchdog, daemon=True).start()
+    threading.Thread(target=watch_windows_devices, daemon=True, name="watchdog").start()
     threading.Thread(target=stall_guard, daemon=True).start()
     if "--no-window" not in sys.argv:
         open_window("player" if "--player" in sys.argv else "")

@@ -12,27 +12,47 @@ async function check(page) {
   page.on('pageerror', e => errors.push(e.message));
   const css = fs.readFileSync(path.join(root, 'index.html'), 'utf8').match(/<style>[\s\S]+?<\/style>/)[0];
   const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/soundboard.css">' + css
-    + '<div class="app"><div class="rail"></div><main class="main"><div class="scroll">'
+    + '<link rel="stylesheet" href="/studio.css"><div class="app"><div class="rail"></div><main class="main"><div class="scroll">'
     + '<section class="page on" data-page="soundboard"></section></div></main></div><script src="/soundboard.js"></script>';
   const fx = {volume:.7,pitch:0,robot:0,echo:0,reverb:0,drive:0,telephone:false};
   const state = {
-    clips:['Bell','Pop'].map((name,i) => ({name,id:String(i+1),start:0,end:1,duration:1,fx})),
+    revision:'1', clips:['Bell','Pop'].map((name,i) => ({name,id:String(i+1),start:0,end:1,duration:1,fx})),
     status:{playing:[],recording:false,route:true,mic:true},pendingRecording:false,micFxId:'2',
     devices:{inputs:[],outputs:[{id:'speaker',name:'Speakers'}]}, listenOutput:'unplugged',listen:true
   };
-  let releasePlay, plays=0, stops=0, blockPlay=false;
+  let releasePlay, plays=0, stops=0, blockPlay=false, updates=0, polls=0;
+  const waveforms=[];
+  const envelope=Buffer.alloc(1000);
+  for(let i=200;i<800;i++)envelope[i]=Math.round(60+150*Math.abs(Math.sin(i*.12)*Math.cos(i*.013)));
   await page.route('**/*', async route => {
     const req=route.request(), url=new URL(req.url());
     if(url.hostname!=='soundboard.test')return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
-    if(['/fonts/Lexend.ttf','/fonts/LexendExa.ttf','/soundboard.css','/soundboard.js'].includes(url.pathname))
+    if(['/fonts/Lexend.ttf','/fonts/LexendExa.ttf','/soundboard.css','/studio.css','/soundboard.js'].includes(url.pathname))
       return route.fulfill({path:path.join(root,url.pathname)});
+    if(url.pathname.endsWith('/import')){
+      const name=url.searchParams.get('name').replace(/\.wav$/,'');
+      state.clips.push({name,id:String(state.clips.length+1),start:0,end:1,duration:1,fx});
+      state.revision='imported-'+state.clips.length;
+      return route.fulfill({json:state});
+    }
     const data=req.postDataJSON() || {};
     switch(url.pathname.split('/').at(-1)){
       case 'state':break;
+      case 'waveform':
+        waveforms.push(data.id);
+        if(data.id==='2')return route.fulfill({status:400,json:{error:'No decoder'}});
+        return route.fulfill({json:{id:data.id,peaks:envelope.toString('base64'),peakDb:-4.2}});
+      case 'poll':
+        polls++;
+        if(data.revision===state.revision){
+          const {revision,status,pendingRecording,micFxId}=state;
+          return route.fulfill({json:{revision,status,pendingRecording,micFxId}});
+        }
+        break;
       case 'listen':state.listenOutput=data.output;state.listen=data.on;break;
       case 'micfx':state.micFxId=data.id;break;
-      case 'update':Object.assign(state.clips.find(c=>c.id===data.id),data);break;
+      case 'update':updates++;state.revision=String(+state.revision+1);Object.assign(state.clips.find(c=>c.id===data.id),data);break;
       case 'stop':stops++;state.status.playing=[];break;
       case 'play':
         plays++;
@@ -47,6 +67,9 @@ async function check(page) {
   await page.goto('http://soundboard.test/');
   await $('#sbName').waitFor();
   assert.equal(await $('#sbName').inputValue(),'Pop');
+  await $('#sbWaveNotice').filter({hasText:'Waveform unavailable'}).waitFor();
+  assert.equal(await $('#sbCutSilence').isDisabled(),true);
+  assert.equal(await $('#sbStart').isEnabled(),true);
   assert.equal(await $('#sbMicFx').isChecked(),true);
   await $('[data-edit="2"]').click();await idle();
   assert.equal(state.micFxId,'2','Reselecting the same pad should preserve live mic effects');
@@ -62,6 +85,41 @@ async function check(page) {
   await page.waitForFunction(()=>document.querySelector('#sbSaveState').textContent==='Saved');
   assert.equal(await $('#sbName').inputValue(),'Clip');
   assert.equal(state.clips[0].name,'Clip');
+  // Trim against the real positions of a known envelope.
+  const saved=()=>page.waitForFunction(()=>document.querySelector('#sbSaveState').textContent==='Saved');
+  const stablePad=await $('[data-play="1"]').elementHandle();
+  assert.equal(await $('#sbPeak').textContent(),'-4.2 dBFS');
+  await $('#sbCutSilence').click();await saved();
+  assert.equal(state.clips[0].start,.185);
+  assert.equal(state.clips[0].end,.815);
+  await $('#sbZoom').click();
+  assert.equal(await $('#sbZoom').getAttribute('aria-pressed'),'true');
+  await $('#sbIn').press('Shift+ArrowRight');await saved();
+  assert.equal(state.clips[0].start,.186);
+  assert.equal(await $('#sbIn').getAttribute('aria-valuetext'),'0.186 seconds');
+  await $('#sbOut').press('ArrowLeft');await saved();
+  assert.equal(state.clips[0].end,.805);
+  await $('#sbUndoTrim').click();await saved();
+  assert.equal(state.clips[0].end,.815);
+  await $('#sbZoom').click();
+  await $('#sbWave').scrollIntoViewIfNeeded();
+  const rect=await $('#sbWave').boundingBox();
+  const point=async x=>page.mouse.move(rect.x+x*rect.width,rect.y+35);
+  const count=updates;
+  await point(.186);await page.mouse.down();await point(.333);
+  assert.equal(updates,count,'Moving a boundary must not issue native updates');
+  await page.mouse.up();await saved();
+  assert.ok(Math.abs(state.clips[0].start-.333)<.005);
+  assert.equal(updates,count+1);
+  const length=state.clips[0].end-state.clips[0].start;
+  await point(.5);await page.mouse.down();await point(.6);await page.mouse.up();await saved();
+  assert.ok(Math.abs(state.clips[0].end-state.clips[0].start-length)<.001);
+  assert.ok(Math.abs(state.clips[0].start-.433)<.005);
+  await $('#sbFull').click();await saved();
+  assert.equal(state.clips[0].start,0);assert.equal(state.clips[0].end,1);
+  await point(.73);await page.mouse.down();await point(.26);await page.mouse.up();await saved();
+  assert.ok(Math.abs(state.clips[0].start-.26)<.005 && Math.abs(state.clips[0].end-.73)<.005);
+  assert.ok(await stablePad.evaluate(el=>el.isConnected),'Edits should reuse existing pad controls');
   await $('#sbStart').fill('0.28');await $('#sbStart').press('Tab');
   await $('#sbEnd').fill('0.29');await $('#sbEnd').press('Tab');
   await page.waitForFunction(()=>document.querySelector('[data-play="1"] small').textContent==='0.01s');
@@ -70,7 +128,7 @@ async function check(page) {
   await page.waitForFunction(()=>document.querySelector('#sbSaveState').textContent==='Saved');
   assert.equal(await $('[data-preset="Deep"]').getAttribute('aria-pressed'),'true');
   assert.equal(await $('#sbFx-pitch').inputValue(),'-5');
-  state.clips[0].fx.pitch=7;
+  state.clips[0].fx.pitch=7;state.revision='external';
   await page.waitForFunction(()=>document.querySelector('#sbFx-pitch').value==='7');
   assert.equal(await $('[data-preset="Chipmunk"]').getAttribute('aria-pressed'),'true');
   await $('#sbListen').click();await idle();
@@ -89,10 +147,32 @@ async function check(page) {
   assert.equal(stops,3,'The delayed play must also be stopped');
   assert.deepEqual(state.status.playing,[]);
   assert.equal(await $('.sb-pad.playing').count(),0);
-  for(const width of [320,390,760,1320]){
+  for(const width of [320,390,760,1001,1101,1320]){
     await page.setViewportSize({width,height:880});
     assert.ok(await $('.scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Overflow at '+width);
   }
+  const decodedBefore=waveforms.length;
+  await $('#sbFile').setInputFiles(['first','second','third'].map(name=>({
+    name:name+'.wav',mimeType:'audio/wav',buffer:Buffer.from('mock audio')
+  })));
+  await $('#sbNotice').filter({hasText:'Added 3 sounds.'}).waitFor();
+  await $('#sbPeak').filter({hasText:'-4.2'}).waitFor();
+  assert.equal(await $('#sbName').inputValue(),'third');
+  assert.deepEqual(waveforms.slice(decodedBefore),['5'],'Only the final selected import needs decoding');
+  state.clips.push(...Array.from({length:95},(_,i)=>({
+    id:String(i+6),name:'Sample '+i,start:0,end:1,duration:1,fx
+  })));
+  state.revision='full-board';
+  await page.waitForFunction(()=>document.querySelectorAll('.sb-pad').length===100);
+  await $('#sbSearch').fill('Sample 9');
+  assert.equal(await $('.sb-pad').count(),6);
+  await $('#sbSearch').fill('');
+  assert.equal(await $('.sb-pad').count(),100);
+  assert.ok(polls>0);
+  await $('.page').evaluate(el=>el.classList.remove('on'));
+  const oldPolls=polls;
+  await page.waitForTimeout(2150);
+  assert.equal(polls,oldPolls,'Hidden pages should not poll the soundboard');
   assert.deepEqual(errors,[]);
 }
 

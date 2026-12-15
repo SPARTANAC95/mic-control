@@ -6,15 +6,14 @@
 <title>Sound Modes Player</title>
 <style>
   @font-face { font-family: "Lexend"; src: url("/fonts/Lexend.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
-  @font-face { font-family: "Lexend Exa"; src: url("/fonts/LexendExa.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
   :root {
-    --bg: #000; --rail: #0b0b0b; --card: #131313; --card-2: #1a1a1a; --line: #232323; --line-2: #2f2f2f;
-    --text: #fff; --muted: #b7b7b7; --dim: #8e8e8e; --faint: #555;
-    --yellow: #ffdd00; --red: #ff2643; --green: #00ea95;
-    --radius: 10px; --ease: cubic-bezier(.2, .8, .2, 1);
+    --bg: #0b0e13; --rail: #10141b; --card: #151a21; --card-2: #1c222d; --line: #272e3a; --line-2: #343e4d;
+    --text: #f5f7ff; --muted: #bdc6d5; --dim: #9ca8bc; --faint: #738198;
+    --yellow: #efc478; --red: #ff7184; --green: #63dfce; --accent: #a5adff;
+    --radius: 13px; --ease: cubic-bezier(.2, .8, .2, 1);
     --font: "Lexend", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    --title: "Lexend Exa", "Lexend", "Segoe UI", sans-serif;
     color-scheme: dark;
+    scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -22,19 +21,21 @@
   body { background: var(--bg); color: var(--text); font: 400 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
   button, input { font: inherit; color: inherit; }
   button { cursor: pointer; }
-  :focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .app { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100vh; }
   aside { background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   .brand { padding: 22px 20px 14px; }
-  .brand h1 { font: 500 17px/1.2 var(--title); letter-spacing: .4px; margin: 0; }
-  .brand p { margin: 4px 0 0; color: var(--dim); font-size: 12.5px; }
+  .brand h1 { display:flex; align-items:center; gap:10px; font:600 17px/1.2 var(--font); letter-spacing:-.5px; margin:0; }
+  .brand svg { padding:5px; width:34px; height:34px; border-radius:10px; background:var(--accent); color:#15182a; flex-shrink:0; }
+  .brand p { margin: 12px 0 0; line-height:1.6; color: var(--dim); font-size: 12.5px; }
   .clips { flex: 1; overflow: auto; padding: 4px 10px 10px; display: grid; gap: 4px; align-content: start; }
   .clips { grid-template-columns: minmax(0, 1fr); }
   .clip-row { position: relative; border-radius: 8px; }
   .clip { width: 100%; min-width: 0; text-align: left; border: 0; background: none; border-radius: 8px; padding: 10px 40px 10px 12px; display: grid; gap: 2px; color: var(--muted); transition: background .15s; }
-  .clip-row:hover { background: #161616; }
-  .clip[aria-current="true"] { background: var(--card-2); color: var(--text); }
+  .clip-row:hover { background: var(--card); }
+  .clip[aria-current="true"] { background: #252a40; box-shadow: inset 3px 0 var(--accent); }
+  .clip[aria-current="true"] b { color: #d4d9ff; }
   .clip b { font-weight: 500; color: var(--text); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .clip span { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .clip-row .x { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border-radius: 6px; border: 0; background: none; color: var(--dim); display: grid; place-items: center; }
@@ -48,60 +49,73 @@
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; padding: 22px 28px 20px; gap: 14px; }
   .head { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
   .head > div { flex: 1; min-width: 220px; }
-  .head h2 { font: 500 22px/1.2 var(--title); margin: 0; overflow-wrap: anywhere; }
+  .head h2 { font: 500 24px/1.2 var(--font); letter-spacing:-.5px; margin: 0; overflow-wrap: anywhere; }
   .head p { margin: 4px 0 0; color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
   .head .rename { margin-left: 8px; color: var(--muted); background: none; border: none; text-decoration: underline; text-underline-offset: 3px; }
-  .chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 99px; background: #161616; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 99px; background: var(--card); color: var(--muted); font-size: 12.5px; white-space: nowrap; }
   .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
-  .chip.on::before { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .chip.on::before { background: var(--green); }
   .chip.hold::before { background: var(--yellow); box-shadow: 0 0 8px var(--yellow); }
 
   .card { background: var(--card); border-radius: var(--radius); padding: 18px 20px; }
-  .graph { position: relative; height: clamp(164px, 29vh, 260px); flex-shrink: 0; padding: 0; overflow: hidden; cursor: pointer; }
+  .graph { position: relative; height: clamp(164px, 29vh, 260px); flex-shrink: 0; padding: 0; overflow: hidden; touch-action: none; cursor: crosshair; user-select: none; background: #11161e; border: 1px solid var(--line); }
+  .graph .plot { position:absolute; inset:30px 14px 24px 44px; pointer-events:none; }
+  #playhead { position:absolute; width:2px; height:100%; background:var(--green); transform:translateX(-1px); }
+  #playhead::before { content:''; position:absolute; top:-2px; left:-3px; width:8px; height:8px; border-radius:2px; background:var(--green); transform:rotate(45deg); }
+  #region { position:absolute; height:100%; background:#a5adff1a; border-inline:2px solid var(--accent); }
+  #region::before, #region::after { position:absolute; content:''; width:6px; height:16px; border-radius:2px; background:var(--accent); top:calc(50% - 8px); }
+  #region::before { left:-4px; }
+  #region::after { right:-4px; }
   .graph canvas { width: 100%; height: 100%; display: block; }
-  .legend { position: absolute; right: 16px; top: 12px; display: flex; gap: 14px; font-size: 12px; color: var(--dim); pointer-events: none; }
+  .legend { position: absolute; right: 16px; top: 9px; display: flex; gap: 14px; font-size: 12px; color: var(--dim); pointer-events: none; }
   .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
 
   .transport { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 8px; border: 0; background: #262626; color: var(--muted); font-weight: 500; font-size: 13.5px; white-space: nowrap; transition: background .15s, color .15s, transform .1s; }
-  .btn:hover:not(:disabled) { background: #303030; color: var(--text); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 8px; border: 0; background: #232c39; color: var(--muted); font-weight: 500; font-size: 13.5px; white-space: nowrap; transition: background .15s, color .15s, transform .1s; }
+  .btn:hover:not(:disabled) { background: #323c4b; color: var(--text); }
   .btn:active:not(:disabled) { transform: scale(.97); }
   .btn:disabled { opacity: .35; cursor: default; }
-  .btn.white { background: var(--text); color: #000; }
-  .btn.white:hover:not(:disabled) { background: #dcdcdc; color: #000; }
+  .btn.white { background: var(--accent); color: #10152b; }
+  .btn.white:hover:not(:disabled) { background: #c2c8ff; color: #0b1020; }
   .btn.round { width: 46px; height: 46px; border-radius: 50%; padding: 0; }
   .btn svg { width: 18px; height: 18px; }
   .time { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 96px; }
   .grow { flex: 1; }
   .tgl { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; background: none; border: 0; padding: 6px 4px; }
-  .tgl i { width: 34px; height: 19px; border-radius: 99px; background: #3a3a3a; position: relative; transition: background .2s; }
+  .tgl i { width: 34px; height: 19px; border-radius: 99px; background: var(--line-2); position: relative; transition: background .2s; }
   .tgl i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); }
   .tgl[aria-checked="true"] i { background: var(--green); }
-  .tgl[aria-checked="true"] i::after { transform: translateX(15px); }
+  .tgl[aria-checked="true"] i::after { background:#12152a; transform: translateX(15px); }
   .tgl:hover { color: var(--text); }
 
   .modes { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
   .mode { border: 0; border-radius: 10px; background: var(--card-2); padding: 12px 10px; display: grid; gap: 3px; text-align: center; color: var(--muted); transition: background .15s, color .15s, transform .1s; }
-  .mode:hover { background: #232323; color: var(--text); }
+  .mode:hover { background: #2a3340; color: var(--text); }
   .mode:active { transform: scale(.97); }
   .mode b { font-weight: 500; font-size: 14px; color: var(--text); }
   .mode small { font-size: 11px; color: var(--dim); }
-  .mode[aria-pressed="true"] { background: var(--text); }
-  .mode[aria-pressed="true"] b { color: #000; }
-  .mode[aria-pressed="true"] small { color: #444; }
+  .mode[aria-pressed="true"] { background: var(--accent); color:#10152b; }
+  .mode[aria-busy="true"] { outline: 1px dashed var(--green); }
+  .mode[data-previous="true"] { box-shadow: inset 0 0 0 1px #616d9d; }
+  .mode[data-previous="true"] small { color: #c6ccff; }
+  .mode:disabled { opacity:.6; cursor:default; }
+  .mode[aria-pressed="true"] b { color: #12162e; }
+  .mode[aria-pressed="true"] small { color: #2f3455; }
   .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
-  .stat { background: var(--card-2); border-radius: 8px; padding: 12px 14px; }
+  .stat { background: var(--card); border-radius: 8px; padding: 12px 14px; }
   .stat span { display: block; color: var(--dim); font-size: 12px; }
-  .stat b { font-weight: 500; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .stat b { display:block; margin-top:3px; font-weight: 500; font-size: 15px; font-variant-numeric: tabular-nums; }
   .stat em { font-style: normal; color: var(--green); }
-  .hint { color: var(--dim); font-size: 12px; }
-  .hint kbd { font: inherit; color: var(--dim); background: #161616; border-radius: 4px; padding: 1px 6px; }
+  .hint { color: var(--dim); font-size: 12px; margin: 0; line-height: 1.95; }
+  .hint kbd { font: inherit; color: var(--text); background: var(--card-2); border-radius: 4px; padding: 1px 6px; }
   .empty { margin: auto; text-align: center; max-width: 420px; color: var(--dim); }
-  .empty h2 { color: var(--text); font: 500 20px var(--title); margin: 0 0 8px; }
+  .empty h2 { color: var(--text); font: 500 23px var(--font); margin: 0 0 8px; letter-spacing:-.5px; }
+  .empty p { margin:0 auto 18px; line-height:1.65; max-width:370px; }
+  .empty .art { width:min(100%, 240px); margin-bottom:18px; }
 
   dialog { background: var(--card); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 22px 24px; width: min(480px, calc(100vw - 32px)); }
   dialog::backdrop { background: rgba(0,0,0,.7); }
-  dialog h3 { font: 500 17px var(--title); margin: 0 0 6px; }
+  dialog h3 { font: 500 17px var(--font); margin: 0 0 6px; }
   dialog p { color: var(--dim); font-size: 13px; margin: 0 0 14px; }
   .field { display: grid; gap: 6px; margin-bottom: 12px; }
   .field label { color: var(--muted); font-size: 12.5px; }
@@ -114,6 +128,19 @@
   .loadError { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; justify-content: space-between; color: #ffa8af; }
   #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(12px); opacity: 0; transition: .25s var(--ease); background: #1f1f1f; padding: 10px 16px; border-radius: 8px; pointer-events: none; font-size: 13.5px; z-index: 9; max-width: calc(100vw - 40px); }
   #toast.show { opacity: 1; transform: translateX(-50%); }
+  .audition { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:0 0 12px; border-bottom:1px solid var(--line); }
+  .audition .btn { font-size:12.5px; height:32px; gap:6px; padding-inline:10px; }
+  .audition .btn svg { width:16px; height:16px; }
+  .audition .btn[aria-pressed=true] { color:#d4d9ff; background:#30395b; }
+  .audition kbd { font:500 11px var(--font); background:var(--bg); color:var(--muted); border-radius:3px; padding:2px 5px; }
+  .audition .mark { font-variant-numeric:tabular-nums; display:flex; align-items:center; gap:4px; }
+  .audition .mark .btn { background:transparent; padding-inline:6px; color:#c7d1e4; }
+  .audition .mark .btn:hover:not(:disabled) { background:var(--card-2); }
+  .audition .mark span { font-size:12px; }
+  #compare { background:#282f4a; color:#cdd2ff; }
+  #compare:hover:not(:disabled) { background:#364069; }
+  #compare:disabled { background:var(--card-2); }
+  .transport .btn:not(.round) { width:36px; padding:0; }
   @media (max-width: 1170px) { .modes { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   @media (max-width: 900px) {
     .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -129,6 +156,15 @@
     .mode b { font-size: 13px; }
     .transport { gap: 8px; }
     .head > div { min-width: 0; flex-basis: 100%; }
+    .audition { gap:8px; }
+    .audition .grow { display:none; }
+    .audition .mark { order:2; flex-basis:100%; }
+    #compare { margin-left:auto; }
+    .transport .tgl { font-size:12px; }
+    .mode { min-width:0; }
+    .mode b { overflow-wrap:anywhere; }
+    .legend { font-size:11px; gap:8px; right:10px; }
+    .graph { height:170px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::after { transition: none !important; } }
 </style>
@@ -136,18 +172,38 @@
 <body>
 <div class="app">
   <aside>
-    <div class="brand"><h1>Sound Modes Player</h1><p>Hear every mode next to the original, on your own clips.</p></div>
+    <div class="brand"><h1>
+      <svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.3" stroke-linecap="round">
+        <path d="M4 14v4m6-9v14m6-19v24m6-17v10m6-7v4"/>
+      </svg>Sound Modes Player</h1><p>Compare your original mix with six sound modes.</p></div>
     <div class="clips" id="clips"></div>
     <div class="side-foot"><button class="btn white" id="addBtn" style="width:100%">Add a clip</button></div>
   </aside>
   <main id="main">
-    <div class="empty" id="empty" hidden><h2>No clips yet</h2><p>Add a scene from a movie, a game recording or a song. Each Sound mode is rendered with the exact plugins and settings your PC uses.</p><button class="btn white" data-add>Add a clip</button></div>
+    <div class="empty" id="empty" hidden>
+      <svg class="art" viewBox="0 0 240 88" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path stroke="#30384b" d="M2 44H238M30 22H210M30 66H210"/>
+        <rect x="90" y="8" width="80" height="72" fill="#a5adff12"/>
+        <path stroke="#8996b0" stroke-width="1.6" d="M4 55L26 53L36 36L47 45L58 30L68 38L80 65L92 60L102 50L114 38L124 50L137 16L147 46L157 52L169 36L180 55L198 60L213 45L221 55L236 55"/>
+        <path stroke="var(--accent)" stroke-width="2" d="M4 52L26 49L36 33L47 41L58 25L68 32L80 52L92 50L102 41L114 31L124 40L137 23L147 37L157 45L169 30L180 46L198 50L213 37L221 50L236 52"/>
+        <path stroke="var(--accent)" d="M90 8V80M170 8V80"/>
+        <path stroke="var(--green)" stroke-width="2" d="M129 6V80"/>
+        <path fill="var(--green)" d="M129 2L134 7L129 12L124 7Z"/>
+      </svg>
+      <h2>Find the right sound</h2>
+      <p>Choose a passage from a video or song. Loop it and switch between modes at the same volume. Your source file stays untouched.</p>
+      <button class="btn white" data-add>Add a clip</button>
+    </div>
     <div id="view" hidden style="display:contents">
       <div class="head">
         <div><h2 id="clipName"></h2><p><span id="clipSource"></span><button class="rename" id="rename">Rename</button></p></div>
         <span class="chip" id="live"></span>
       </div>
-      <div class="card graph" id="graph" role="slider" tabindex="0" aria-label="Playback position" aria-valuemin="0" aria-valuenow="0"><canvas id="cv"></canvas><div class="legend"><span><i style="background:#888"></i>Original</span><span id="legendNow"><i style="background:#fff"></i>Now playing</span></div></div>
+      <div class="card graph" id="graph" role="slider" tabindex="0" aria-label="Playback position" aria-valuemin="0" aria-valuenow="0" aria-describedby="instructions" title="Click to seek. Drag to loop a section.">
+        <canvas id="cv"></canvas>
+        <div class="plot"><div id="region" hidden></div><div id="playhead"></div></div>
+        <div class="legend"><span><i style="background:#8a99b4"></i>Original</span><span id="legendNow"><i style="background:var(--accent)"></i>Now playing</span></div>
+      </div>
       <div class="transport">
         <button class="btn" id="back" title="Back 5 s (←)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M11 7 6 12l5 5M18 7l-5 5 5 5"/></svg></button>
         <button class="btn white round" id="play" title="Play / pause (Space)"></button>
@@ -158,9 +214,24 @@
         <button class="tgl" id="blindTg" role="switch" aria-checked="false" title="Hides the names in a random order, for a fair listen (B)"><i></i>Blind test</button>
         <button class="btn" id="reveal" hidden>Reveal</button>
       </div>
+      <div class="audition">
+        <button class="btn" id="loop" aria-pressed="false" title="Repeat selection (R)" aria-keyshortcuts="R">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 2 4 4-4 4M19 6H7a4 4 0 0 0-4 4v3m6 9-4-4 4-4m-4 4h12a4 4 0 0 0 4-4v-3"/></svg>Loop
+        </button>
+        <div class="mark">
+          <button class="btn" id="markIn" title="Set loop start at playhead (I)" aria-keyshortcuts="I" aria-label="Set loop start"><kbd>I</kbd><span></span></button>
+          <button class="btn" id="markOut" title="Set loop end at playhead (O)" aria-keyshortcuts="O" aria-label="Set loop end"><kbd>O</kbd><span></span></button>
+          <button class="btn" id="clearLoop" title="Clear loop (Esc)" hidden>Clear</button>
+        </div>
+        <span class="grow"></span>
+        <button class="btn" id="compare" title="Compare with the previous version (A)" aria-keyshortcuts="A"><kbd>A</kbd><span></span></button>
+      </div>
       <div class="modes" id="modes"></div>
       <div class="stats" id="stats" aria-live="polite"></div>
-      <p class="hint"><kbd>Space</kbd> play / pause · <kbd>1</kbd>-<kbd>7</kbd> switch version mid-play · <kbd>←</kbd> <kbd>→</kbd> 5 s · <kbd>L</kbd> match loudness · <kbd>B</kbd> blind test. Click the graph to jump. While this plays, your live Sound mode pauses so nothing is processed twice.</p>
+      <p class="hint" id="instructions">Drag on the graph to loop a passage, or set <kbd>I</kbd> and <kbd>O</kbd> while listening.
+        <kbd>R</kbd> toggles the loop. <kbd>A</kbd> swaps the last two versions.
+        <kbd>Space</kbd> plays or pauses. <kbd>1</kbd>–<kbd>7</kbd> choose a version.
+        Use the arrow keys to skip 5 seconds, <kbd>L</kbd> to match loudness and <kbd>B</kbd> for a blind test.</p>
     </div>
   </main>
 </div>
@@ -205,36 +276,106 @@ const store = { get(k, d) { try { const v = localStorage.getItem('player.' + k);
                 set(k, v) { try { localStorage.setItem('player.' + k, JSON.stringify(v)); } catch {} } };
 match = store.get('match', true) !== false;
 
-// ------------------------------------------------------------------ audio: every version plays at once, only one is heard
+// Keep short comparisons instant, but never allocate seven three-minute stereo
+// buffers at once. Long clips preload the audition pair and switch other modes on demand.
 const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
 const master = ctx.createGain(); master.connect(ctx.destination);
+ctx.suspend().catch(() => {});
 let buffers = {}, nodes = {}, playing = false, startedAt = 0, offset = 0, listenTimer = null;
-let loading = null, loadError = '', starting = false, playSeq = 0;
-const duration = () => buffers.original ? buffers.original.duration : 0;
-const position = () => Math.min(duration(), playing ? Math.max(offset, ctx.currentTime - startedAt) : offset);
+let loading = null, loadError = '', starting = false, playSeq = 0, switching = null;
+let previous = 'movie', pairOnly = false, quietTimer = null;
+const duration = () => buffers[active]?.duration || Object.values(buffers)[0]?.duration || 0;
+const loop = { enabled: false, start: 0, end: 0 };
+const MIN_LOOP = 0.25;
+function positionAt(at) {
+  const seconds = playing ? Math.max(offset, at - startedAt) : offset;
+  if (loop.enabled && seconds >= loop.end) return loop.start + (seconds - loop.end) % (loop.end - loop.start);
+  return Math.min(duration(), seconds);
+}
+const position = () => positionAt(ctx.currentTime);
 function levelGain(v) {
   const vs = clip?.versions || {};
   if (!match || !vs[v] || !vs.original) return 1;
   const diff = vs.original.lufs - vs[v].lufs;
   return Number.isFinite(diff) ? Math.pow(10, diff / 20) : 1;
 }
+
+const cacheLimit = 96 * 1024 * 1024;
+const cache = new Map();
+let cacheSize = 0;
+const audioKey = (c, v) => `${c.id}:${c.revision || ''}:${v}`;
+const bytes = buffer => buffer.length * buffer.numberOfChannels * 4;
+function evict(key) {
+  cacheSize -= bytes(cache.get(key));
+  cache.delete(key);
+}
+function trimCache(extra = 0) {
+  while (cache.size && cacheSize + extra > cacheLimit) evict(cache.keys().next().value);
+}
+async function decode(c, version, signal) {
+  const key = audioKey(c, version);
+  if (cache.has(key)) {
+    const saved = cache.get(key);
+    cache.delete(key); cache.set(key, saved); // most recently played
+    return saved;
+  }
+  const r = await fetch(`/player/clip/${c.id}/${version}.flac?rev=${encodeURIComponent(c.revision || '')}`, { signal });
+  if (!r.ok) throw Error('This version is unavailable. Refresh the library and retry.');
+  const data = await r.arrayBuffer();
+  signal.throwIfAborted();
+  const buffer = await ctx.decodeAudioData(data);
+  signal.throwIfAborted();
+  if (!buffer.length || buffer.duration > c.length + 0.1 || buffer.numberOfChannels > 2)
+    throw Error('Invalid audio format. Add the clip again.');
+  if (!pairOnly && bytes(buffer) <= cacheLimit) {
+    trimCache(bytes(buffer));
+    cache.set(key, buffer); cacheSize += bytes(buffer);
+  }
+  return buffer;
+}
+function checkAlignment(buffer, reference) {
+  if (reference && buffer.length !== reference.length) {
+    for (const v of S.versions) {
+      const key = audioKey(clip, v);
+      if (cache.has(key)) evict(key);
+    }
+    throw Error('These versions differ in length. Add this clip again to align them.');
+  }
+}
+function cancelSwitch() {
+  switching?.controller.abort();
+  switching = null;
+}
 async function loadClip(c) {
-  pause(); offset = 0; buffers = {}; clip = c; loadError = '';
+  pause(); cancelSwitch();
+  offset = 0; buffers = {}; clip = c; loadError = '';
+  loop.enabled = false; loop.start = 0; loop.end = 0;
+  drag = null;
   loading?.abort();
   loading = null;
   if (!c) { render(); return; }
   store.set('clip', c.id);
+  pairOnly = c.length * ctx.sampleRate * 8 * S.versions.length > cacheLimit;
+  if (pairOnly) trimCache(cacheLimit);
   const task = loading = new AbortController();
   const signal = AbortSignal.any([task.signal, AbortSignal.timeout(60000)]);
   render();
   try {
-    const got = await Promise.all(S.versions.map(async (v) => {
-      const r = await fetch(`/player/clip/${c.id}/${v}.flac?rev=${encodeURIComponent(c.revision || '')}`, { signal });
-      if (!r.ok) throw new Error('A version of this clip is missing. Delete it and add it again.');
-      return [v, await ctx.decodeAudioData(await r.arrayBuffer())];
-    }));
+    const todo = pairOnly ? [active, previous] : [...S.versions];
+    const got = {};
+    // Cap concurrent fetch/decode work. A new clip selection aborts both lanes.
+    async function lane() {
+      while (todo.length) {
+        const version = todo.shift();
+        const b = await decode(c, version, signal);
+        checkAlignment(b, Object.values(got)[0]);
+        got[version] = b;
+      }
+    }
+    await Promise.all([lane(), lane()]);
     if (task !== loading) return;
-    buffers = Object.fromEntries(got);
+    buffers = got;
+    loop.end = duration();
   } catch (e) {
     if (task !== loading) return;
     task.abort();
@@ -243,27 +384,38 @@ async function loadClip(c) {
   loading = null;
   render();
 }
+function connectVersion(v, at, from, initialGain) {
+  const src = ctx.createBufferSource(); src.buffer = buffers[v];
+  src.loop = loop.enabled; src.loopStart = loop.start; src.loopEnd = loop.end;
+  const g = ctx.createGain(); g.gain.value = initialGain;
+  src.connect(g).connect(master);
+  nodes[v] = { src, g };
+  // Native completion still releases live mode in a minimized player.
+  src.onended = () => {
+    if (playing && !loop.enabled && v === active && nodes[v]?.src === src) pause(true);
+  };
+  src.start(at, from);
+}
 function startSources() {
-  if (offset >= duration()) offset = 0;
-  const at = ctx.currentTime + 0.06;
+  if (loop.enabled && (offset < loop.start || offset >= loop.end)) offset = loop.start;
+  else if (offset >= duration()) offset = 0;
+  const at = ctx.currentTime + 0.035;
   nodes = {};
-  for (const v of S.versions) {
-    const src = ctx.createBufferSource(); src.buffer = buffers[v];
-    const g = ctx.createGain(); g.gain.value = v === active ? levelGain(v) : 0;
-    src.connect(g).connect(master); src.start(at, offset);
-    nodes[v] = { src, g };
-  }
+  for (const v of Object.keys(buffers)) connectVersion(v, at, offset, v === active ? levelGain(v) : 0);
   startedAt = at - offset; playing = true;
-  const source = nodes.original.src;
-  // Animation frames stop in a background tab. Audio completion still needs to release the live mode.
-  source.onended = () => { if (nodes.original?.src === source) pause(true); };
+}
+function stopNode(n) {
+  n.src.onended = null;
+  try { n.src.stop(); } catch {}
+  n.src.disconnect(); n.g.disconnect();
 }
 function stopSources() {
-  for (const n of Object.values(nodes)) { try { n.src.stop(); } catch {} }
+  for (const n of Object.values(nodes)) stopNode(n);
   nodes = {}; playing = false;
 }
 async function play() {
-  if (!buffers.original || playing || starting) return;
+  if (!duration() || playing || starting) return;
+  clearTimeout(quietTimer);
   const seq = ++playSeq;
   starting = true; render();
   try {
@@ -286,24 +438,74 @@ function pause(reset = false) {
   offset = reset ? 0 : position();
   starting = false; clearInterval(listenTimer);
   stopSources();
+  quietTimer = setTimeout(() => { if (!playing && !starting) ctx.suspend().catch(() => {}); }, 2000);
   listen(false).catch((e) => toast(e.message));
   render();
 }
 function seek(t) {
-  if (!buffers.original) return;
+  if (!duration()) return;
   offset = Math.max(0, Math.min(duration(), t));
+  if (loop.enabled && (offset < loop.start || offset >= loop.end)) {
+    loop.enabled = false;
+    renderLoop();
+  }
   if (playing) {
     if (offset >= duration()) { pause(true); return; }
-    stopSources(); startSources(); // keep the live mode paused throughout the seek
+    stopSources(); startSources(); // no live mode handoff during a seek
   }
   updateTime();
 }
-function select(v) {
+function skip(delta) {
+  if (!loop.enabled) return seek(position() + delta);
+  const length = loop.end - loop.start;
+  seek(loop.start + ((position() + delta - loop.start) % length + length) % length);
+}
+async function select(v) {
+  if (loading || !duration() || !S.versions.includes(v)) return;
+  cancelSwitch();
+  if (v === active) { render(); return; }
+  if (!buffers[v]) {
+    const task = switching = {controller: new AbortController(), v};
+    render();
+    try {
+      const signal = AbortSignal.any([task.controller.signal, AbortSignal.timeout(60000)]);
+      const buffer = await decode(clip, v, signal);
+      if (switching !== task) return;
+      checkAlignment(buffer, buffers[active]);
+      buffers[v] = buffer;
+    } catch (e) {
+      if (task !== switching) return;
+      switching = null; toast(e.message); render(); return;
+    }
+    switching = null;
+  }
+  let at = ctx.currentTime;
+  if (playing && !nodes[v]) {
+    // Start the newly decoded version at the exact sample the reference will reach.
+    at = Math.max(at + .025, startedAt + offset);
+    const from = positionAt(at);
+    if (from >= duration()) pause(true);
+    else connectVersion(v, at, from, 0);
+  }
+  previous = active;
   active = v;
-  regain();
+  regain(at);
+  if (pairOnly) {
+    for (const k of Object.keys(buffers)) {
+      if (k === active || k === previous) continue;
+      if (nodes[k]) { stopNode(nodes[k]); delete nodes[k]; }
+      delete buffers[k];
+    }
+  }
   render();
 }
-function regain() { if (playing) for (const [k, n] of Object.entries(nodes)) n.g.gain.setTargetAtTime(k === active ? levelGain(k) : 0, ctx.currentTime, 0.006); }
+function regain(at = ctx.currentTime) {
+  if (!playing) return;
+  for (const [k, n] of Object.entries(nodes)) {
+    n.g.gain.cancelScheduledValues(at);
+    n.g.gain.setTargetAtTime(k === active ? levelGain(k) : 0, at, 0.006);
+  }
+}
 // Serialize changes so a delayed release cannot cancel the next play request.
 const session = crypto.randomUUID();
 let pendingListen = Promise.resolve();
@@ -313,6 +515,7 @@ function listen(on) {
   return request;
 }
 window.addEventListener('pagehide', () => {
+  loading?.abort(); cancelSwitch();
   if (!playing && !starting) return;
   ++playSeq; starting = false; clearInterval(listenTimer); stopSources();
   fetch('/api/player/listen', { method: 'POST', keepalive: true, headers: { 'X-Mic-Control': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({on: false, session}) }).catch(() => {});
@@ -331,18 +534,123 @@ function draw() {
     series.push([active, curves[active], 20 * Math.log10(levelGain(active))]);
   const all = series.flatMap(([, c, sh]) => c.filter((x) => x > -69).map((x) => x + sh));
   const hi = Math.ceil(Math.max(...all, -10) / 5) * 5 + 2, lo = Math.max(hi - 40, Math.floor(Math.min(...all, hi - 20) / 5) * 5);
-  const pad = { l: 44, r: 14, t: 36, b: 22 }, W = r.width - pad.l - pad.r, H = r.height - pad.t - pad.b;
-  const X = (t) => pad.l + (t / len) * W, Y = (db) => pad.t + (1 - (Math.max(lo, Math.min(hi, db)) - lo) / (hi - lo)) * H;
-  g.font = '11px Lexend, Segoe UI, sans-serif'; g.fillStyle = '#999'; g.strokeStyle = '#282828'; g.lineWidth = 1;
-  for (let db = Math.ceil(lo / 10) * 10; db <= hi; db += 10) { g.beginPath(); g.moveTo(pad.l, Y(db)); g.lineTo(pad.l + W, Y(db)); g.stroke(); g.fillText(`${db}`, 8, Y(db) + 4); }
-  g.fillText('LUFS', 8, pad.t - 14);
-  for (const [v, c, sh] of series) {
-    g.beginPath(); g.lineWidth = v === 'original' ? 1.5 : 2; g.strokeStyle = v === 'original' ? '#888' : '#ffffff';
-    c.forEach((x, i) => { const px = X((i + 1) * step), py = Y(x + sh); i ? g.lineTo(px, py) : g.moveTo(px, py); });
-    g.stroke();
+  const pad = { l: 44, r: 14, t: 36, b: 24 }, W = r.width - pad.l - pad.r, H = r.height - pad.t - pad.b;
+  const X = t => pad.l + Math.min(1, t / len) * W;
+  const Y = db => pad.t + (1 - (Math.max(lo, Math.min(hi, db)) - lo) / (hi - lo)) * H;
+  g.font = '11px Lexend, Segoe UI, sans-serif'; g.fillStyle = '#93a2bc'; g.strokeStyle = '#293344'; g.lineWidth = 1;
+  for (let db = Math.ceil(lo / 10) * 10; db <= hi; db += 10) {
+    g.beginPath(); g.moveTo(pad.l, Y(db)); g.lineTo(pad.l + W, Y(db)); g.stroke();
+    g.fillText(`${db}`, 8, Y(db) + 4);
   }
-  const p = X(position()); g.strokeStyle = '#ffdd00'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(p, pad.t - 6); g.lineTo(p, pad.t + H); g.stroke();
+  g.fillText('LUFS', 8, 20);
+  const spacing = [1,2,5,10,15,30,45,60,90,180].find(dt => (dt / len) * W >= 72) || 180;
+  g.strokeStyle = '#202a39';
+  for (let sec = 0; sec <= len; sec += spacing) {
+    g.beginPath(); g.moveTo(X(sec), pad.t); g.lineTo(X(sec), r.height - pad.b); g.stroke();
+    g.fillText(fmt(sec), X(sec) - 12, r.height - 7);
+  }
+  g.lineJoin = 'round';
+  for (const [v, c, sh] of series) {
+    if (!c.length) continue;
+    const tint = v === 'original' ? '#8a99b4' : '#a5adff';
+    const line = new Path2D();
+    const end = Math.min(len, c.length * step);
+    line.moveTo(X(0), Y(c[0] + sh));
+    c.forEach((x, i) => line.lineTo(X((i + 1) * step), Y(x + sh)));
+    const area = new Path2D(line);
+    area.lineTo(X(end), r.height - pad.b); area.lineTo(X(0), r.height - pad.b); area.closePath();
+    const gradient = g.createLinearGradient(0, pad.t, 0, r.height - pad.b);
+    gradient.addColorStop(0, tint + '40'); gradient.addColorStop(1, tint + '02');
+    g.fillStyle = gradient; g.fill(area);
+    g.lineWidth = v === 'original' ? 1.5 : 2; g.strokeStyle = tint; g.stroke(line);
+  }
 }
+let drag = null;
+const fineTime = t => fmt(t) + '.' + String(Math.floor(t * 100) % 100).padStart(2, '0');
+function renderLoop(segment = loop) {
+  const len = duration(), region = $('#region');
+  $('#loop').setAttribute('aria-pressed', String(segment.enabled));
+  $('#loop').disabled = $('#markIn').disabled = $('#markOut').disabled = !len;
+  $('#clearLoop').hidden = !len || (!segment.enabled && segment.start === 0 && segment.end === len);
+  for (const [id, value, label] of [['markIn', segment.start, 'start'], ['markOut', segment.end, 'end']]) {
+    const time = fineTime(value), btn = $('#' + id);
+    btn.querySelector('span').textContent = time;
+    btn.setAttribute('aria-label', `Set loop ${label}, currently ${time}`);
+  }
+  region.hidden = !len || !segment.enabled;
+  if (!region.hidden) {
+    region.style.left = (100 * segment.start / len) + '%';
+    region.style.width = (100 * (segment.end - segment.start) / len) + '%';
+  }
+}
+function setLoop(start, end, enabled) {
+  const len = duration();
+  if (!len) return;
+  const align = t => Math.round(t * ctx.sampleRate) / ctx.sampleRate;
+  start = Math.max(0, Math.min(len, align(start)));
+  end = Math.max(0, Math.min(len, align(end)));
+  if (end - start < MIN_LOOP) return toast('Choose at least a quarter of a second.');
+  const t = position();
+  Object.assign(loop, {start, end, enabled});
+  renderLoop();
+  // Loop boundaries run on the audio clock, even when the window is minimized.
+  if (enabled && (t < start || t >= end)) seek(start);
+  else {
+    // Anchor to this pass, not to time spent repeating previous passes.
+    const origin = startedAt + offset;
+    offset = t;
+    if (playing) startedAt = Math.max(ctx.currentTime, origin) - t;
+    for (const {src} of Object.values(nodes)) {
+      src.loopStart = start; src.loopEnd = end; src.loop = enabled;
+    }
+    updateTime();
+  }
+}
+function graphTime(x, r) {
+  return Math.max(0, Math.min(1, (x - r.left - 44) / (r.width - 58))) * duration();
+}
+const graph = $('#graph');
+graph.addEventListener('pointerdown', e => {
+  if (!duration() || e.button !== 0 || drag) return;
+  const bounds = $('#cv').getBoundingClientRect(), t = graphTime(e.clientX, bounds);
+  const tolerance = 9 * duration() / (bounds.width - 58);
+  const nearStart = loop.enabled && Math.abs(t - loop.start) <= tolerance;
+  const nearEnd = loop.enabled && Math.abs(t - loop.end) <= tolerance;
+  const side = nearStart && (!nearEnd || t < (loop.start + loop.end) / 2) ? 'start' : nearEnd ? 'end' : '';
+  drag = { id: e.pointerId, x: e.clientX, t, bounds, side };
+  graph.setPointerCapture(e.pointerId);
+});
+graph.addEventListener('pointermove', e => {
+  if (drag?.id !== e.pointerId || (!drag.region && Math.abs(e.clientX - drag.x) < 4)) return;
+  const t = graphTime(e.clientX, drag.bounds);
+  let start = Math.min(drag.t, t), end = Math.max(drag.t, t);
+  if (drag.side === 'start') { start = Math.min(t, loop.end - MIN_LOOP); end = loop.end; }
+  if (drag.side === 'end') { end = Math.max(t, loop.start + MIN_LOOP); start = loop.start; }
+  drag.region = { start, end, enabled:true };
+  renderLoop(drag.region);
+});
+graph.addEventListener('pointerup', e => {
+  if (drag?.id !== e.pointerId) return;
+  const {region, t} = drag;
+  drag = null;
+  if (region) setLoop(region.start, region.end, true);
+  else seek(t);
+  renderLoop();
+});
+graph.addEventListener('lostpointercapture', e => {
+  if (drag?.id === e.pointerId) { drag = null; renderLoop(); }
+});
+$('#loop').onclick = () => setLoop(loop.start, loop.end, !loop.enabled);
+$('#clearLoop').onclick = () => setLoop(0, duration(), false);
+$('#markIn').onclick = () => {
+  const start = position();
+  setLoop(start, start <= loop.end - MIN_LOOP ? loop.end : duration(), true);
+};
+$('#markOut').onclick = () => {
+  const end = position();
+  setLoop(end >= loop.start + MIN_LOOP ? loop.start : 0, end, true);
+};
+$('#compare').onclick = () => select(previous);
 let animation;
 function updateTime() {
   cancelAnimationFrame(animation);
@@ -355,7 +663,7 @@ function updateTime() {
     $('#graph').setAttribute('aria-valuenow', Math.floor(t));
     $('#graph').setAttribute('aria-valuetext', label);
   }
-  draw();
+  $('#playhead').style.left = (end ? 100 * t / end : 0) + '%';
   if (playing) animation = requestAnimationFrame(updateTime);
 }
 new ResizeObserver(draw).observe($('#graph'));
@@ -364,7 +672,7 @@ new ResizeObserver(draw).observe($('#graph'));
 const label = (v) => blind && !revealed ? `Version ${String.fromCharCode(65 + order.indexOf(v))}` : S.names[v];
 function stats() {
   if (loadError) return `<div class="stat loadError"><span>${esc(loadError)}</span><button class="btn" data-retry>Retry</button></div>`;
-  if (loading) return '<div class="stat"><span>Loading</span><b>Decoding every version…</b></div>';
+  if (loading) return '<div class="stat"><span>Loading</span><b>Preparing audio…</b></div>';
   if (blind && !revealed) return '<div class="stat" style="grid-column:1/-1"><b>Listen for your favourite</b><span>The graph shows only the original. Reveal the names to compare levels.</span></div>';
   if (!clip?.versions?.original) return '<div class="stat"><b>Measurements unavailable</b><span>Add this clip again to rebuild them.</span></div>';
   const o = clip.versions.original, v = clip.versions[active] || o, c = clip.curve?.values || {};
@@ -374,9 +682,9 @@ function stats() {
   };
   const jo = jump(c.original), jv = jump(c[active]);
   const arrow = (a, b, unit) => active === 'original' ? `<b>${a.toFixed(1)} ${unit}</b>` : `<b>${a.toFixed(1)} → <em>${b.toFixed(1)}</em> ${unit}</b>`;
-  return `<div class="stat"><span>Loudest moment above typical</span>${arrow(jo, jv, 'dB')}</div>
+  return `<div class="stat"><span>Peak above typical level</span>${arrow(jo, jv, 'dB')}</div>
     <div class="stat"><span>Loudness range (EBU)</span>${arrow(o.lra, v.lra, 'LU')}</div>
-    <div class="stat"><span>${match ? 'Played level-matched' : 'Loudness'}</span><b>${match ? (active === 'original' ? 'Yes' : `${(o.lufs - v.lufs).toFixed(1)} dB to match`) : `${v.lufs.toFixed(1)} LUFS`}</b></div>
+    <div class="stat"><span>${match ? 'Gain to match original' : 'Loudness'}</span><b>${match ? (active === 'original' ? '0.0 dB' : `${(o.lufs - v.lufs).toFixed(1)} dB`) : `${v.lufs.toFixed(1)} LUFS`}</b></div>
     <div class="stat"><span>What it does</span><b style="font-size:13px">${esc(active === 'original' ? 'The sound as mixed' : S.effects[active] || '')}</b></div>`;
 }
 function setList(container, html) {
@@ -389,7 +697,7 @@ function setList(container, html) {
     }
   }
 }
-function render() {
+function renderClips() {
   if (!S) return;
   const jobs = Object.entries(S.jobs || {});
   setList($('#clips'), jobs.map(([id, j]) => {
@@ -402,28 +710,33 @@ function render() {
   }).join('') + S.clips.map((c) => `<div class="clip-row">
     <button class="clip" data-clip="${c.id}" aria-current="${clip?.id === c.id}" title="${esc(c.name)}"><b>${esc(c.name)}</b><span>${esc(c.source)} · ${fmt(c.start)} · ${Math.round(c.length)} s</span></button>
     <button class="x" data-del="${c.id}" title="Delete this clip" aria-label="Delete ${esc(c.name)}">✕</button></div>`).join(''));
+}
+function render() {
+  if (!S) return;
+  renderClips();
   const has = !!clip;
   $('#empty').hidden = has;
-  if (!has) {
-    const html = S.clips.length ? '<h2>Pick a clip</h2><p>Choose one on the left, or add a new one.</p>'
-      : '<h2>No clips yet</h2><p>Add a scene from a movie, a game recording or a song. Each Sound mode is rendered with the exact plugins and settings your PC uses.</p><button class="btn white" data-add>Add a clip</button>';
-    if ($('#empty').dataset.html !== html) { $('#empty').innerHTML = html; $('#empty').dataset.html = html; }
-  }
   $('#view').hidden = !has;
   if (!has) return;
   $('#clipName').textContent = clip.name;
   $('#clipSource').textContent = `${clip.source} · from ${fmt(clip.start)} · ${Math.round(clip.length)} s`;
   const vs = blind ? order : S.versions;
-  setList($('#modes'), vs.map((v, i) => `<button class="mode" data-v="${v}" aria-pressed="${v === active}"><b>${esc(label(v))}</b><small>${i + 1}</small></button>`).join(''));
+  setList($('#modes'), vs.map((v, i) => `<button class="mode" data-v="${v}" aria-pressed="${v === active}"
+    data-previous="${v === previous && !(blind && !revealed)}" aria-busy="${switching?.v === v}" ${duration() ? '' : 'disabled'}><b>${esc(label(v))}</b><small>${switching?.v === v ? 'Loading…' : i + 1}</small></button>`).join(''));
+  $('#compare').disabled = !duration() || !!switching || (blind && !revealed);
+  $('#compare span').textContent = blind && !revealed ? 'Compare' : `A/B \u00b7 ${label(previous)}`;
   $('#play').innerHTML = playing || starting ? PAUSE : PLAY;
   $('#play').setAttribute('aria-label', starting ? 'Cancel playback' : playing ? 'Pause' : 'Play');
-  $('#play').disabled = $('#back').disabled = $('#fwd').disabled = !buffers.original;
+  $('#play').disabled = $('#back').disabled = $('#fwd').disabled = !duration();
+  $('#blindTg').disabled = $('#reveal').disabled = !duration() || !!switching;
   $('#matchTg').setAttribute('aria-checked', String(match));
   $('#blindTg').setAttribute('aria-checked', String(blind));
   $('#reveal').hidden = !blind; $('#reveal').textContent = revealed ? 'Shuffle again' : 'Reveal';
   $('#legendNow').hidden = active === 'original' || blind && !revealed;
   $('#legendNow').lastChild.textContent = blind && !revealed ? 'Now playing' : S.names[active];
   setList($('#stats'), stats());
+  draw();
+  renderLoop(drag?.region || loop);
   updateTime();
 }
 function updateLive(r) {
@@ -439,7 +752,15 @@ function updateLive(r) {
 document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-add]')) { openAdd(); return; }
   if (!S) return;
-  if (e.target.closest('[data-retry]')) { loadClip(clip); return; }
+  const retry = e.target.closest('[data-retry]');
+  if (retry) {
+    // The library may have switched revisions while a version was being fetched.
+    retry.disabled = true;
+    const id = clip.id;
+    await poll();
+    if (loadError && clip?.id === id) loadClip(clip);
+    return;
+  }
   const del = e.target.closest('[data-del]');
   if (del) {
     const c = S.clips.find((x) => x.id === del.dataset.del);
@@ -458,9 +779,8 @@ $('#rename').addEventListener('click', () => {
   if (name && name !== clip.name) change('rename', {id: clip.id, name});
 });
 $('#play').addEventListener('click', () => (playing || starting ? pause() : play()));
-$('#back').addEventListener('click', () => seek(position() - 5));
-$('#fwd').addEventListener('click', () => seek(position() + 5));
-$('#graph').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); seek(((e.clientX - r.left - 44) / (r.width - 58)) * duration()); });
+$('#back').addEventListener('click', () => skip(-5));
+$('#fwd').addEventListener('click', () => skip(5));
 $('#matchTg').addEventListener('click', () => { match = !match; store.set('match', match); regain(); render(); });
 function shuffle() { order = [...S.versions]; for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; } }
 function startBlind() { shuffle(); revealed = false; select(order[0]); }
@@ -473,13 +793,18 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault(); if (!e.repeat) $('#play').click();
   }
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-    e.preventDefault(); seek(position() + (e.key === 'ArrowLeft' ? -5 : 5));
+    e.preventDefault(); skip(e.key === 'ArrowLeft' ? -5 : 5);
   }
   else if (e.target === $('#graph') && ['Home', 'End'].includes(e.key)) { e.preventDefault(); seek(e.key === 'Home' ? 0 : duration()); }
   else if (e.repeat) return;
   else if (/^[1-7]$/.test(e.key) && clip) { const vs = blind ? order : S.versions; const v = vs[Number(e.key) - 1]; if (v) select(v); }
   else if (e.key.toLowerCase() === 'l') $('#matchTg').click();
   else if (e.key.toLowerCase() === 'b') $('#blindTg').click();
+  else if (e.key.toLowerCase() === 'r') $('#loop').click();
+  else if (e.key.toLowerCase() === 'i') $('#markIn').click();
+  else if (e.key.toLowerCase() === 'o') $('#markOut').click();
+  else if (e.key.toLowerCase() === 'a') $('#compare').click();
+  else if (e.key === 'Escape' && !$('#clearLoop').hidden) $('#clearLoop').click();
 });
 
 // add a clip
@@ -547,14 +872,21 @@ $('#goBtn').addEventListener('click', async () => {
 // keep the list fresh while clips render; keep the engine alive
 let pollTimer = null, stateSeq = 0;
 function acceptState(state) {
+  if (!state.clips && S.libraryVersion && S.libraryVersion === state.libraryVersion) {
+    if (JSON.stringify(S.jobs) !== JSON.stringify(state.jobs)) { S.jobs = state.jobs; renderClips(); }
+    return;
+  }
   S = state;
+  const valid = new Set(S.clips.flatMap(c => S.versions.map(v => audioKey(c, v))));
+  for (const key of cache.keys()) if (!valid.has(key)) evict(key);
   const next = S.clips.find((c) => c.id === clip?.id) || S.clips[0] || null;
   if (clip?.id !== next?.id || clip?.revision !== next?.revision) loadClip(next);
   else { clip = next; render(); }
 }
 function schedulePoll() {
   clearTimeout(pollTimer);
-  if (Object.values(S?.jobs || {}).some((j) => !j.error)) pollTimer = setTimeout(poll, 800);
+  if (Object.values(S?.jobs || {}).some((j) => !j.error))
+    pollTimer = setTimeout(poll, document.hidden ? 4000 : 800);
 }
 async function change(action, body) {
   ++stateSeq; clearTimeout(pollTimer);
@@ -571,19 +903,29 @@ async function poll() {
   clearTimeout(pollTimer);
   try {
     const before = new Set(S.clips.map((c) => c.id));
-    const state = await api('/api/player/state');
+    const state = S.libraryVersion ? await api('/api/player/sync', {libraryVersion:S.libraryVersion})
+      : await api('/api/player/state');
     if (seq !== stateSeq) return;
     acceptState(state);
     for (const c of S.clips) if (!before.has(c.id)) toast(`"${c.name}" is ready.`);
   } catch {}
   if (seq === stateSeq) schedulePoll();
 }
-setInterval(() => api('/api/ping').then(updateLive).catch(() => {}), 10000);
+let pingTimer;
+async function heartbeat() {
+  clearTimeout(pingTimer);
+  try { updateLive(await api('/api/ping?player=1')); } catch {}
+  clearTimeout(pingTimer);
+  pingTimer = setTimeout(heartbeat, document.hidden ? 45000 : 10000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && S) { heartbeat(); poll(); }
+});
 
 (async function init() {
   for (let i = 0; i < 30 && !S; i++) { try { S = await api('/api/player/state'); } catch { await new Promise((r) => setTimeout(r, 500)); } }
   if (!S) { document.body.innerHTML = '<p style="padding:40px;color:#aaa">Mic Control isn\'t running. Open it, then the player again.</p>'; return; }
-  api('/api/ping').then(updateLive).catch(() => {});
+  heartbeat();
   const last = S.clips.find((c) => c.id === store.get('clip', '')) || S.clips[0];
   loadClip(last || null);
   schedulePoll();
