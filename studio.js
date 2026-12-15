@@ -166,6 +166,213 @@ const Studio = (() => {
     }
     updateHint();
   }
+  // Preserve the earlier input calibration with the sound. Neither recipe
+  // carries routing, mute or instrument changes into the active session.
+  const recipeLists = new WeakMap();
+  function voicePresets(list) {
+    if (!list) return [];
+    if (recipeLists.has(list)) return recipeLists.get(list);
+    const template = list.find(p => p.builtin && p.name==='Podcast Deep');
+    if (!template) return list;
+    const recipes = [...list];
+    for (const [name, suppress] of [['Studio Classic',true],['Classic · No AI',false]]) {
+      if (list.some(p=>p.name===name)) continue;
+      const settings = clone(template.settings);
+      settings.gain = 4;
+      settings.gate.thresh = -39;
+      settings.bass.gain = 7;
+      settings.comp.thresh = -26;
+      settings.comp.makeup = 7;
+      settings.deesser.thresh = -32;
+      settings.denoise.on = suppress;
+      recipes.push({name,builtin:true,fixedLevel:true,settings,
+        hint:'Classic voice · +4 dB gain · −39 dB gate · ' + (suppress?'light noise suppression':'noise suppression off')});
+    }
+    recipeLists.set(list,recipes);
+    return recipes;
+  }
+
+  // One source, two parallel encoders. Neither track is connected to a speaker.
+  // Release the temporary stream before offering playback on the chosen sink.
+  function voiceCheck() {
+    if (!state || actionBusy || $('.modal')) return;
+    if (recorder || micOpening || !player.paused || $('#stTest').disabled) return toast('Finish your mic test first.');
+    const prior=document.activeElement;
+    const modal=document.createElement('div');
+    modal.className='modal voice-check';
+    modal.innerHTML=`<div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="checkTitle">
+      <div class="check-head"><h3 id="checkTitle">Voice check</h3><button class="btn" data-vc="close">Close</button></div>
+      <p class="desc">Compare the same six seconds of speech. Use headphones and turn off direct monitoring on your interface.</p>
+      <div class="check-device"></div>
+      <div class="check-level" hidden></div>
+      <div class="check-capture"><button data-vc="record" class="btn white">Record 6 seconds</button>
+        <span role="status">Stays in memory until you close this panel.</span></div>
+      <div class="check-progress"><i></i></div>
+      <div class="check-players">
+        <button data-vc="pcm" disabled><strong>Local mic</strong><small>Windows input · mono PCM</small></button>
+        <button data-vc="opus" disabled><strong>Voice chat</strong><small>Mono Opus · 32 kbps target</small></button>
+      </div>
+      <p class="desc">Voice chat simulates compression only. It cannot reproduce Discord filters, network dropouts or another listener’s setup.</p>
+      <div class="check-guide"><b>Listen in Discord</b><p class="desc">Settings → Voice &amp; Video → Mic Test → Let’s Check. Select the same input. Try Krisp off first if Mic Control already removes noise.</p></div>
+    </div>`;
+    const find=s=>$(s,modal), button=find('[data-vc=record]'), status=find('[role=status]');
+    const playback=$$('.check-players button',modal), progress=find('.check-progress i');
+    const dev=currentDevice(), level=state.level;
+    const profile=$('#micBuiltins [aria-pressed=true], #micCustom [aria-pressed=true]')?.textContent;
+    const dry=bypass || !cur.enabled || state.apo.detached;
+    find('.check-device').textContent=[dev?.adapter,dev?.name,dry?'Processing off':profile||'Custom sound'].filter(Boolean).join('  ·  ');
+    if (level && !dry) {
+      const info=find('.check-level');
+      info.hidden=false;
+      const near=cur.gate.on && level.speech+cur.gain<cur.gate.thresh+4;
+      const line=`Last Auto level · ${level.when.slice(0,10)}\nVoice ${fmtDb(level.speech)}FS before effects. Suggested ${fmtDb(level.gain)}. Current gain ${fmtDb(cur.gain)}.`;
+      info.textContent=line+(near?'\nIf your distance and interface gain are unchanged, the gate may cut quiet words. Test with Noise gate off.':'');
+      info.classList.toggle('caution',near);
+    }
+    let closed=false, session=null, audio=null, playId=0;
+    const clips=new Map();
+    const say=text=>{ status.textContent=text; };
+    function stopAudio() {
+      ++playId;
+      if (audio) {
+        audio.onended=audio.onerror=null;
+        audio.pause(); audio.removeAttribute('src'); audio.load(); audio=null;
+      }
+      for (const b of playback) b.setAttribute('aria-pressed','false');
+    }
+    function discard() {
+      stopAudio();
+      for (const url of clips.values()) URL.revokeObjectURL(url);
+      clips.clear();
+      for (const b of playback) b.disabled=true;
+    }
+    function cleanup(run) {
+      clearInterval(run.tick); clearTimeout(run.timer); clearTimeout(run.timeout);
+      for (const r of run.recorders) {
+        r.ondataavailable=r.onstop=r.onerror=null;
+        try { if (r.state!=='inactive') r.stop(); } catch {}
+      }
+      if (run.bus) {
+        try { run.source.disconnect(run.bus); } catch {}
+        run.bus.stream.getTracks().forEach(track=>track.stop());
+      }
+      if (session!==run) return;
+      session=null;
+      if (cancelRecording===run.lost) cancelRecording=null;
+      if (!run.keep && run.request===micRequest) releaseMic();
+      button.disabled=false; button.classList.remove('red');
+      button.textContent='Record 6 seconds'; progress.style.width='0%';
+    }
+    function abort(run,message) {
+      if (session!==run) return;
+      cleanup(run);
+      discard();
+      if (!closed) say(message);
+    }
+    function end(run) {
+      if (session!==run || run.stopping) return;
+      if (!run.recorders.length) return abort(run,'Cancelled.');
+      run.stopping=true; clearInterval(run.tick); clearTimeout(run.timer);
+      button.disabled=true; say('Preparing both versions…');
+      run.timeout=setTimeout(()=>abort(run,'The recording did not finish. Try again.'),2500);
+      for (const r of run.recorders) if (r.state==='recording') r.stop();
+    }
+    async function record() {
+      if (session) return end(session);
+      if (state.monitor.on) return say('Turn off Monitor in the bottom bar, then try again.');
+      if (cur.mute && !state.apo.detached) return say('Your mic is muted. Unmute it when ready.');
+      if (!window.MediaRecorder || !['pcm','opus'].every(c=>MediaRecorder.isTypeSupported('audio/webm;codecs='+c))) {
+        return say('This browser cannot compare both formats. Use Test or Discord’s Mic Test.');
+      }
+      discard();
+      const run=session={keep:!!stream?.active,recorders:[]};
+      button.textContent='Cancel'; say('Opening the selected microphone…');
+      try {
+        const opening=ensureMic();
+        run.request=micRequest;
+        const ok=await opening;
+        if (session!==run) return;
+        if (!ok) throw Error('Check microphone access and the selected input.');
+        run.lost=cancelRecording=()=>abort(run,'Microphone disconnected. Please try again.');
+        run.source=source;
+        const bus=run.bus=ctx.createMediaStreamDestination();
+        bus.channelCount=1;
+        source.connect(bus);
+        for (const codec of ['pcm','opus']) {
+          const options={mimeType:'audio/webm;codecs='+codec};
+          if (codec==='opus') options.audioBitsPerSecond=32000;
+          const r=new MediaRecorder(bus.stream,options), chunks=[];
+          run.recorders.push(r);
+          r.ondataavailable=e=>{ if (e.data.size) chunks.push(e.data); };
+          r.onerror=()=>abort(run,'Recording failed. Try again.');
+          r.onstop=()=>{
+            if (session!==run) return;
+            if (!run.stopping || !chunks.length || performance.now()-run.started<400) return abort(run,'Record a longer sample.');
+            clips.set(codec,URL.createObjectURL(new Blob(chunks,{type:r.mimeType})));
+            if (clips.size!==2) return;
+            cleanup(run);
+            for (const b of playback) b.disabled=false;
+            say('Listen to both versions at the same volume.');
+          };
+        }
+        for (const r of run.recorders) r.start();
+        run.started=performance.now();
+        button.classList.add('red');button.textContent='Stop recording';
+        say('Speak normally, then try a quiet phrase.');
+        run.tick=setInterval(()=>{progress.style.width=Math.min(100,(performance.now()-run.started)/60)+'%';},60);
+        run.timer=setTimeout(()=>end(run),6000);
+      } catch(e) { abort(run,e.message); }
+    }
+    async function listen(b) {
+      const playing=b.getAttribute('aria-pressed')==='true';
+      stopAudio();
+      if (playing) { say('Stopped.'); return; }
+      if (state.monitor.on) return say('Turn Monitor off before playback.');
+      const id=playId, sink=state.monitor.output, a=audio=new Audio();
+      b.setAttribute('aria-pressed','true');
+      const done=text=>{ if (id===playId) {stopAudio();say(text);} };
+      try {
+        await routePlayer(a);
+        if (id!==playId || closed) return;
+        if (sink!==state.monitor.output) throw Error('Output changed. Check Settings.');
+        a.onended=()=>done('Play either version again or record a new take.');
+        a.onerror=()=>done('Playback failed. Check your output device.');
+        a.src=clips.get(b.dataset.vc);
+        say('Playing '+$('strong',b).textContent+'. Click again to stop.');
+        await a.play();
+      } catch(e) { done(e.message); }
+    }
+    function close() {
+      if (closed) return;
+      closed=true;
+      if (session) cleanup(session);
+      discard();
+      window.removeEventListener('pagehide',close);
+      document.removeEventListener('visibilitychange',hidden);
+      modal.remove(); $('.app').inert=false;
+      prior?.focus?.({preventScroll:true});
+    }
+    function hidden() { if (document.hidden && (session || audio)) close(); }
+    button.onclick=record;
+    for (const b of playback) b.onclick=()=>listen(b);
+    find('[data-vc=close]').onclick=close;
+    modal.onclick=e=>{ if (e.target===modal) close(); };
+    modal.onkeydown=e=>{
+      if (e.key==='Escape') { e.preventDefault(); close(); }
+      if (e.key==='Tab') {
+        const items=$$('button:enabled',modal);
+        if (e.shiftKey && e.target===items[0]) { e.preventDefault(); items.at(-1).focus(); }
+        if (!e.shiftKey && e.target===items.at(-1)) { e.preventDefault(); items[0].focus(); }
+      }
+    };
+    window.addEventListener('pagehide',close);
+    document.addEventListener('visibilitychange',hidden);
+    document.body.appendChild(modal); $('.app').inert=true;
+    if (state.monitor.on) say('Turn off Monitor in the bottom bar before recording.');
+    button.focus();
+  }
+
+
   function palette() {
     if (!state || actionBusy || $('.modal')) return;
     const el = document.createElement('div');
@@ -185,6 +392,7 @@ const Studio = (() => {
       ...Object.entries(sections).map(([id,name]) => [name, 'Microphone', () => jump(id)]),
       ...Object.entries({'Noise suppression':'cleanupPanel','Noise gate':'cleanupPanel','Hiss cut':'cleanupPanel','Low cut':'cleanupPanel','Compressor':'dynamicsPanel','Limiter':'dynamicsPanel','De-esser':'dynamicsPanel','Warmth':'tonePanel'}).map(([effect,id])=>[effect, 'Microphone', () => jump(id)]),
       ...Object.keys(BANDS).map((key,i)=>[labels[i], 'EQ band', () => {jump('eqPanel'); $('.band-cell[data-key="'+key+'"] input').focus({preventScroll:true});}]),
+      ['Voice check','Microphone · Opus', () => {go('mic'); voiceCheck();}],
       ['Auto level','Microphone', () => {go('mic'); autoLevel();}],
       ['Input device and headphones','Settings', () => {go('settings'); $('#deviceSel').focus();}],
       ['Tune guitar', 'Guitar', () => go('guitar')],
@@ -237,6 +445,7 @@ const Studio = (() => {
     nav.onclick = e => { if (e.target.dataset.target) jump(e.target.dataset.target); };
     $('#deviceQuick').onclick = () => go('settings');
     $('#findAction').onclick = palette;
+    $('#voiceCheckBtn').onclick = voiceCheck;
     $('#spectrumBtn').onclick = () => $('#meterBtn').click();
     $('#freezeGraph').onclick = () => {
       frozen = !frozen;
@@ -280,5 +489,5 @@ const Studio = (() => {
     });
   }
   function resetTuner() { if (tuner?.active) tuner.stop(); ownsMeter=false; }
-  return {init,showPage,refresh,buildBands,selectBand,colors,decorateDials,resetTuner,get selected(){return selected;}};
+  return {init,showPage,refresh,voicePresets,buildBands,selectBand,colors,decorateDials,resetTuner,get selected(){return selected;}};
 })();

@@ -544,7 +544,7 @@
                 <div class="meterPair"><div><i>L</i><b><em id="leftBar"></em></b></div><div><i>R</i><b><em id="rightBar"></em></b></div></div>
                 <div class="meterScale"><span>−60</span><span>−48</span><span>−36</span><span>−24</span><span>−12</span><span>0</span></div>
               </div>
-              <div class="level-row"><button class="btn" id="autoLevelBtn" title="Measures your voice and room, then sets the boost and the noise gate"><svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 10v4m4-9v14m5-11v8m5-6v4m4-9v14"/></svg>Auto level</button><span class="desc" id="levelInfo"></span></div>
+              <div class="level-row"><button class="btn" id="autoLevelBtn" title="Measures your voice and room, then sets the boost and the noise gate"><svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 10v4m4-9v14m5-11v8m5-6v4m4-9v14"/></svg>Auto level</button><button class="btn" id="voiceCheckBtn" title="Compare a local recording with a mono voice chat simulation">Voice check</button><span class="desc" id="levelInfo"></span></div>
               <div class="row routing-copy"><div class="txt"><b>Plugged into</b><span id="routeHint">Choose your microphone input.</span></div></div>
               <div class="seg h" id="routeSeg"></div>
             </section>
@@ -656,7 +656,7 @@
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="setup">Open Device Selector</button><button class="btn" data-act="hook">Reconnect</button><button class="btn ghost" id="detachBtn" data-act="detach" title="Switch Mic Control off everywhere: every app gets your untouched mic until you reconnect">Disconnect</button></div>
           </section>
           <section class="card" style="--i:2">
-            <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Hear yourself, exactly as apps hear you. Plays where you pick here, with the test recording. Use headphones.</p>
+            <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Monitor plays the local Windows mic signal before Discord processes it. Use headphones and turn off direct monitoring on your interface to avoid hearing two copies.</p>
             <select class="sel" id="outSel" aria-label="Monitor and test output"></select>
             <div class="seg h" style="margin-top:14px" id="monModeSeg"></div>
             <p class="desc" style="margin-top:8px;font-size:12.5px" id="monModeDesc"></p>
@@ -664,7 +664,7 @@
             <div class="kv" style="margin-top:14px" id="monInfo"></div>
           </section>
           <section class="card" style="--i:3">
-            <h2>App</h2><p class="desc" style="margin-bottom:12px">Mic Control lives in the tray, next to the clock. Minimize or close this window and it keeps running: your sound, mute and monitor stay on. Click the tray icon to come back, right-click it to mute, monitor, switch the sound mode or quit.</p>
+            <h2>App</h2><p class="desc" style="margin-bottom:12px">Mic Control lives in the tray, next to the clock. Minimize or close this window and it keeps running: your sound, mute and monitor stay on. Right-click the tray icon to quit. <b>Quit and keep saved sound</b> leaves Windows processing active. <b>Disconnect and quit</b> also removes mic processing, Mic Control mute and Sound modes until you reconnect.</p>
             <div class="row" style="border:0"><div class="txt"><b>Start with Windows</b><span>Starts quietly in the tray when you log in. Your sound works in every app either way.</span></div><button class="tg" id="autoTg" role="switch" aria-label="Start with Windows"></button></div>
             <div class="row" style="padding-bottom:0"><div class="txt"><b>Something not working?</b><span>Copies the recent log and what is installed, to paste where you ask for help.</span></div><button class="btn" id="diagBtn">Copy diagnostics</button></div>
           </section>
@@ -696,8 +696,8 @@
         <div class="grid">
           <section class="card" style="--i:0"><h2>How it works</h2><p class="desc">Everything here runs inside Windows' audio engine (Equalizer APO) on your selected input. Discord, OBS, games and every other app get the finished sound, even with this window closed.</p></section>
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Changes play live while you tweak. <b>Apply</b> keeps them. <b>Revert</b> or closing the window without Apply puts back the last applied sound. Mute and the Guitar switch work instantly.</p></section>
-          <section class="card" style="--i:1"><h2>Switching it all off</h2><p class="desc"><b>Settings → Equalizer APO → Disconnect</b> takes Mic Control out of Windows' audio engine: every app gets your untouched mic and the Sound modes stop, while your sound and presets are kept. <b>Reconnect</b> switches everything back on. For a quick comparison use <b>A/B original</b> instead.</p></section>
-          <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> in the bottom bar plays your mic and guitar, exactly as apps hear them, into your headphones with the lowest delay Windows allows (Settings shows it). <b>Test</b> records 5 seconds and plays it back, which is the best way to judge your sound.</p></section>
+          <section class="card" style="--i:1"><h2>Switching it all off</h2><p class="desc"><b>Settings → Equalizer APO → Disconnect</b> takes Mic Control out of Windows' audio engine: every app gets your untouched mic and the Sound modes stop, while your sound and presets are kept. <b>Reconnect</b> switches everything back on. A regular Quit restores the saved sound, including after A/B. Disconnect also bypasses Mic Control mute. Mute in your call first.</p></section>
+          <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> plays your local Windows input through your headphones. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
           <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
           <section class="card" style="--i:4"><h2>Auto level and presets</h2><p class="desc"><b>Auto level</b> on the Mic page listens to your room and your voice for a few seconds, then sets the Mic boost so your voice sits where the presets expect it, and the noise gate just above your room's noise. The built-in presets are measured to be equally loud at that level, so switching between them changes the sound, not the volume. They keep your boost and gate threshold; your own saved sounds restore everything.</p></section>
@@ -720,15 +720,15 @@
 
   <footer class="status">
     <span class="st" id="stDevice" title="Microphone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Microphone</span></span>
-    <span class="st" id="stLive"><i class="lamp"></i><span>Live in every app</span></span>
+    <span class="st" id="stLive" title="Quit keeps the saved sound active. Choose Disconnect and quit in the tray to remove Mic Control processing."><i class="lamp"></i><span>Live in every app</span></span>
     <button class="st" id="stMute" title="Mute the mic for every app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Mute Off</span></button>
     <button class="st" id="stGuitar" title="Guitar on Input 2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10l6-6M18 2l4 4"/><path d="M11.5 9.5c-1.6-1.2-4-1-5.5.6-1 1-1.2 2.3-.9 3.4-1.6.4-2.6 1.6-2.6 3.1 0 2.1 1.8 3.4 3.6 3.4 1.5 0 2.7-1 3.1-2.6 1.1.3 2.4.1 3.4-.9 1.6-1.5 1.8-3.9.6-5.5z"/></svg><span>Guitar Off</span></button>
     <button class="st" id="stSound" title="Sound mode for what you hear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Sound Off</span></button>
     <span class="grow"></span>
     <button class="st" id="meterBtn" aria-pressed="false" title="Start or stop the live microphone meter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 19v-4M10 19V9M15 19v-7M20 19V5"/></svg><span>Meter</span></button>
-    <div class="meter" title="What apps hear"><i><b id="mL"></b></i><i><b id="mR"></b></i></div>
+    <div class="meter" title="Local mic signal before app processing"><i><b id="mL"></b></i><i><b id="mR"></b></i></div>
     <span class="st" id="peak" style="width:64px;justify-content:flex-end">−∞</span>
-    <button class="st" id="stMonitor" title="Hear yourself in your headphones"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Monitor</span></button>
+    <button class="st" id="stMonitor" title="Hear the local input before Discord processing. Use headphones."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Monitor</span></button>
     <button class="st" id="stTest" title="Record 5 seconds and play them back"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor"/></svg><span>Test</span></button>
   </footer>
 </div>
@@ -1208,7 +1208,8 @@ function presetList(kind) {
     store.set(kind + 'PresetsExpanded', expanded);
   });
   bEl.parentElement.prepend(toggle);
-  const list = () => (kind === 'mic' ? state.presets : state.guitarPresets) || [];
+  const list = () => kind === 'mic' ? Studio.voicePresets(state.presets) : state.guitarPresets || [];
+  const preserveLevel = p => p.builtin && !p.fixedLevel;
   // Built-in mic presets are balanced for a voice at one level and carry no Mic boost: the boost and the gate
   // threshold belong to your mic and room, so picking one keeps yours. Your own saved sounds restore everything.
   const keepLevel = (s) => { const t = clone(s); t.gain = cur.gain; t.gate.thresh = cur.gate.thresh; return t; };
@@ -1216,10 +1217,10 @@ function presetList(kind) {
   const builtKey = s => toneKey({...s,gain:0,gate:{...s.gate,thresh:0}});
   const keys = new Map(), buttons = new Map();
   let previousList, previousKey;
-  const active = p => keys.get(p) === (kind === 'mic' && p.builtin ? currentBuilt : previousKey);
+  const active = p => keys.get(p) === (kind === 'mic' && preserveLevel(p) ? currentBuilt : previousKey);
   let currentBuilt;
   const use = (p) => {
-    if (kind === 'mic') cur = { ...(p.builtin ? keepLevel(p.settings) : clone(p.settings)), route: cur.route, enabled: true, mute: cur.mute, guitar: clone(cur.guitar) };
+    if (kind === 'mic') cur = { ...(preserveLevel(p) ? keepLevel(p.settings) : clone(p.settings)), route: cur.route, enabled: true, mute: cur.mute, guitar: clone(cur.guitar) };
     else cur.guitar = { ...clone(p.settings), on: cur.guitar.on, mute: cur.guitar.mute };
     changed();
   };
@@ -1232,7 +1233,7 @@ function presetList(kind) {
     if(kind==='mic') currentBuilt=builtKey(cur);
     if (rebuild) {
       buttons.clear(); keys.clear(); previousList=presets;
-      for (const p of presets) keys.set(p,kind==='mic' ? (p.builtin ? builtKey : toneKey)(p.settings) : gToneKey(p.settings));
+      for (const p of presets) keys.set(p,kind==='mic' ? (preserveLevel(p) ? builtKey : toneKey)(p.settings) : gToneKey(p.settings));
     }
     $('span', toggle).textContent = presets.find(active)?.name || 'Custom sound';
     if (!rebuild) {
@@ -1245,7 +1246,7 @@ function presetList(kind) {
       if (!builtin && !items.length) el.innerHTML = '<p class="empty" style="padding:0">No saved sounds yet.</p>';
       for (const p of items) {
         const b = document.createElement('button');
-        b.className = 'pitem'; b.title = p.name; buttons.set(p,b);
+        b.className = 'pitem'; b.title = p.hint || p.name; buttons.set(p,b);
         b.setAttribute('aria-pressed', String(active(p)));
         b.innerHTML = `<span>${esc(p.name)}</span>`;
         b.addEventListener('click', () => use(p));
@@ -1629,16 +1630,17 @@ function renderStatus() {
   $('#stDevice').title = dev ? `${dev.name} (${dev.adapter})` : 'No microphone connected';
   $('#stDevice span').textContent = dev ? `${dev.adapter.replace(' USB Audio', '')} · ${dev.name}` : 'No mic';
   const connected = !!(dev && a.installed && a.onDevice && !a.restartNeeded && a.hooked && !a.detached && !a.error);
-  $('#stMute span').textContent = cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mute Off';
+  $('#stMute').disabled = !!a.detached;
+  $('#stMute span').textContent = a.detached ? 'Mute unavailable' : cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mute Off';
   $('#stMute').title = !connected ? 'Check the input in Settings before relying on mute.'
     : cur.mute ? 'Unmute the mic' : 'Mute the mic for every app';
-  $('#stMute').classList.toggle('red', !!cur.mute);
-  $('#stMute').setAttribute('aria-pressed', String(cur.mute));
+  $('#stMute').classList.toggle('red', !!cur.mute && !a.detached);
+  $('#stMute').setAttribute('aria-pressed', String(cur.mute && !a.detached));
   const gOn = cur.route === 'guitar';
   $('#stGuitar span').textContent = !gOn ? 'Guitar Off' : !connected ? 'Guitar offline' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
   $('#stGuitar').classList.toggle('hot', connected && gOn && !cur.guitar.mute);
   $('#stGuitar').classList.toggle('red', gOn && !!cur.guitar.mute);
-  $('#micDot').hidden = !cur.mute;
+  $('#micDot').hidden = !cur.mute || a.detached;
   $('#setDot').hidden = !banner;
   $('#latChip').textContent = `${Math.round(effectsDelay())} ms delay`;
   renderMonitor();
@@ -1650,6 +1652,8 @@ function renderStatus() {
   renderLevel();
   renderHotkey();
   Studio.refresh();
+  $('#abBtn').disabled = a.detached || (!connected && !bypass);
+  $('#abBtn').title = a.detached ? 'Mic Control is disconnected' : 'Temporarily bypass processing for all apps. Quit restores the saved sound (Ctrl+B).';
   $('#abBtn').classList.toggle('on', bypass);
   $('#abBtn').setAttribute('aria-pressed', String(bypass));
   $('#abBtn').textContent = bypass ? 'Back to processed' : 'A/B original';
@@ -1742,7 +1746,9 @@ document.addEventListener('click', async (e) => {
   try {
     if (act === 'setup') { await api('/api/open-setup', {}); toast('Device Selector opened. It may be behind this window.'); }
     if (act === 'hook') { updateConnection(await api('/api/hook', {})); toast('Reconnected.'); }
-    if (act === 'detach') { updateConnection(await api('/api/detach', {})); toast('Switched off. Every app now gets your untouched mic. Reconnect switches it back on.', 6000); }
+    if (act === 'detach') {
+      if (!confirm("Disconnect Mic Control from Windows?\n\nThis turns off mic processing, Sound modes and Mic Control mute. Mute in your call first. Your saved settings stay available.")) return;
+      updateConnection(await api('/api/detach', {})); toast('Switched off. Every app now gets your untouched mic. Reconnect switches it back on.', 6000); }
     if (act === 'backups') { await api('/api/open-backups', {}); toast('Backups folder opened. It may be behind this window.'); }
     if (act === 'soundok') { updateConnection(await api('/api/sound/clear-crash', {})); }
     if (act === 'noticeok') { await api('/api/notice/clear', {}); state.notice = null; renderStatus(); }
@@ -1788,7 +1794,7 @@ document.addEventListener('keydown', (e) => {
   if (e.repeat && ['m','b'].includes(key)) { e.preventDefault(); return; }
   if (key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
   else if (key === 'y' || (key === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
-  else if (key === 'm') { e.preventDefault(); mixer({ micMute: !cur.mute }); }
+  else if (key === 'm') { e.preventDefault(); $('#stMute').click(); }
   else if (key === 'b') { e.preventDefault(); $('#abBtn').click(); }
 });
 $('#fineTg').addEventListener('click', () => { const on = !document.body.classList.contains('fine'); document.body.classList.toggle('fine', on); $('#fineTg').setAttribute('aria-checked', String(on)); store.set('fine', on); setTimeout(syncAll, 10); });
@@ -2033,22 +2039,22 @@ $('#stMonitor').addEventListener('click', async () => {
   if (m?.on) { toast('Monitoring. Use headphones, or speakers will feed back.'); setTimeout(ping, 1300); }
 });
 // the test recording plays where the monitor does (Chrome names outputs like Windows does)
-async function routePlayer() {
+async function routePlayer(audio = player) {
   const { output, outputs } = state.monitor;
   if (!output || output === 'default') {
-    if (player.setSinkId && player.sinkId) await player.setSinkId('');
+    if (audio.setSinkId && audio.sinkId) await audio.setSinkId('');
     return;
   }
   // Do not let a private test unexpectedly play on Windows' default speakers.
   const out = outputs.find(o => o.id === output);
-  if (!out || !player.setSinkId) throw Error('Select an available test output in Settings.');
+  if (!out || !audio.setSinkId) throw Error('Select an available test output in Settings.');
   const name = out.name.toLowerCase();
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d =>
     d.kind === 'audiooutput' && !['default', 'communications', ''].includes(d.deviceId));
   const exact = devices.filter(d => d.label.toLowerCase() === name);
   const matches = exact.length ? exact : devices.filter(d => d.label.toLowerCase().startsWith(name + ' '));
   if (matches.length !== 1) throw Error('Cannot identify your selected headphones. Check the output in Settings.');
-  await player.setSinkId(matches[0].deviceId);
+  await audio.setSinkId(matches[0].deviceId);
 }
 let cancelRecording = null;
 $('#stTest').addEventListener('click', async () => {
@@ -2145,13 +2151,17 @@ player.addEventListener('error', finishPlayback);
 const LEVEL_TEXT = 'The quick brown fox jumps over the lazy dog. I am talking the way I normally do, at my usual distance from the microphone.';
 function renderLevel() {
   const l = state.level;
-  $('#levelInfo').textContent = l ? `Set for your voice (${fmtDb(l.speech)}) and room (${fmtDb(l.noise)}) on ${l.when.slice(0, 10)}.`
+  $('#levelInfo').textContent = l ? `Last measurement · voice ${fmtDb(l.speech)}FS · room ${fmtDb(l.noise)}FS · suggested ${fmtDb(l.gain)} · current ${fmtDb(cur.gain)}`
     : 'Measure your room and voice in 9 seconds to set boost and gate.';
 }
 function autoLevel() {
   if (!state || actionBusy || $('.modal')) return;
   if (recorder || $('#stTest').disabled || !player.paused) return toast('Finish your mic test first.');
   if (cur.mute) { toast('Unmute the mic first, so it can be heard.'); return; }
+  if (state.apo.detached || !state.apo.onDevice || !state.apo.hooked || state.apo.error || state.apo.restartNeeded) {
+    toast('Connect your mic in Settings before running Auto level.'); return;
+  }
+
   const target = state.levelTarget ?? -22;
   const m = document.createElement('div');
   m.className = 'modal';
@@ -2224,15 +2234,19 @@ function autoLevel() {
     if (voiced.length < 60) return null;  // under about a second of voice: nothing to go by
     const speech = power(voiced.reduce((s, f) => s + f.p, 0) / voiced.length);
     const peak = toDb(Math.max(...talk.map((f) => f.pk)));
-    const gain = clamp(Math.round((target - speech) * 2) / 2, -12, 24);
+    // Leave room for transients in the measured take and round down the peak limit.
+    const requested = Math.round((target - speech) * 2) / 2;
+    const headroom = Math.floor((-3 - peak) * 2) / 2;
+    const gain = clamp(Math.min(requested, headroom), -12, 24);
     // the gate opens 6 dB above the room's loudest moments, but always well under the voice
     const gate = clamp(Math.round(noiseTop + gain + 6), -60, clamp(Math.round(speech + gain - 14), -60, -10));
     const snr = speech - noise, rank = { off: 0, light: 1, medium: 2, strong: 3 };
     const want = snr < 22 ? 'strong' : snr < 32 ? 'medium' : null, had = cur.denoise.on ? cur.denoise.strength : 'off';
-    const denoise = want && rank[want] > rank[had] && catalog.rnnoise?.installed !== false ? want : null;
+    const denoise = want && rank[want] > rank[had] && currentDevice()?.rate === 48000 && catalog.rnnoise?.installed !== false ? want : null;
     const room = snr >= 45 ? 'a very quiet room' : snr >= 35 ? 'a quiet room' : snr >= 25 ? 'some background noise' : 'a noisy room';
     const warn = peak >= -0.5 ? 'Your mic is clipping before it reaches Mic Control. Turn the gain knob on your audio interface down a little and measure again.'
-      : target - speech > 24.4 ? 'Your mic is very quiet, even at full boost. Turn up the gain knob on your audio interface, or move closer, and measure again.'
+      : requested > headroom ? 'The loudest part of this take limits the suggested boost. Measure again with normal speech if you bumped the mic.'
+      : gain === 24 ? 'This reaches the maximum software boost. Check the interface gain and mic distance, then measure again before saving.'
       : target - speech < -12.4 ? 'Your mic is very loud. Turn the gain knob on your audio interface down and measure again.'
       : noiseTop - q[Math.floor(q.length * 0.1)] > 18 ? 'The room wasn\'t steady while listening (a word, a key press?). If the gate feels wrong, measure again.' : '';
     return { speech, noise, peak, gain, gate, denoise, room, warn };
@@ -2262,9 +2276,10 @@ function autoLevel() {
       show(`<div class="wiz-result">
         <div><span>Your voice is at ${fmtDb(r.speech)}</span><b>Mic boost ${fmtDb(r.gain)}</b><span>${r.gain === cur.gain ? 'already right' : `was ${fmtDb(cur.gain)}`}</span></div>
         <div><span>Your room is at ${fmtDb(r.noise)}: ${r.room}</span><b>Noise gate opens above ${fmtDb(r.gate)}</b>${cur.gate.on ? '' : '<span>used once you switch the gate on</span>'}</div>
-        ${r.denoise ? `<div><span>The room can be heard under your voice</span><b>Noise suppression: ${r.denoise[0].toUpperCase() + r.denoise.slice(1)}</b></div>` : ''}
+        <div><span>Peak before effects · ${fmtDb(r.peak)}FS</span><b>Estimated peak after input gain · ${fmtDb(r.peak+r.gain)}FS</b></div>
+        ${r.denoise ? `<div><label><input type="checkbox" id="levelDenoise"> Use ${r.denoise} noise suppression</label><span>Optional. Leave unchecked to keep your current setting. Avoid stacking it with Discord noise suppression.</span></div>` : ''}
         </div>${r.warn ? `<p class="wiz-warn">${esc(r.warn)}</p>` : ''}
-        <div class="wiz-actions"><button class="btn white" data-w="use">Use these</button><button class="btn" data-w="start">Measure again</button><button class="btn" data-w="cancel">Cancel</button></div>`);
+        <div class="wiz-actions"><button class="btn white" data-w="use">Preview settings</button><button class="btn" data-w="start">Measure again</button><button class="btn" data-w="cancel">Cancel</button></div>`);
     } catch (e) { toast(e.message); await close(); }
     finally { running = false; }
   };
@@ -2274,10 +2289,10 @@ function autoLevel() {
     if (w === 'cancel') close();
     else if (w === 'start') run();
     else if (w === 'use' && result) {
-      const r = result;
+      const r = result, changeFilter = $('#levelDenoise', m)?.checked;
       await close();
       cur.gain = r.gain; cur.gate.thresh = r.gate;
-      if (r.denoise) { cur.denoise.on = true; cur.denoise.strength = r.denoise; }
+      if (changeFilter && r.denoise) { cur.denoise.on = true; cur.denoise.strength = r.denoise; }
       changed();
       api('/api/level', { speech: r.speech, noise: r.noise, peak: r.peak, gain: r.gain }).then((s) => { state.level = s.level; renderLevel(); }).catch(() => {});
       toast('Level set for your voice. Click Apply to keep it.');
@@ -2286,8 +2301,9 @@ function autoLevel() {
   document.addEventListener('keydown', onKey);
   document.body.appendChild(m);
   $('.app').inert = true;
-  show(`<p class="desc">Sets your Mic boost and noise gate for your voice and your room. It listens to 3 seconds of silence, then 6 seconds of you talking. Meanwhile apps hear your mic without effects.</p>
-    <p class="desc" style="margin-top:8px">Sit and speak the way you will in calls: same distance, same voice.</p>
+  show(`<p class="desc">Measures your input before effects. Stay quiet for 3 seconds, then talk for 6 seconds. This temporarily sends your unprocessed mic to other apps. Mute in your call first.</p>
+    ${cur.route === 'guitar' && !cur.guitar.mute ? '<p class="wiz-warn">Guitar is mixed into this measurement. For voice only, mute Guitar in the bottom bar first.</p>' : ''}
+    <p class="desc" style="margin-top:8px">Use your normal voice and distance. Review the suggested gain and gate before previewing. Noise suppression only changes if you select it.</p>
     <div class="wiz-actions"><button class="btn white" data-w="start">Start</button><button class="btn" data-w="cancel">Cancel</button></div>`);
 }
 $('#autoLevelBtn').addEventListener('click', autoLevel);

@@ -641,6 +641,35 @@ class HardeningTests(unittest.TestCase):
         self.assertNotEqual(files[1].stat().st_mtime_ns, before[1])
         self.assertIn('Copy: L=0.0', files[1].read_text())
 
+    def test_two_quit_modes_preserve_or_disconnect_the_saved_chain(self):
+        cfg = self.cfg / 'config.txt'
+        cfg.write_text('Device: all\nPreamp: -2 dB\n')
+        engine = self.make_engine({'applied': {'gain': 4}})
+        engine.startup()
+        engine.handle('/api/preview', {'settings': {'gain': 5}})
+        engine.handle('/api/quit', {})
+        engine.finalize()
+        self.assertTrue(engine.quit_requested)
+        self.assertTrue(engine.is_hooked())
+        self.assertEqual(engine.current['gain'], 4)
+        engine = self.make_engine()
+        engine.startup()
+        self.assertFalse(engine.ping()['detached'])
+        with patch.object(engine, 'unhook', side_effect=OSError('read only')), self.assertRaises(OSError):
+            engine.handle('/api/disconnect-and-quit', {})
+        self.assertFalse(engine.quit_requested)
+        self.assertTrue(engine.is_hooked())
+        self.assertEqual(engine.handle('/api/disconnect-and-quit', {}), {'ok': True})
+        engine.finalize()
+        self.assertTrue(engine.quit_requested)
+        self.assertTrue(engine.ping()['detached'])
+        self.assertEqual(cfg.read_text(), 'Device: all\nPreamp: -2 dB\n')
+        again = self.make_engine()
+        again.startup()
+        self.assertTrue(again.detached)
+        self.assertFalse(again.is_hooked())
+        self.assertEqual(again.applied['gain'], 4)
+
     def test_disconnect_is_a_real_off_switch_and_self_repair_respects_it(self):
         cfg = self.cfg / 'config.txt'
         cfg.write_text('Device: all\nPreamp: -3 dB\n')

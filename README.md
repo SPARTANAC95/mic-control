@@ -25,6 +25,16 @@ even while this window is closed.
 
 ![Mic Control Studio with a synthetic test signal](docs/Studio.png)
 
+### Check your voice
+
+**Studio Classic** recalls a calibrated voice sound including +4 dB gain and a –39 dB gate. **Classic · No AI** removes RNNoise from that same chain. Both leave mic mute, input routing and guitar settings alone. Click **Apply** to keep a preview.
+
+**Voice check** records six seconds only after you press Record. Local mic plays the Windows input as mono PCM. Voice chat plays a parallel mono Opus encode targeting 32 kbps. Both use your chosen test output. Closing the panel discards both recordings. Discord filters and network effects are outside this comparison. Try **User Settings → Voice & Video → Mic Test → Let’s Check** in Discord.
+
+**Quit and keep saved sound** stops the controller and restores your saved processing in Windows. **Disconnect and quit** removes processing until **Settings → Equalizer APO → Reconnect**. Disconnect also removes software mute. Mute in the call or on the device before disconnecting.
+
+### Editing
+
 Press **Ctrl+K** to find a preset, effect or page. On wide windows the active instrument's presets stay in the sidebar. On smaller windows open **Presets** above the controls.
 
 - Drag a numbered EQ point to change its frequency and gain. The line shows the combined filter response. A short stem shows where a band's gain differs from that response. Turn on **Fine-tune**, then select the band name to adjust its frequency and Q. **Reset** zeros the five gains, and **Ctrl+Z** undoes the reset.
@@ -49,9 +59,8 @@ so the guitar on Input 2 gets its own channel.
 ## Auto level and presets
 
 **Auto level** listens to 3 seconds of your room and 6 seconds of your voice with the effects off. It then
-sets the Mic boost so your speaking voice sits at -22 dBFS, and the noise gate 6 dB above your room's
-loudest moments (always well under your voice). A noisy room also gets stronger noise suppression.
-Nothing is final until you click Apply. Run it again when you change the gain knob or your distance.
+suggests gain targeting -22 dBFS, with 3 dB of headroom for the measured peak and a +24 dB boost limit. The gate recommendation considers the measured room and speech levels. A stronger noise filter is optional and stays unchecked by default.
+The measurement and recommendation can differ from your applied gain. Click Preview settings to listen and Apply to keep your edits. Measure again if you change the interface gain or your distance.
 
 The built-in presets (Podcast Deep, Broadcast Clear, Radio Host, Gaming Chat, Meeting, Natural) are tuned
 for a voice at that level and measured, through Equalizer APO's own engine, to come out at the same

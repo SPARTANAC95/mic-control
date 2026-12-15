@@ -49,12 +49,12 @@ sealed class Tray : IDisposable
     readonly NotifyIcon icon;
     readonly HttpClient http;
     readonly System.Windows.Forms.Timer poll, watch;
-    readonly ToolStripMenuItem muteItem, monitorItem, soundMenu;
+    readonly ToolStripMenuItem muteItem, monitorItem, soundMenu, quitItem, disconnectItem;
     static readonly (string Id, string Name)[] Modes =
         { ("off", "Off"), ("movie", "Movie"), ("night", "Night"), ("game", "Game"), ("competitive", "Competitive"), ("voice", "Voice"), ("music", "Music") };
     readonly SynchronizationContext ui;
     Icon live, muted, liveMon, mutedMon;
-    bool isMuted, monitorOn, busy;
+    bool isMuted, monitorOn, busy, disconnected, quitting;
     string soundMode = "off";
     IntPtr hiddenWindow;
     readonly HotkeyWindow hotkeys;
@@ -82,15 +82,24 @@ sealed class Tray : IDisposable
             soundMenu.DropDownItems.Add(new ToolStripMenuItem(name, null, async (_, _) => await Post("api/sound", $"{{\"mode\":\"{id}\"}}")) { Tag = id });
         menu.Items.Add(soundMenu);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("Quit Mic Control", null, async (_, _) => { await Post("api/quit", "{}"); Quit(); }));
+        quitItem = new ToolStripMenuItem("Quit and keep saved sound", null, async (_, _) => await RequestQuit(false));
+        disconnectItem = new ToolStripMenuItem("Disconnect and quit...", null, async (_, _) => await RequestQuit(true));
+        menu.Items.Add(quitItem);
+        menu.Items.Add(disconnectItem);
 
         hotkeys = new HotkeyWindow(async () =>
         {
+            if (disconnected) { osd.Flash("Disconnected. Mute unavailable", true); return; }
             string answer = await Post("api/mixer", "{\"micMute\":\"toggle\"}");
             if (answer == null) { osd.Flash("Mic Control isn't answering", true); return; }
             try
             {
                 using var doc = JsonDocument.Parse(answer);
+                if (doc.RootElement.GetProperty("apo").GetProperty("detached").GetBoolean())
+                {
+                    osd.Flash("Disconnected. Mute unavailable", true);
+                    return;
+                }
                 bool nowMuted = doc.RootElement.GetProperty("current").GetProperty("mute").GetBoolean();
                 osd.Flash(nowMuted ? "Mic muted" : "Mic live", nowMuted);
             }
@@ -111,6 +120,31 @@ sealed class Tray : IDisposable
             if (w != IntPtr.Zero && Win.IsIconic(w) && Win.IsWindowVisible(w)) { Win.ShowWindow(w, Win.SW_HIDE); hiddenWindow = w; }
         };
         watch.Start();
+    }
+
+    async Task RequestQuit(bool disconnect)
+    {
+        if (quitting) return;
+        quitting = true;
+        try
+        {
+            if (disconnect && MessageBox.Show(
+                "This turns off mic processing, Sound modes and Mic Control's mute. Other apps may hear your raw inputs. " +
+                "Mute in your call or on your device first.\n\nSaved settings stay available. Use Settings > Reconnect to turn processing back on.\n\nDisconnect and quit?",
+                Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var reply = await http.PostAsync(disconnect ? "api/disconnect-and-quit" : "api/quit", content);
+            reply.EnsureSuccessStatusCode();
+            using var body = JsonDocument.Parse(await reply.Content.ReadAsStringAsync());
+            if (!body.RootElement.GetProperty("ok").GetBoolean()) throw new InvalidOperationException();
+            Quit();
+        }
+        catch
+        {
+            icon.ShowBalloonTip(5000, Title, "Quit was not confirmed. Check the connection in Settings.", ToolTipIcon.Warning);
+        }
+        finally { quitting = false; }
     }
 
     void ShowWindow()
@@ -134,7 +168,11 @@ sealed class Tray : IDisposable
         {
             using var doc = JsonDocument.Parse(await http.GetStringAsync("api/ping"));
             var r = doc.RootElement;
-            isMuted = r.TryGetProperty("muted", out var m) && m.GetBoolean();
+            disconnected = r.TryGetProperty("detached", out var off) && off.GetBoolean();
+            quitItem.Text = disconnected ? "Quit (already disconnected)" : "Quit and keep saved sound";
+            disconnectItem.Visible = !disconnected;
+            muteItem.Enabled = soundMenu.Enabled = !disconnected;
+            isMuted = !disconnected && r.TryGetProperty("muted", out var m) && m.GetBoolean();
             var mon = r.GetProperty("monitor");
             monitorOn = mon.GetProperty("on").GetBoolean();
             string lat = "";
@@ -154,6 +192,7 @@ sealed class Tray : IDisposable
             string snd = soundMode == "off" ? "" : $" · {modeName}";
             icon.Icon = isMuted ? (monitorOn ? mutedMon : muted) : (monitorOn ? liveMon : live);
             icon.Text = Trim($"{Title} · {(isMuted ? "mic muted" : "live")}{snd}{lat}");
+            if (disconnected) { icon.Text = Title + " - processing and mute disconnected"; soundMenu.Text = "Sound modes off"; }
             muteItem.Checked = isMuted;
             monitorItem.Checked = monitorOn;
         }

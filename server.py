@@ -1412,7 +1412,7 @@ class MicControl:
         if player:
             self.last_player = self.last_ping
         return {"ok": True, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
-                "muted": bool(self.current["mute"]), "guitarOn": self.current["route"] == "guitar",
+                "muted": bool(self.current["mute"]), "detached": self.detached, "guitarOn": self.current["route"] == "guitar",
                 "guitarMute": self.current["guitar"]["mute"], "tray": tray.alive(),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
                 "soundMode": self.sound, "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
@@ -1711,7 +1711,11 @@ class MicControl:
                 return {"ok": True}
             elif path == "/api/sound/clear-crash":
                 self.save_changes(sound_crash=None)
-            elif path == "/api/quit":
+            elif path in ("/api/quit", "/api/disconnect-and-quit"):
+                # The regular quit keeps the last saved chain active in Windows.
+                # Only the explicit, confirmed tray action requests a persistent disconnect.
+                if path == "/api/disconnect-and-quit":
+                    self.set_detached(True)
                 self.quit_requested = True
                 return {"ok": True}
             elif path == "/api/autostart":
@@ -1735,8 +1739,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, payload, ctype="application/json", cache=False, headers=None):
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-        self._headers(code, ctype, len(data), cache, headers)
-        self.wfile.write(data)
+        try:
+            self._headers(code, ctype, len(data), cache, headers)
+            self.wfile.write(data)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # A closing window can drop the response after its action completed.
+            self.close_connection = True
 
     def _headers(self, code, ctype, length, cache, headers=None):
         self.send_response(code)

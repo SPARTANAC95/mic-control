@@ -1,0 +1,82 @@
+// Only for ui_fixture.py with muted Chromium and a generated tone.
+async page => {
+  if (new URL(page.url()).port !== '47827') throw Error('Use the isolated server.');
+  const check=(ok,msg)=>{if(!ok) throw Error(msg);};
+  await page.addInitScript(()=>{
+    const test=window.testVoice={streams:[],urls:new Map(),plays:0,contexts:[]};
+    const original=URL.createObjectURL.bind(URL), revoke=URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL=blob=>{const url=original(blob);test.urls.set(url,blob);return url;};
+    URL.revokeObjectURL=url=>{test.urls.delete(url);revoke(url);};
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function(){test.plays++;return play.call(this);};
+    Object.defineProperty(navigator,'mediaDevices',{value:{
+      async enumerateDevices(){return [{kind:'audioinput',deviceId:'mock',label:'Analogue 1 + 2 (Focusrite USB Audio)'}];},
+      async getUserMedia(){
+        if(test.delay)await new Promise(resolve=>test.pending=resolve);
+        const ctx=new AudioContext({sampleRate:48000}), dest=ctx.createMediaStreamDestination();
+        const tone=ctx.createOscillator(), amp=ctx.createGain();
+        amp.gain.value=.1;tone.frequency.value=220;tone.connect(amp);amp.connect(dest);tone.start();await ctx.resume();
+        test.contexts.push(ctx);test.streams.push(dest.stream);return dest.stream;
+      }
+    }});
+    window.addEventListener('pagehide',()=>test.contexts.forEach(c=>c.close()));
+  });
+  await page.reload();await page.waitForFunction(()=>!document.querySelector('.app').inert);
+  await page.click('[data-go=mic]');
+  const classic=page.locator('#micBuiltins .pitem').filter({hasText:'Studio Classic'});
+  const hardware=()=>page.evaluate(()=>JSON.stringify([cur.guitar,cur.route,cur.mute]));
+  const kept=await hardware();
+  await classic.click();
+  check(kept===await hardware(),'Classic changed hardware');
+  const baseline=await page.evaluate(()=>structuredClone(cur));
+  check(baseline.gain===4&&baseline.gate.thresh===-39&&baseline.bass.gain===7&&baseline.comp.thresh===-26&&baseline.comp.makeup===7&&baseline.deesser.thresh===-32&&baseline.denoise.on,'Classic values lost');
+  await page.locator('#micBuiltins .pitem').filter({hasText:'No AI'}).click();
+  baseline.denoise.on=false;
+  check(await page.evaluate(()=>JSON.stringify(cur))===JSON.stringify(baseline),'No AI changed other controls');
+  await classic.click();
+  await page.evaluate(()=>{state.level={when:'2026-12-15',speech:-46.5,noise:-75.9,gain:24};state.monitor.output='default';});
+  const open=()=>page.click('#voiceCheckBtn'), record=()=>page.click('[data-vc=record]');
+  const close=()=>page.keyboard.press('Escape');
+  const clean=()=>page.evaluate(()=>testVoice.streams.every(s=>!s.active)&&!stream&&!testVoice.urls.size);
+  await open();
+  check(await page.evaluate(()=>!testVoice.streams.length),'Opened input before recording');
+  check(await page.locator('.check-level.caution').isVisible(),'Quiet gate warning missing');
+  await page.screenshot({path:'output/voice-check.png'});
+  await page.setViewportSize({width:320,height:660});
+  check(await page.evaluate(()=>{const m=document.querySelector('.voice-check .modal-panel');return m.scrollWidth<=m.clientWidth+1;}),'Narrow voice check overflow');
+  await page.setViewportSize({width:1320,height:900});
+  await record();await page.waitForSelector('[data-vc=pcm]:enabled',{timeout:10000});
+  const formats=await page.evaluate(async()=> {
+    const c=testVoice.contexts[0];const result=[];
+    for(const file of testVoice.urls.values()){
+      const buf=await c.decodeAudioData(await file.arrayBuffer());
+      result.push([file.type,buf.numberOfChannels,buf.duration,Math.max(...buf.getChannelData(0).subarray(24000,48000))]);
+    }
+    return result;
+  });
+  console.log('Local check',formats);
+  check(formats.length===2&&formats.every(f=>f[1]===1&&f[2]>5.5&&f[2]<6.7&&f[3]>.05),'Invalid mono comparison');
+  check(formats.some(f=>f[0].includes('opus'))&&formats.some(f=>f[0].includes('pcm')),'Wrong formats');
+  check(await page.evaluate(()=>!stream&&testVoice.plays===0),'Mic or playback active after capture');
+  await page.click('[data-vc=pcm]');await page.waitForFunction(()=>testVoice.plays===1);
+  await page.click('[data-vc=opus]');await page.waitForFunction(()=>testVoice.plays===2);
+  await page.waitForTimeout(200);
+  check(await page.getAttribute('[data-vc=opus]','aria-pressed')==='true','Opus playback failed');
+  await page.evaluate(()=>state.monitor.output='stale');
+  await page.click('[data-vc=pcm]');await page.waitForTimeout(100);
+  check(await page.evaluate(()=>testVoice.plays===2),'Fell back to speakers');
+  await close();check(await clean(),'Leaked URLs or stream after close');
+  await open();await record();await page.waitForSelector('[data-vc=record].red');await close();
+  check(await clean(),'Capture stayed active on Escape');
+  await page.evaluate(()=>testVoice.delay=true);
+  await open();await record();await page.waitForFunction(()=>!!testVoice.pending);await close();
+  await page.evaluate(()=>{testVoice.delay=false;testVoice.pending();});
+  await page.waitForFunction(()=>testVoice.streams.length===3&&!testVoice.streams[2].active);
+  check(await clean(),'Late mic request leaked');
+  await page.click('#meterBtn');await page.waitForFunction(()=>meterTap?.latest);
+  await open();await record();await page.waitForSelector('[data-vc=record].red');await close();
+  check(await page.evaluate(()=>stream?.active),'Closed unrelated meter');
+  await page.click('#meterBtn');
+  if (await page.isEnabled('#revertBtn')) await page.click('#revertBtn');
+  await page.waitForFunction(()=>!actionBusy && !state.dirty);
+}
