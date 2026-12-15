@@ -273,6 +273,9 @@ class Player:
         if not CLIP_ID.fullmatch(cid) or version not in VERSIONS:
             return None
         with self.lock:
+            # A background import may have written audio before its index commits.
+            if not any(c["id"] == cid for c in self.clips):
+                return None
             folder = self._audio_dir(cid, revision)
             if folder is None:
                 return None
@@ -379,9 +382,16 @@ class Player:
                 self.procs.pop(cid, None)
                 if cid not in self.jobs:  # deleted while it rendered
                     return
-                if proc.returncode or not (target / "info.json").is_file() or not all(
-                        (target / f"{v}.flac").is_file() for v in VERSIONS):
+                if proc.returncode:
                     raise RuntimeError(last[-200:] or f"render exited with {proc.returncode}")
+                # A successful process exit alone cannot validate a replacement.
+                # Keep the previous revision intact if any output is incomplete.
+                measured = self._read_info(target / "info.json")
+                if (measured.get("recipes") != chain.SOUND_VERSION
+                        or set(measured.get("versions", {})) != set(VERSIONS)
+                        or any(not file.is_file() or not file.stat().st_size
+                               for file in (target / f"{v}.flac" for v in VERSIONS))):
+                    raise RuntimeError("Incomplete audio or measurements. Render the clip again.")
                 if update:
                     previous = self._audio_dir(cid)
                     info = json.loads((target / "info.json").read_text(encoding="utf-8"))
@@ -510,8 +520,12 @@ def _run_stage(lib, pid, values, left, right):
 def _measure(path):
     """Integrated loudness, loudness range, true peak and the short-term loudness curve (every 0.5 s)."""
     ff, _ = ffmpeg()
-    out = subprocess.run([ff, "-hide_banner", "-nostats", "-v", "verbose", "-i", str(path), "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"],
-                         capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW).stderr
+    result = subprocess.run([ff, "-hide_banner", "-nostats", "-xerror", "-v", "verbose", "-i", str(path),
+                             "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"],
+                            capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW)
+    out = result.stderr
+    if result.returncode or "Summary:" not in out:
+        raise ValueError(f"Could not measure {path.name}. The rendered audio may be incomplete.")
     curve = []
     for m in re.finditer(r"t:\s*([\d.]+)\s+TARGET.*?S:\s*(-?[\d.]+|-inf)", out):
         t = float(m.group(1))

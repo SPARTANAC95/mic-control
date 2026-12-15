@@ -42,7 +42,7 @@ sealed class ClipSource : ISampleProvider
     public volatile Clip Settings;
     double position;
     int tail;
-    public bool Ended { get; private set; }
+    public volatile bool Ended;
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(48000, 1);
     public ClipSource(float[] samples, Clip settings) { this.samples = samples; Settings = settings; position = settings.start * 48000; }
     public int Read(float[] buffer, int offset, int count)
@@ -51,6 +51,8 @@ sealed class ClipSource : ISampleProvider
         var c = Settings;
         int first = Math.Clamp((int)(c.start * 48000), 0, samples.Length - 1);
         int end = Math.Clamp((int)(c.end * 48000), first + 1, samples.Length);
+        // Only delayed effects need a long tail. A dry clip must be retriggerable immediately.
+        int tailFrames = c.fx.echo > 0 || c.fx.reverb > 0 ? 96000 : c.fx.pitch != 0 ? 1024 : 0;
         int written = 0;
         for (; written < count; written++)
         {
@@ -58,7 +60,7 @@ sealed class ClipSource : ISampleProvider
             if (position >= end)
             {
                 if (c.loop) { position = first; tail = 0; }
-                else if (++tail > 48000 * 2) { Ended = true; break; }
+                else if (++tail > tailFrames) { Ended = true; break; }
                 else { buffer[offset + written] = 0; continue; }
             }
             int p = (int)position++;
@@ -66,26 +68,45 @@ sealed class ClipSource : ISampleProvider
             float fade = Math.Min(1f, Math.Min((p - first) / 144f, (end - 1 - p) / 144f));
             buffer[offset + written] = samples[p] * Math.Max(0, fade);
         }
+        if (!c.loop && position >= end && tail >= tailFrames) Ended = true;
         return written;
     }
 }
 
 sealed class Effects : ISampleProvider
 {
-    readonly SmbPitchShiftingSampleProvider pitch;
-    public volatile Fx Settings;
+    readonly ISampleProvider source;
+    sealed record State(Fx Fx, SmbPitchShiftingSampleProvider? Pitch);
+    volatile State state;
+    public Fx Settings
+    {
+        get => state.Fx;
+        set => state = BuildState(value, state.Pitch);
+    }
+    // Build the FFT on the command thread, only for a shifted voice. Dropping its state
+    // at zero avoids replaying stale speech when the effect is switched on again.
+    State BuildState(Fx fx, SmbPitchShiftingSampleProvider? previous = null) =>
+        new(fx, fx.pitch == 0 ? null : previous ?? new SmbPitchShiftingSampleProvider(source, 1024, 4, 1));
     readonly float[] delay = new float[48000];
     readonly float[] room = new float[48000];
     int cursor;
+    bool hadEcho, hadRoom;
     double phase;
     float low, high, last, gain;
-    public WaveFormat WaveFormat => pitch.WaveFormat;
-    public Effects(ISampleProvider source, Fx fx) { pitch = new(source, 1024, 4, 1); Settings = fx; gain = fx.volume; }
+    public WaveFormat WaveFormat => source.WaveFormat;
+    public Effects(ISampleProvider source, Fx fx) { this.source = source; state = BuildState(fx); gain = fx.volume; }
     public int Read(float[] buffer, int offset, int count)
     {
-        var fx = Settings;
-        pitch.PitchFactor = MathF.Pow(2, fx.pitch / 12);
-        int read = pitch.Read(buffer, offset, count);
+        var current = state;
+        var fx = current.Fx;
+        var pitch = current.Pitch;
+        if (pitch != null) pitch.PitchFactor = MathF.Pow(2, fx.pitch / 12);
+        int read = (pitch ?? source).Read(buffer, offset, count);
+        // Delays must not retain earlier dry or muted speech for a future effects toggle.
+        bool echoOn = fx.echo > 0 && fx.volume > 0, roomOn = fx.reverb > 0 && fx.volume > 0;
+        if (hadEcho && !echoOn) Array.Clear(delay);
+        if (hadRoom && !roomOn) Array.Clear(room);
+        hadEcho = echoOn; hadRoom = roomOn;
         for (int i = offset; i < offset + read; i++)
         {
             float x = float.IsFinite(buffer[i]) ? buffer[i] : 0;
@@ -93,17 +114,26 @@ sealed class Effects : ISampleProvider
             high = .9622f * (high + x - last); last = x;
             low += .325f * (high - low);
             if (fx.telephone) x = low * 1.5f;
-            float ring = (float)Math.Sin(phase);
-            phase = (phase + 2 * Math.PI * 55 / 48000) % (2 * Math.PI);
-            x *= 1 - fx.robot + fx.robot * ring;
-            float drive = MathF.Tanh(x * (1 + fx.drive * 12));
-            x = x * (1 - fx.drive) + drive * fx.drive;
-            int delayed = (cursor + 48000 - 12000) % 48000;
-            float echo = delay[delayed];
-            delay[cursor] = Math.Clamp(x + echo * .38f, -2, 2);
-            float reverb = (room[(cursor + 48000 - 1487) % 48000] + room[(cursor + 48000 - 2137) % 48000]
-                + room[(cursor + 48000 - 3163) % 48000] + room[(cursor + 48000 - 4079) % 48000]) * .25f;
-            room[cursor] = Math.Clamp(x + reverb * .65f, -2, 2);
+            if (fx.robot != 0)
+            {
+                x *= 1 - fx.robot + fx.robot * (float)Math.Sin(phase);
+                phase += 2 * Math.PI * 55 / 48000;
+                if (phase >= 2 * Math.PI) phase -= 2 * Math.PI;
+            }
+            if (fx.drive != 0)
+                x = x * (1 - fx.drive) + MathF.Tanh(x * (1 + fx.drive * 12)) * fx.drive;
+            float echo = 0, reverb = 0;
+            if (echoOn)
+            {
+                echo = delay[(cursor + 48000 - 12000) % 48000];
+                delay[cursor] = Math.Clamp(x + echo * .38f, -2, 2);
+            }
+            if (roomOn)
+            {
+                reverb = (room[(cursor + 48000 - 1487) % 48000] + room[(cursor + 48000 - 2137) % 48000]
+                    + room[(cursor + 48000 - 3163) % 48000] + room[(cursor + 48000 - 4079) % 48000]) * .25f;
+                room[cursor] = Math.Clamp(x + reverb * .65f, -2, 2);
+            }
             gain += (fx.volume - gain) * .002f;
             buffer[i] = Math.Clamp((x + echo * fx.echo + reverb * fx.reverb) * gain, -.95f, .95f);
             cursor = (cursor + 1) % 48000;
@@ -134,7 +164,7 @@ sealed class Bus : IDisposable
         try { output.Init(new SampleToWaveProvider(new MonoToStereoSampleProvider(new Limited(Mixer)))); output.Play(); }
         catch { output.Dispose(); device.Dispose(); throw; }
     }
-    public void Dispose() { output.Stop(); output.Dispose(); device.Dispose(); }
+    public void Dispose() { try { output.Dispose(); } finally { device.Dispose(); } }
 }
 
 sealed class Engine : IDisposable
@@ -152,10 +182,13 @@ sealed class Engine : IDisposable
     readonly object recordGate = new();
     Effects? micFx;
     string? recordPath;
-    DateTime recordAt;
+    long recordAt;
+    double RecordSeconds => (Environment.TickCount64 - recordAt) / 1000.0;
+    volatile string? micError, recordError;
     string? error;
     string? routeId;
     string? previewId;
+    long previewIdleSince;
     readonly Thread keys;
     volatile bool quit;
     bool hotkeys;
@@ -212,7 +245,9 @@ sealed class Engine : IDisposable
                 case "configure":
                     clips.Clear();
                     foreach (var c in JsonSerializer.Deserialize<Clip[]>(j.GetProperty("clips"))!) clips[c.id] = c;
-                    hotkeys = Bool(j, "hotkeys");
+                    bool enableKeys = Bool(j, "hotkeys");
+                    if (!hotkeys && enableKeys) Array.Fill(down, true); // require a fresh key press
+                    hotkeys = enableKeys;
                     bool nextListen = Bool(j, "listen");
                     string nextOutput = Str(j, "listenOutput");
                     if (listen != nextListen || listenOutput != nextOutput)
@@ -242,12 +277,16 @@ sealed class Engine : IDisposable
                                 string input = Str(j, "input");
                                 if (input == "" || input == "default") throw new InvalidOperationException("Choose your physical microphone.");
                                 micDevice = Device(input, DataFlow.Capture);
-                                mic = new WasapiCapture(micDevice);
+                                var capture = mic = new WasapiCapture(micDevice);
                                 var buffer = new BufferedWaveProvider(mic.WaveFormat) { BufferDuration = TimeSpan.FromMilliseconds(200), DiscardOnBufferOverflow = true, ReadFully = true };
                                 micFx = new Effects(Mono(buffer.ToSampleProvider()), new Fx(volume: 1));
                                 route.Mixer.AddMixerInput(micFx);
                                 mic.DataAvailable += (_, e) => { if (buffer.BufferedDuration.TotalMilliseconds > 120) buffer.ClearBuffer(); buffer.AddSamples(e.Buffer, 0, e.BytesRecorded); };
-                                mic.RecordingStopped += (_, e) => { if (e.Exception != null) error = "Microphone disconnected: " + e.Exception.Message; };
+                                mic.RecordingStopped += (_, e) =>
+                                {
+                                    if (e.Exception != null && ReferenceEquals(mic, capture))
+                                        micError = "Microphone disconnected: " + e.Exception.Message;
+                                };
                                 mic.StartRecording();
                             }
                         }
@@ -266,7 +305,7 @@ sealed class Engine : IDisposable
             }
             voices.RemoveAll(v => v.source.Ended);
             return new { route = route != null && route.Error == null, routeOutput = routeId, mic = mic != null,
-                recording = recording != null, recordPath, recordSeconds = recording == null ? 0 : (DateTime.UtcNow - recordAt).TotalSeconds,
+                recording = recording != null, recordPath, recordSeconds = recording == null ? 0 : RecordSeconds,
                 playing = voices.Where(v => !v.monitor).Select(v => new { id = v.id, preview = v.preview }).ToArray(),
                 listening = voices.Where(v => v.monitor).Select(v => v.id).ToArray(),
                 listenError, error = error ?? route?.Error ?? preview?.Error };
@@ -334,6 +373,7 @@ sealed class Engine : IDisposable
             }
             if (preview == null) { previewId = device.ID; preview = new Bus(device); }
             else device.Dispose();
+        previewIdleSince = 0;
         return preview!;
     }
     void StopVoices(string id = "")
@@ -345,9 +385,15 @@ sealed class Engine : IDisposable
     void StopRoute()
     {
         foreach (var v in voices.Where(v => !v.preview || v.monitor).ToArray()) { v.bus.Mixer.RemoveMixerInput(v.fx); voices.Remove(v); }
-        mic?.StopRecording(); mic?.Dispose(); mic = null; micFx = null;
-        micDevice?.Dispose(); micDevice = null;
-        route?.Dispose(); route = null; routeId = null; error = null; listenError = null;
+        var capture = mic; var device = micDevice; var bus = route;
+        mic = null; micFx = null; micDevice = null; micError = null;
+        route = null; routeId = null; error = null; listenError = null;
+        try { capture?.Dispose(); }
+        finally
+        {
+            try { device?.Dispose(); }
+            finally { bus?.Dispose(); }
+        }
     }
     void StartRecording(string output, string path)
     {
@@ -357,20 +403,37 @@ sealed class Engine : IDisposable
         { recordDevice.Dispose(); recordDevice = null; throw new InvalidOperationException("Record from the headphones where you hear people, not your outgoing virtual cable."); }
         try
         {
-            recording = new WasapiLoopbackCapture(recordDevice);
+            var capture = recording = new WasapiLoopbackCapture(recordDevice);
             writer = new WaveFileWriter(path, recording.WaveFormat);
-            recordPath = path; recordAt = DateTime.UtcNow;
-            recording.DataAvailable += (_, e) => { lock (recordGate) { if (writer != null && (DateTime.UtcNow - recordAt).TotalSeconds < 120) writer.Write(e.Buffer, 0, e.BytesRecorded); } };
-            recording.RecordingStopped += (_, e) => { if (e.Exception != null) error = "Recording stopped: " + e.Exception.Message; };
+            recordPath = path; recordAt = Environment.TickCount64;
+            recording.DataAvailable += (_, e) => { lock (recordGate) { if (ReferenceEquals(recording, capture) && writer != null && RecordSeconds < 120) writer.Write(e.Buffer, 0, e.BytesRecorded); } };
+            recording.RecordingStopped += (_, e) =>
+            {
+                if (e.Exception != null && ReferenceEquals(recording, capture))
+                    recordError = "Recording stopped: " + e.Exception.Message;
+            };
             recording.StartRecording();
         }
         catch { StopRecording(); throw; }
     }
     void StopRecording()
     {
-        recording?.StopRecording(); recording?.Dispose(); recording = null;
-        lock (recordGate) { writer?.Dispose(); writer = null; }
-        recordDevice?.Dispose(); recordDevice = null;
+        var capture = recording;
+        var device = recordDevice;
+        try { capture?.Dispose(); }
+        finally
+        {
+            recording = null; recordDevice = null; recordError = null;
+            try
+            {
+                lock (recordGate)
+                {
+                    var file = writer; writer = null;
+                    file?.Dispose();
+                }
+            }
+            finally { device?.Dispose(); }
+        }
     }
     void Keys()
     {
@@ -379,12 +442,38 @@ sealed class Engine : IDisposable
             Thread.Sleep(25);
             lock (gate)
             {
-                if (recording != null && (DateTime.UtcNow - recordAt).TotalSeconds >= 120) StopRecording();
+                if (quit) break; // no hotkey can reopen a bus after Dispose
+                try
+                {
+                    if (recording != null && (recordError != null || RecordSeconds >= 120))
+                    {
+                        if (recordError != null) error = recordError;
+                        StopRecording();
+                    }
+                    if (route != null && (micError ?? route.Error) is string reason)
+                    {
+                        StopRoute();
+                        error = reason;
+                    }
+                    voices.RemoveAll(v => v.source.Ended);
+                    // Let the last queued output drain before releasing the device.
+                    bool idle = preview != null && !voices.Any(v => v.preview);
+                    if (!idle) previewIdleSince = 0;
+                    else if (previewIdleSince == 0) previewIdleSince = Environment.TickCount64;
+                    if (preview != null && (preview.Error != null || (idle && Environment.TickCount64 - previewIdleSince >= 250)))
+                    {
+                        if (preview.Error != null) error = preview.Error;
+                        voices.RemoveAll(v => v.preview);
+                        var ended = preview; preview = null; ended.Dispose();
+                    }
+                }
+                catch (Exception e) { error = e.Message; }
+                if (!hotkeys) continue;
                 bool modifier = (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0;
                 for (int n = 0; n <= 9; n++)
                 {
                     bool pressed = modifier && ((GetAsyncKeyState(0x30 + n) & 0x8000) != 0 || (GetAsyncKeyState(0x60 + n) & 0x8000) != 0);
-                    if (hotkeys && pressed && !down[n])
+                    if (pressed && !down[n])
                     {
                         try { if (n == 0) StopVoices(); else { var c = clips.Values.FirstOrDefault(c => c.hotkey == n); if (c != null) Play(c.id, false); } error = null; }
                         catch (Exception e) { error = e.Message; }
@@ -394,5 +483,14 @@ sealed class Engine : IDisposable
             }
         }
     }
-    public void Dispose() { quit = true; lock (gate) { StopRecording(); StopVoices(); StopRoute(); } keys.Join(1000); }
+    public void Dispose()
+    {
+        quit = true;
+        lock (gate)
+        {
+            try { StopRecording(); }
+            finally { try { StopVoices(); } finally { StopRoute(); } }
+        }
+        keys.Join(1000);
+    }
 }

@@ -1,7 +1,7 @@
 // MicMonitor: lowest-latency "hear yourself" for Mic Control.
 //
-// Captures the mic endpoint in shared mode (Equalizer APO's effects are already applied: exactly what apps
-// hear) and plays it to an output endpoint. A capture thread and a render thread, each woken by Windows
+// Captures the mic endpoint in shared mode (includes active Equalizer APO effects,
+// before any extra processing by the chat app) and plays it to an output endpoint. A capture thread and a render thread, each woken by Windows
 // when its device needs data, share an adaptive jitter buffer: it keeps only a small cushion (grown after a
 // dropout, shrunk again when things are calm) and trims or stretches it with short crossfades, so two
 // devices with different clocks never drift into extra delay. The output gets exactly one period at a time.
@@ -105,7 +105,7 @@ sealed partial class Monitor
     const int XF = 64;             // crossfade length for trims/stretches (1.3 ms)
     int margin, minMargin, maxMargin;
     long minFill = long.MaxValue, windowFrames, calmFrames, framesOut;
-    bool playing;
+    bool playing, rebuffering;
     int fadeLeft; long fadeOld;    // after a splice: frames still fading out from the old continuation
     long pending;                  // splice decided by Adapt, done at the next pull (+ skip ahead, - replay)
     long trimmed, stretched, underruns, late;
@@ -129,14 +129,15 @@ sealed partial class Monitor
         int inCh = capFmt.nChannels;
         bool inFloat = Audio.IsFloat(capFmtPtr);
         int inBits = capFmt.wBitsPerSample;
+        Audio.ValidateFormat(capFmt, inFloat);
 
         // ---- capture: shared (so the effects apply), smallest period Windows offers
-        var capEvt = new AutoResetEvent(false);
+        using var capEvt = new AutoResetEvent(false);
         capPacket = Audio.InitShared(cap, capFmtPtr, convert: false, headroomHns: 1_000_000);  // 100 ms headroom
         Audio.Check(cap.SetEventHandle(capEvt.SafeWaitHandle.DangerousGetHandle()), "mic event");
 
         // ---- render: exclusive at the hardware minimum if asked and possible, else shared
-        var renEvt = new AutoResetEvent(false);
+        using var renEvt = new AutoResetEvent(false);
         IntPtr renFmtPtr;
         if (exclusive && (renFmtPtr = Audio.InitExclusive(ref ren, renId, (uint)rate, scale, out renPeriod)) != IntPtr.Zero)
             mode = "exclusive";
@@ -152,6 +153,7 @@ sealed partial class Monitor
         var rf = Marshal.PtrToStructure<WaveFormatEx>(renFmtPtr);
         outCh = rf.nChannels;
         bool renFloat = Audio.IsFloat(renFmtPtr); int renBits = rf.wBitsPerSample;
+        Audio.ValidateFormat(rf, renFloat);
         Audio.Check(ren.GetBufferSize(out uint renBuf), "output buffer");
 
         InitializeBuffer();
@@ -171,9 +173,16 @@ sealed partial class Monitor
                 long lastWake = 0, windowStart = Stopwatch.GetTimestamp(), lateInWindow = 0, windowOut = 0;
                 double tickMs = 1000.0 / Stopwatch.Frequency, periodMs = renPeriod * 1000.0 / rate;
                 Audio.Check(ren.Start(), "start output");
+                long lastOutput = Environment.TickCount64;
                 while (Running)
                 {
-                    if (!renEvt.WaitOne(200)) continue;
+                    if (!renEvt.WaitOne(200))
+                    {
+                        if (Environment.TickCount64 - lastOutput >= 3000)
+                            throw new TimeoutException("Output stopped responding.");
+                        continue;
+                    }
+                    lastOutput = Environment.TickCount64;
                     long now = Stopwatch.GetTimestamp();
                     if (lastWake != 0 && framesOut > rate / 4 && (now - lastWake) * tickMs > periodMs * 1.8) { late++; lateInWindow++; }
                     lastWake = now;
@@ -200,7 +209,7 @@ sealed partial class Monitor
                     if (got < want) Array.Clear(buf, got * outCh, ((int)want - got) * outCh);
                     Audio.Check(renSvc.GetBuffer(want, out IntPtr p), "output buffer");
                     for (int i = 0; i < want * outCh; i++) Audio.Write(p, i, buf[i], renFloat, renBits);
-                    renSvc.ReleaseBuffer(want, 0);
+                    Audio.Check(renSvc.ReleaseBuffer(want, 0), "submit output");
                     framesOut += want; windowOut += want;
                 }
                 ren.Stop();
@@ -212,24 +221,26 @@ sealed partial class Monitor
         using var mmCap = new ProAudio();
         if (mode == "exclusive")  // exclusive output needs a full first buffer before Start
         {
-            renSvc.GetBuffer(renBuf, out _); renSvc.ReleaseBuffer(renBuf, 2 /*silent*/);
+            Audio.Check(renSvc.GetBuffer(renBuf, out _), "prime output");
+            Audio.Check(renSvc.ReleaseBuffer(renBuf, 2 /*silent*/), "submit silence");
         }
-        renThread.Start();
         Audio.Check(cap.Start(), "start mic");
+        renThread.Start();
         var tmp = new float[Math.Max(capPacket, 4096) * 4 * outCh];
         float vol = Program.Volume;
-        long lastReport = Environment.TickCount64, lastPacket = 0;
+        long lastReport = Environment.TickCount64, lastPacket = 0, lastCapture = lastReport;
         try
         {
             while (Running)
             {
                 if (capEvt.WaitOne(200))
                 {
-                    while (true)
+                    while (Running)
                     {
                         Audio.Check(capSvc.GetNextPacketSize(out uint packet), "mic packet");
                         if (packet == 0) break;
                         Audio.Check(capSvc.GetBuffer(out IntPtr data, out uint n, out uint flags, out ulong pos, out _), "mic buffer");
+                        lastCapture = Environment.TickCount64;
                         long nowTick = Stopwatch.GetTimestamp();
                         if (lastPacket != 0) micMaxWait = Math.Max(micMaxWait, (nowTick - lastPacket) * 1000.0 / Stopwatch.Frequency);
                         lastPacket = nowTick;
@@ -249,18 +260,22 @@ sealed partial class Monitor
                                 if (s > pk) pk = s; else if (-s > pk) pk = -s;
                             }
                         }
-                        capSvc.ReleaseBuffer(n);
+                        Audio.Check(capSvc.ReleaseBuffer(n), "release mic");
                         Push(tmp, (int)n);
                         if (pk > peak) peak = pk;
                     }
                 }
+                // Device removal can silence the event handle without delivering an HRESULT.
+                // Return an error so the existing parent watchdog can reopen the stream.
+                if (Running && Environment.TickCount64 - lastCapture >= 3000)
+                    throw new TimeoutException("Microphone stopped responding.");
                 if (Environment.TickCount64 - lastReport >= 1000) { lastReport = Environment.TickCount64; Report(cap, ren); }
             }
         }
         catch (Exception e) { fatal ??= e.Message; stop = true; }
         stop = true;
         cap.Stop();
-        renThread.Join(1000);
+        if (!renThread.Join(1000)) throw new TimeoutException("Output did not stop.");
         foreach (var o in new object[] { capSvc, renSvc, cap, ren }) try { Marshal.FinalReleaseComObject(o); } catch { }
         if (tooFast && fatal == null) return TooFast;
         if (fatal != null) { Console.WriteLine("{\"error\":" + Program.Json(fatal) + "}"); return 1; }
@@ -310,10 +325,18 @@ sealed partial class Monitor
         lock (ringLock)
         {
             long avail = writePos - readPos;
-            if (!playing) { if (avail < capPacket / 2) return 0; playing = true; }
+            if (!playing)
+            {
+                // A 2 ms capture may feed a 10 ms render. Never consume a partial first block.
+                // After a dropout actually refill the adaptive cushion before restarting.
+                int required = Math.Max(capPacket / 2, frames + (rebuffering ? margin : 0));
+                if (avail < Math.Min(required, rate / 10)) return 0;
+                playing = true;
+                rebuffering = false;
+            }
             if (pending != 0 && fadeLeft == 0)
             {
-                if (pending > 0 ? avail >= pending + XF
+                if (pending > 0 ? avail >= pending + Math.Max(XF, frames)
                                 : avail >= XF && readPos + pending >= 0 && avail - pending < ringFrames)
                 {
                     fadeOld = readPos; readPos += pending; fadeLeft = XF;
@@ -343,10 +366,15 @@ sealed partial class Monitor
                     ring.AsSpan(0, (count - first) * outCh).CopyTo(dst.AsSpan((blend + first) * outCh));
                 readPos += count;
             }
-            if (n < frames && framesOut > rate)  // ran dry: a dropout; keep a bigger cushion from now on
+            if (n < frames)
             {
-                underruns++; margin = Math.Min(maxMargin, margin + rate * 3 / 1000); calmFrames = 0;  // +3 ms: one dropout is enough to adapt
-                playing = false; fadeLeft = 0;
+                underruns++;
+                margin = Math.Min(maxMargin, margin + rate * 3 / 1000);
+                playing = false; rebuffering = true;
+                fadeLeft = 0; pending = 0;
+                minFill = long.MaxValue;
+                calmFrames = windowFrames = 0;
+                return n;
             }
             long fill = writePos - readPos;
             if (fill < minFill) minFill = fill;
@@ -532,9 +560,19 @@ static class Audio
         return f.wFormatTag == 0xFFFE && Marshal.PtrToStructure<Guid>(fmt + 24) == new Guid("00000003-0000-0010-8000-00aa00389b71");
     }
 
+    public static void ValidateFormat(WaveFormatEx format, bool isFloat)
+    {
+        // Reject unsupported layouts before unsafe reads/writes assume packed PCM.
+        int bits = format.wBitsPerSample;
+        if (format.nChannels == 0 || format.nSamplesPerSec == 0 ||
+            (isFloat ? bits != 32 : bits is not (16 or 24 or 32)) ||
+            format.nBlockAlign != format.nChannels * bits / 8)
+            throw new NotSupportedException("Use packed 16/24/32-bit PCM or 32-bit float audio.");
+    }
+
     public static unsafe float Read(IntPtr p, int i, bool isFloat, int bits)
     {
-        if (isFloat) return ((float*)p)[i];
+        if (isFloat) { float sample = ((float*)p)[i]; return float.IsFinite(sample) ? sample : 0; }
         if (bits == 16) return ((short*)p)[i] / 32768f;
         if (bits == 32) return ((int*)p)[i] / 2147483648f;
         byte* b = (byte*)p + i * 3; return ((b[0] << 8 | b[1] << 16 | b[2] << 24) >> 8) / 8388608f;

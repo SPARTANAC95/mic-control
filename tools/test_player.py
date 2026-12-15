@@ -152,17 +152,43 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(self.engine.clips, [self.entry])
         self.assertIn("Disk full", self.engine.jobs[clip["id"]]["error"])
 
-    def renderer(self, fail=False):
+    def renderer(self, fail=False, damage=None):
         def launch(args, **kwargs):
             target = Path(args[-1])
             self.assertTrue((target / "job.json").exists())
             (target / "original.flac").write_bytes(b"broken" if fail else b"updated")
             if not fail:
                 for v in player.VERSIONS[1:]:
-                    (target / (v + ".flac")).touch()
-                (target / "info.json").write_text(json.dumps({"recipes": player.chain.SOUND_VERSION}))
+                    (target / (v + ".flac")).write_bytes(b"updated")
+                levels = {v: {"lufs": -20, "lra": 3, "peak": -4} for v in player.VERSIONS}
+                if damage == "audio":
+                    (target / "movie.flac").write_bytes(b"")
+                if damage == "measurement":
+                    del levels["movie"]
+                (target / "info.json").write_text(json.dumps({"recipes": player.chain.SOUND_VERSION, "versions": levels}))
             return Mock(stdout=io.StringIO("progress 0.1 Rendering\n"), returncode=int(fail))
         return launch
+
+    def test_empty_audio_and_damaged_metadata_do_not_replace_good_revision(self):
+        version = self.engine.state()["libraryVersion"]
+        for damage in ("audio", "measurement"):
+            self.engine.jobs[self.cid] = {"error": None}
+            with self.subTest(damage=damage), patch.object(player.subprocess, "Popen", side_effect=self.renderer(damage=damage)):
+                self.engine._render(self.entry, True)
+                self.assertIn("Incomplete", self.engine.jobs[self.cid]["error"])
+                self.assertEqual(self.engine.state()["libraryVersion"], version)
+                self.assertEqual(self.engine.file(self.cid, "original").read_bytes(), b"good")
+
+    def test_unpublished_audio_is_never_served(self):
+        self.engine.add({"path": self.source})
+        clip, _ = self.engine.queue.get_nowait()
+        (self.folder.parent / clip["id"] / "original.flac").write_bytes(b"partial")
+        self.assertIsNone(self.engine.file(clip["id"], "original"))
+
+    def test_measure_rejects_partial_results_from_failed_decoder(self):
+        result = Mock(returncode=1, stderr="Summary: I: -20 LRA: 1 Peak: -3")
+        with patch.object(player.subprocess, "run", return_value=result), self.assertRaisesRegex(ValueError, "measure"):
+            player._measure(self.folder / "original.flac")
 
     def test_update_publishes_only_complete_versions(self):
         initial = self.engine.state()

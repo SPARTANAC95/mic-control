@@ -54,7 +54,8 @@ sealed class Tray : IDisposable
         { ("off", "Off"), ("movie", "Movie"), ("night", "Night"), ("game", "Game"), ("competitive", "Competitive"), ("voice", "Voice"), ("music", "Music") };
     readonly SynchronizationContext ui;
     Icon live, muted, liveMon, mutedMon;
-    bool isMuted, monitorOn, busy, disconnected, quitting;
+    bool isMuted, monitorOn, busy, disconnected, quitting, micConnected, muting;
+    int refreshVersion;
     string soundMode = "off";
     IntPtr hiddenWindow;
     readonly HotkeyWindow hotkeys;
@@ -70,14 +71,15 @@ sealed class Tray : IDisposable
         live = Draw(Color.White, false); muted = Draw(Color.FromArgb(255, 38, 67), false);
         liveMon = Draw(Color.White, true); mutedMon = Draw(Color.FromArgb(255, 38, 67), true);
 
-        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
         menu.Items.Add(new ToolStripMenuItem("Open Mic Control", null, (_, _) => ShowWindow()) { Font = new Font(menu.Font, FontStyle.Bold) });
-        muteItem = new ToolStripMenuItem("Mute mic", null, async (_, _) => await Post("api/mixer", $"{{\"micMute\":{(!isMuted).ToString().ToLower()}}}"));
+        muteItem = new ToolStripMenuItem("Mute mic", null, async (_, _) => await ChangeMute(false));
         monitorItem = new ToolStripMenuItem("Monitor (hear yourself)", null, async (_, _) => await Post("api/monitor", $"{{\"on\":{(!monitorOn).ToString().ToLower()}}}"));
+        muteItem.Enabled = monitorItem.Enabled = false;
         menu.Items.Add(muteItem);
         menu.Items.Add(monitorItem);
         // what you hear: the Sound modes on your outputs
-        soundMenu = new ToolStripMenuItem("Sound mode");
+        soundMenu = new ToolStripMenuItem("Sound mode") { Enabled = false };
         foreach (var (id, name) in Modes)
             soundMenu.DropDownItems.Add(new ToolStripMenuItem(name, null, async (_, _) => await Post("api/sound", $"{{\"mode\":\"{id}\"}}")) { Tag = id });
         menu.Items.Add(soundMenu);
@@ -87,24 +89,7 @@ sealed class Tray : IDisposable
         menu.Items.Add(quitItem);
         menu.Items.Add(disconnectItem);
 
-        hotkeys = new HotkeyWindow(async () =>
-        {
-            if (disconnected) { osd.Flash("Disconnected. Mute unavailable", true); return; }
-            string answer = await Post("api/mixer", "{\"micMute\":\"toggle\"}");
-            if (answer == null) { osd.Flash("Mic Control isn't answering", true); return; }
-            try
-            {
-                using var doc = JsonDocument.Parse(answer);
-                if (doc.RootElement.GetProperty("apo").GetProperty("detached").GetBoolean())
-                {
-                    osd.Flash("Disconnected. Mute unavailable", true);
-                    return;
-                }
-                bool nowMuted = doc.RootElement.GetProperty("current").GetProperty("mute").GetBoolean();
-                osd.Flash(nowMuted ? "Mic muted" : "Mic live", nowMuted);
-            }
-            catch { }
-        });
+        hotkeys = new HotkeyWindow(async () => await ChangeMute(true));
         icon = new NotifyIcon { Icon = live, Text = Title, Visible = true, ContextMenuStrip = menu };
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
 
@@ -120,6 +105,33 @@ sealed class Tray : IDisposable
             if (w != IntPtr.Zero && Win.IsIconic(w) && Win.IsWindowVisible(w)) { Win.ShowWindow(w, Win.SW_HIDE); hiddenWindow = w; }
         };
         watch.Start();
+    }
+
+    async Task ChangeMute(bool shortcut)
+    {
+        if (muting || quitting) return;
+        if (!micConnected) { osd.Flash("Mute unavailable. Check Settings", true); return; }
+        muting = true;
+        muteItem.Enabled = false;
+        try
+        {
+            // The shortcut toggles the engine's current state. A click obeys the label the user saw.
+            var command = shortcut ? "{\"micMute\":\"toggle\"}" : JsonSerializer.Serialize(new { micMute = !isMuted });
+            var answer = await Post("api/mixer", command);
+            if (answer == null) { osd.Flash("Mute change unconfirmed", true); return; }
+            using var doc = JsonDocument.Parse(answer);
+            var apo = doc.RootElement.GetProperty("apo");
+            if (apo.GetProperty("detached").GetBoolean() || !apo.GetProperty("micConnected").GetBoolean())
+            {
+                osd.Flash("Mute unavailable. Check Settings", true);
+                return;
+            }
+            bool nowMuted = doc.RootElement.GetProperty("current").GetProperty("mute").GetBoolean();
+            if (!micConnected || isMuted != nowMuted) osd.Flash("Mute change unconfirmed", true);
+            else osd.Flash(nowMuted ? "Mic muted" : "Mic unmuted", nowMuted);
+        }
+        catch { osd.Flash("Mute change unconfirmed", true); }
+        finally { muting = false; muteItem.Enabled = micConnected; }
     }
 
     async Task RequestQuit(bool disconnect)
@@ -160,44 +172,73 @@ sealed class Tray : IDisposable
         else _ = Post("api/open-window", "{}");
     }
 
-    async Task Refresh()
+    async Task Refresh(bool afterCommand = false)
     {
-        if (busy) return;
+        if (busy && !afterCommand) return;
+        int version = ++refreshVersion;
         busy = true;
         try
         {
             using var doc = JsonDocument.Parse(await http.GetStringAsync("api/ping"));
+            if (version != refreshVersion) return; // a newer command overtook this poll
             var r = doc.RootElement;
             disconnected = r.TryGetProperty("detached", out var off) && off.GetBoolean();
             quitItem.Text = disconnected ? "Quit (already disconnected)" : "Quit and keep saved sound";
             disconnectItem.Visible = !disconnected;
-            muteItem.Enabled = soundMenu.Enabled = !disconnected;
-            isMuted = !disconnected && r.TryGetProperty("muted", out var m) && m.GetBoolean();
+            micConnected = !disconnected && r.TryGetProperty("micConnected", out var connected) && connected.GetBoolean();
+            muteItem.Enabled = micConnected && !muting;
+            soundMenu.Enabled = !disconnected;
+            monitorItem.Enabled = true;
+            isMuted = micConnected && r.TryGetProperty("muted", out var m) && m.GetBoolean();
             var mon = r.GetProperty("monitor");
             monitorOn = mon.GetProperty("on").GetBoolean();
-            string lat = "";
-            if (monitorOn && mon.GetProperty("status").TryGetProperty("latencyMs", out var l)) lat = $" · monitor {Math.Round(l.GetDouble())} ms";
+            bool running = monitorOn && mon.GetProperty("running").GetBoolean();
+            string lat = running ? " - monitor on" : monitorOn ? " - monitor waiting" : "";
+            if (running && mon.GetProperty("status").TryGetProperty("latencyMs", out var l) && l.ValueKind == JsonValueKind.Number) lat = $" · monitor {Math.Round(l.GetDouble())} ms";
             soundMode = r.TryGetProperty("soundMode", out var sm) ? sm.GetString() ?? "off" : "off";
             string wanted = r.TryGetProperty("muteHotkey", out var hk) ? hk.GetString() ?? "" : "";
-            if (wanted != hotkey || !hotkeyReported)
+            bool mustReport = wanted != hotkey || !hotkeyReported;
+            bool registered = false;
+            if (mustReport)
             {
                 hotkey = wanted;
-                bool ok = hotkeys.Set(wanted);
-                muteItem.ShortcutKeyDisplayString = ok && wanted != "" ? HotkeyWindow.Pretty(wanted) : "";
-                hotkeyReported = await Report(wanted, ok);
+                registered = hotkeys.Set(wanted);
+                muteItem.ShortcutKeyDisplayString = registered && wanted != "" ? HotkeyWindow.Pretty(wanted) : "";
+                hotkeyReported = false;
             }
+            bool held = r.TryGetProperty("soundHeld", out var hold) && hold.GetBoolean();
+            if (disconnected) soundMode = "off";
             string modeName = Array.Find(Modes, m => m.Id == soundMode).Name ?? "Off";
             foreach (ToolStripMenuItem item in soundMenu.DropDownItems) item.Checked = (string)item.Tag! == soundMode;
-            soundMenu.Text = $"Sound mode: {modeName}";
-            string snd = soundMode == "off" ? "" : $" · {modeName}";
-            icon.Icon = isMuted ? (monitorOn ? mutedMon : muted) : (monitorOn ? liveMon : live);
-            icon.Text = Trim($"{Title} · {(isMuted ? "mic muted" : "live")}{snd}{lat}");
-            if (disconnected) { icon.Text = Title + " - processing and mute disconnected"; soundMenu.Text = "Sound modes off"; }
+            soundMenu.Text = disconnected ? "Sound modes off" : held ? $"Sound paused ({modeName})" : $"Sound mode: {modeName}";
+            string snd = soundMode == "off" ? "" : held ? " - sound paused" : $" - {modeName}";
+            icon.Icon = isMuted ? (running ? mutedMon : muted) : (running ? liveMon : live);
+            bool bypass = r.TryGetProperty("bypass", out var bp) && bp.GetBoolean();
+            string state = disconnected ? "disconnected" : !micConnected ? "mute unavailable" :
+                isMuted ? "mic muted" : bypass ? "effects bypassed" : "mic unmuted";
+            icon.Text = Trim($"{Title} - {state}{snd}{lat}");
+            muteItem.Text = micConnected ? "Mute mic" : "Mute unavailable";
             muteItem.Checked = isMuted;
+            monitorItem.Text = monitorOn && !running ? "Monitor (waiting)" : "Monitor (hear yourself)";
             monitorItem.Checked = monitorOn;
+            if (mustReport)
+            {
+                bool reported = await Report(wanted, registered);
+                if (version == refreshVersion) hotkeyReported = reported;
+            }
         }
-        catch { icon.Text = $"{Title} · starting..."; }
-        finally { busy = false; }
+        catch
+        {
+            if (version != refreshVersion) return;
+            micConnected = muteItem.Enabled = monitorItem.Enabled = soundMenu.Enabled = false;
+            muteItem.Checked = monitorItem.Checked = false;
+            muteItem.Text = "Mute unavailable";
+            monitorItem.Text = "Monitor unavailable";
+            soundMenu.Text = "Sound modes unavailable";
+            icon.Icon = live;
+            icon.Text = $"{Title} - engine unavailable";
+        }
+        finally { if (version == refreshVersion) busy = false; }
     }
 
     // The engine's answer, or null when it couldn't be reached.
@@ -208,11 +249,17 @@ sealed class Tray : IDisposable
         {
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var response = await http.PostAsync(path, content);
-            response.EnsureSuccessStatusCode();
-            answer = await response.Content.ReadAsStringAsync();
+            string body = await response.Content.ReadAsStringAsync();
+            if (response.IsSuccessStatusCode) answer = body;
+            else if (path != "api/mixer")
+            {
+                using var failure = JsonDocument.Parse(body);
+                string reason = failure.RootElement.GetProperty("error").GetString();
+                icon.ShowBalloonTip(5000, Title, reason ?? "Command failed.", ToolTipIcon.Warning);
+            }
         }
         catch { icon.Text = $"{Title} · could not reach the engine"; }
-        await Refresh();
+        await Refresh(afterCommand: true);
         return answer;
     }
 

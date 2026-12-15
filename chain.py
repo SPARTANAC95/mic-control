@@ -5,7 +5,7 @@ Signal flow (mic):  boost -> rumble cut -> AI noise removal (RNNoise) -> gate (R
                     -> tone EQ (Equalizer APO's own filters) -> warmth (TDR SlickEQ "Deep" stage)
                     -> de-esser (TDR Nova)
                     -> compressor (TDR Kotelnikov) -> effects rack -> limiter (LoudMax)
-Guitar (Input 2):   boost -> low cut -> gate -> amp-style EQ -> sustain (Kotelnikov) -> effects rack,
+Guitar (Input 2):   boost -> low cut -> gate -> amp-style EQ -> sustain (ReaComp) -> effects rack,
                     then mixed with the voice before the limiter.
 
 Everything runs on one channel and is copied to both sides at the end, so each plugin works once.
@@ -25,6 +25,8 @@ CATALOG_FILE = APP_DIR / "plugins" / "catalog.json"
 
 GATE_DLL = "reagate-standalone.dll"   # Cockos ReaGate: proven gate, set by parameter names
 COMP_DLL = "reacomp-standalone.dll"   # Cockos ReaComp: zero-latency compressor for the guitar (playing feel)
+# These are direct inserts, not user-selectable rack plugins, but they still need crash protection.
+FIXED_INSERTS = {"reagate": (GATE_DLL, "ReaGate"), "reacomp": (COMP_DLL, "ReaComp")}
 GATE_RANGE_MUTE = 60                  # a gate range at the top of the slider means fully closed
 MAX_RACK = 8                          # effects per rack
 
@@ -131,8 +133,16 @@ class Library:
     def has_file(self, name):
         return name in self.files
 
+    def effect_name(self, pid):
+        if pid in FIXED_INSERTS:
+            return FIXED_INSERTS[pid][1]
+        return self.plugins.get(pid, {}).get("name")
+
     def pid_for_file(self, name):
         name = name.lower()
+        for pid, (filename, _) in FIXED_INSERTS.items():
+            if filename.lower() == name:
+                return pid
         return next((pid for pid, p in self.plugins.items() if p["file"].lower() == name), None)
 
     def norm(self, pid, name, value):
@@ -396,7 +406,7 @@ def voice_lines(s, lib, plugin_dir):
                                        "VAD Grace Period (10ms per unit)": lib.norm("rnnoise", "VAD Grace Period (10ms per unit)", 20)},
                            plugin_dir),
                   "EndIf:"]
-    if s["gate"]["on"] and lib.has_file(GATE_DLL):
+    if s["gate"]["on"] and "reagate" not in lib.disabled and lib.has_file(GATE_DLL):
         lines.append(vst_names_line(Path(plugin_dir) / GATE_DLL, gate_params(s["gate"])))
     for name, kind in BAND_FILTERS:
         b = s[name]
@@ -416,7 +426,7 @@ def voice_lines(s, lib, plugin_dir):
 def guitar_lines(g, lib, plugin_dir):
     f = g["lowcut"]
     lines = [f"Preamp: {g['gain']:.1f} dB", f"Filter: ON HPQ Fc {f:g} Hz Q 0.54", f"Filter: ON HPQ Fc {f:g} Hz Q 1.31"]
-    if g["gate"]["on"] and lib.has_file(GATE_DLL):
+    if g["gate"]["on"] and "reagate" not in lib.disabled and lib.has_file(GATE_DLL):
         lines.append(vst_names_line(Path(plugin_dir) / GATE_DLL, guitar_gate_params(g["gate"])))
     for key, spec in (("bass", "LSC Fc 120 Hz Gain {:.1f} dB Q 0.70"), ("mid", "PK Fc 750 Hz Gain {:.1f} dB Q 0.80"),
                       ("treble", "HSC Fc 3200 Hz Gain {:.1f} dB Q 0.70")):
@@ -424,7 +434,7 @@ def guitar_lines(g, lib, plugin_dir):
             lines.append("Filter: ON " + spec.format(g[key]))
     lines.append(f"Filter: ON LPQ Fc {g['tonecut']:g} Hz Q 0.71")
     sustain = g["comp"]["sustain"]
-    if g["comp"]["on"] and sustain > 0 and lib.has_file(COMP_DLL):
+    if g["comp"]["on"] and sustain > 0 and "reacomp" not in lib.disabled and lib.has_file(COMP_DLL):
         # ReaComp, not Kotelnikov: Kotelnikov looks 3.8 ms ahead, which a player feels; ReaComp adds no delay.
         thresh, ratio, makeup = -14 - 2.6 * sustain, 1.5 + 0.45 * sustain, 1.1 * sustain
         lines += [vst_names_line(Path(plugin_dir) / COMP_DLL, {
@@ -583,7 +593,9 @@ def builtin_guitar_presets(lib):
                 base[k].update(v)
             else:
                 base[k] = v
-        base["rack"] = [x for x in rack if lib.has(x["plugin"])]
+        # Match the same precision used by preview, save and reload. Otherwise
+        # recalling a factory sound made it look edited as soon as it was saved.
+        base["rack"] = sanitize_rack(list(rack), lib)
         return base
 
     plate = lambda wet, decay: slot("plate", "df-plate", Dry_Level=100, Wet_Level=wet, Decay=decay)

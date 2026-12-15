@@ -5,7 +5,7 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const flat = {volume:.7,pitch:0,robot:0,echo:0,reverb:0,drive:0,telephone:false};
   const presets={Clean:{},Deep:{pitch:-5},Chipmunk:{pitch:7},Robot:{robot:1,pitch:-2},Radio:{telephone:true,drive:.2},Space:{reverb:.65,echo:.35}};
-  let board, selected, busy = false, saving, timer, pollBusy = false, pollTimer, waveEditor;
+  let board, selected, busy = false, routing = false, saving, timer, pollBusy = false, pollTimer, waveEditor;
   const padNodes = new Map();
   const pending = new Map();
   let mode = 'preview', favoritesOnly = false, query = '', stopping;
@@ -16,7 +16,8 @@
   };
   root.innerHTML = `
     <div class="sb-top"><p class="desc" id="sbActivity" role="status">Keys 1–9 play the visible pads.</p>
-      <button class="btn" id="sbImport">+ Add sounds</button><button class="btn sb-panic" id="sbStop">Stop all <kbd>Esc</kbd></button>
+      <button class="btn" id="sbDisconnect" hidden>Disconnect chat</button>
+      <button class="btn" id="sbImport">+ Add sounds</button><button class="btn sb-panic" id="sbStop" title="Stop all clips. Voice-chat routing and recording stay active.">Stop all <kbd>Esc</kbd></button>
       <input id="sbFile" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.aiff,.aif,.wma" multiple hidden>
     </div>
     <div id="sbError" class="sb-error" role="alert" hidden></div>
@@ -50,6 +51,13 @@
       </section>
     </div>`;
 
+  // The live connection notice can wrap at narrow widths or high display scaling.
+  // Keep focused controls and the sticky editor below the actual toolbar.
+  new ResizeObserver(([entry])=>{
+    const height=entry.target.offsetHeight;
+    if(height)root.style.setProperty('--sb-toolbar-height',height+'px');
+  }).observe($('.sb-top'));
+
   function error(e) {$('#sbError').hidden = !e; $('#sbError').textContent = e ? e.message || String(e) : '';}
   async function request(action, data, signal) {
     if(data!==undefined && !['waveform','poll','warmup'].includes(action))revision++;
@@ -61,16 +69,24 @@
   }
   function accept(data, selectId) {
     const old = board;
+    // Escape bypasses the normal queue. Older replies must never relight
+    // stopped pads or roll back a newer edit.
+    if (data.sequence && old?.sequence > data.sequence) return;
+    if (!data.clips && data.revision !== old?.revision) { schedulePoll(0); return; }
     if(!data.clips && old && data.revision === old.revision) {
       const same = old.pendingRecording === data.pendingRecording && old.micFxId === data.micFxId &&
         JSON.stringify(old.status) === JSON.stringify(data.status);
-      if (same && !data.error) return;
+      if (same && !data.error) {
+        old.sequence=data.sequence;
+        return;
+      }
       board = {...old, ...data};
       if (old.micFxId !== board.micFxId && board.micFxId && selected !== board.micFxId) {
         selected = board.micFxId;
         editor();
       }
-      if (old.micFxId !== board.micFxId || JSON.stringify(old.status.playing)!==JSON.stringify(board.status.playing)) pads();
+      if (old.micFxId !== board.micFxId || JSON.stringify(old.status.playing)!==JSON.stringify(board.status.playing) ||
+          JSON.stringify(old.status.listening)!==JSON.stringify(board.status.listening)) pads();
       status();
       if (board.error) error(board.error);
       return;
@@ -110,8 +126,11 @@
     visible.forEach((c,i) => {
       const active = board.status.playing.filter(v => v.id === c.id);
       const playing = active.some(v => v.preview === (mode === 'preview'));
+      const sent = active.some(v => !v.preview);
+      const heard = !!board.status.listening?.includes(c.id);
+      const mic = board.micFxId === c.id;
       const key = JSON.stringify([i, mode, c.name, c.favorite, c.start, c.end, c.loop, c.hotkey,
-        board.hotkeys, active, selected===c.id]);
+        board.hotkeys, active, heard, mic, selected===c.id]);
       let entry = padNodes.get(c.id);
       if (!entry) {
         const node = document.createElement('article');
@@ -131,18 +150,25 @@
       entry.key = key;
       node.classList.toggle('selected', selected === c.id);
       node.classList.toggle('playing', !!active.length);
+      node.classList.toggle('on-air', sent);
+      node.classList.toggle('mic-source', mic);
       node.querySelector('.sb-pad-top span').textContent = i < 9 ? 'Key ' + (i+1) : 'Sound';
       star.setAttribute('aria-pressed',String(!!c.favorite));
       star.setAttribute('aria-label','Favorite ' + c.name);
       star.textContent = c.favorite ? '★' : '☆';
-      trigger.setAttribute('aria-label', (playing ? 'Stop ' : mode==='preview' ? 'Preview ' : 'Send ') + c.name);
+      const monitoring = mode==='preview' && heard && !playing;
+      trigger.setAttribute('aria-label', (monitoring ? 'Monitoring ' : playing ? 'Stop ' : mode==='preview' ? 'Preview ' : 'Send ') + c.name);
+      trigger.setAttribute('aria-pressed',String(playing));
+      trigger.disabled=monitoring;
+      trigger.title=monitoring?'Already playing through your listening device. Stop sending to end playback.':'';
       trigger.querySelector('.sb-play-icon').textContent = playing ? '■' : '▶';
       trigger.querySelector('strong').textContent = c.name;
       const duration = c.end-c.start;
       trigger.querySelector('small').textContent = duration.toFixed(duration<1?2:1) + 's' + (c.loop ? ' · Loop' : '');
-      node.querySelector('.sb-pad-bottom span').textContent = active.length ?
-        (active.some(v=>!v.preview) ? 'On air' : 'Previewing') :
-        c.hotkey && board.hotkeys ? 'Ctrl+Alt+' + c.hotkey : 'Ready';
+      const indicators=[sent?'On air':'',active.some(v=>v.preview)?'Previewing':heard?'Monitoring':'',mic?'Mic FX':''].filter(Boolean);
+      node.querySelector('.sb-pad-bottom span').textContent = indicators.join(' \u00b7 ') ||
+        (c.hotkey && board.hotkeys ? 'Ctrl+Alt+' + c.hotkey : 'Ready');
+      edit.textContent=selected===c.id?'Editing':'Edit';
       edit.setAttribute('aria-label', 'Edit ' + c.name);
       edit.setAttribute('aria-pressed', String(selected===c.id));
     });
@@ -152,25 +178,37 @@
     const s=board.status;
     $('#sbKeys').checked = board.hotkeys;
     const sent=s.playing.filter(v=>!v.preview).length, local=s.playing.length-sent;
-    const activity=[s.recording?'Recording':'',sent?sent+' on air':'',local?local+' previewing':'',board.micFxId?'Mic effects on':''].filter(Boolean).join(' · ');
+    const activity=[s.route?(s.mic?'Mic live in chat':'Chat connected'):'',s.recording?'Recording':'',sent?sent+' on air':'',local?local+' previewing':'',board.micFxId?'Mic effects on':''].filter(Boolean).join(' · ');
     const summary=activity || 'Keys 1–9 play the visible pads.';
     if($('#sbActivity').textContent!==summary)$('#sbActivity').textContent=summary;
     $('#sbActivity').classList.toggle('active',!!activity);
     $('#sbHearSent').checked=!!board.listen;
     $('#sbListenHint').textContent=!$('#sbPreview').value?'Choose a connected device to preview clips privately.':board.listen?'You’ll hear sent clips and global hotkeys here. Your mic goes only to chat.':'Hear sent clips in your headphones without playing your mic back.';
     if(!s.route && mode==='chat')setMode('preview');
-    $('#sbSetupBadge').textContent=s.route?'Connected':'Output off';
+    // A second window can activate a different route. Locked controls must
+    // display what the native worker is using, even after a device refresh.
+    if(s.route){
+      $('#sbIncludeMic').checked=!!s.mic;
+      if(s.routeOutput)$('#sbOutput').value=s.routeOutput;
+      if(s.routeInput)$('#sbInput').value=s.routeInput;
+    }
+    if(board.pendingRecording && s.captureOutput)$('#sbCapture').value=s.captureOutput;
+    $('#sbSetupBadge').textContent=s.route?(s.mic?'Mic + clips live':'Clips live'):'Output off';
     $('#sbDiscard').hidden=!board.pendingRecording;
     $('#sbRoute').textContent=s.route?'Disable voice-chat output':'Enable voice-chat output';
     $('#sbRoute').classList.toggle('on',s.route);
+    $('#sbRoute').setAttribute('aria-pressed',String(!!s.route));
     $('#sbRouteStatus').textContent=s.route ? 'Output enabled · ' + (s.mic?'mic + clips':'clips only') : 'Output is off. Listen here works without a cable.';
     $('#sbRouteStatus').classList.toggle('live',s.route);
-    for(const id of ['sbOutput','sbInput','sbIncludeMic']) $('#'+id).disabled=s.route;
+    for(const id of ['sbOutput','sbInput','sbIncludeMic']) $('#'+id).disabled=routing || s.route;
     $('#sbRecord').textContent=s.recording?'■ Stop & save clip':board.pendingRecording?'Save capture':'● Record audio';
     $('#sbRecord').classList.toggle('on',board.pendingRecording);
+    $('#sbRecord').setAttribute('aria-pressed',String(!!s.recording));
     $('#sbRecordTime').textContent=s.recording ? Math.floor(s.recordSeconds)+' / 120 seconds' : board.pendingRecording?'Recording ready — save your clip':'Ready to capture';
     $('#sbCapture').disabled=board.pendingRecording;
-    $('#sbRoute').disabled=board.pendingRecording && !s.route;
+    $('#sbRoute').disabled=routing || (board.pendingRecording && !s.route);
+    $('#sbDisconnect').hidden=!s.route;
+    $('#sbDisconnect').disabled=routing;
     if(s.error) error(s.error);
     if(s.listenError) error(s.listenError);
     if($('#sbMicFx')){
@@ -180,6 +218,11 @@
       const preview=playing.some(v=>v.preview), chat=playing.some(v=>!v.preview);
       $('#sbListen').textContent=preview?'■ Stop preview':'▶ Preview';
       $('#sbSend').textContent=chat?'■ Stop sending':'▶ Send to chat';
+      const monitoring=!!s.listening?.includes(selected) && !preview;
+      if(monitoring)$('#sbListen').textContent='Monitoring';
+      $('#sbListen').disabled=monitoring;
+      $('#sbListen').setAttribute('aria-pressed',String(preview || monitoring));
+      $('#sbSend').setAttribute('aria-pressed',String(chat));
       $('#sbClipStop').disabled=!playing.length;
     }
   }
@@ -219,6 +262,17 @@
     for(const [id,value] of [['sbName',c.name],['sbHotkey',String(c.hotkey || 0)]]){
       const el=$('#'+id);
       if(el!==document.activeElement && el.value!==value)el.value=value;
+    }
+    // Other windows can claim or release a shortcut while this editor stays open.
+    const reserved=new Set(board.clips.filter(other=>other.id!==c.id).map(other=>other.hotkey));
+    for(const option of $('#sbHotkey').options){
+      const key=Number(option.value);
+      if(!key)continue;
+      const used=reserved.has(key);
+      if(option.disabled!==used){
+        option.disabled=used;
+        option.textContent='Ctrl + Alt + '+key+(used?' (in use)':'');
+      }
     }
     waveEditor?.sync(c);
     $('#sbLoop').checked=c.loop;
@@ -480,7 +534,7 @@
     $('#sbMicFx').onchange=e=>{
       const enabled=e.target.checked;
       act(async()=>{
-        try{await flush();if(c.id===selected)await mutate('micfx',{id:enabled?c.id:null});}
+        try{if(enabled)await flush();if(c.id===selected)await mutate('micfx',{id:enabled?c.id:null});}
         finally{status();}
       });
     };
@@ -492,7 +546,7 @@
     };
     $('#sbRemove').onclick=()=>{$('#sbRemoveConfirm').hidden=false;$('#sbRemoveYes').focus();};
     $('#sbRemoveNo').onclick=()=>{$('#sbRemoveConfirm').hidden=true;$('#sbRemove').focus();};
-    $('#sbRemoveYes').onclick=()=>act(async()=>{await flush();await resetMicFx();accept(await request('remove',{id:c.id}));});
+    $('#sbRemoveYes').onclick=()=>act(async()=>{await flush();accept(await request('remove',{id:c.id}));});
     showPreset(c.fx);
     status();
   }
@@ -500,7 +554,7 @@
     if(!current())return;
     const id=selected;Object.assign(current(),patch);pending.set(id,{...pending.get(id),...patch});
     if(patch.fx)showPreset(patch.fx);
-    if('start' in patch || 'end' in patch) pads();
+    if(!patch.fx) pads();
     $('#sbSaveState').classList.remove('failed');
     $('#sbSaveState').textContent='Saving…';
     clearTimeout(timer);timer=setTimeout(()=>act(flush),immediate?0:90);
@@ -546,11 +600,15 @@
     const output=$('#sbPreview').value;
     // An empty ID means the system default to the helper. Never fall back to
     // speakers when the user's chosen private preview device disconnected.
+    if(preview && board.status.listening?.includes(id) && !board.status.playing.some(v=>v.preview && v.id===id)){
+      throw Error('Already listening to this sent sound. Stop sending to end playback.');
+    }
     if(preview && !output){
       if(board.status.playing.some(v=>v.preview && v.id===id))return mutate('stop',{id});
       $('#sbPreview').focus();
       throw Error('Choose a connected device under Hear through before previewing.');
     }
+    $('#sbNotice').textContent='';
     const result=await request('play',{id,preview,output});
     // A slow play can reach the helper *after* an immediate Escape request.
     // Silence it before allowing any newly queued playback.
@@ -595,7 +653,7 @@
   function importFiles(files){return act(async()=>{
     $('#sbImport').disabled=true;
     let added=0,last;const failed=[];
-    try{await flush();await resetMicFx();for(const [i,file] of files.entries()){
+    try{await flush();for(const [i,file] of files.entries()){
       $('#sbNotice').textContent=`Adding ${i+1} of ${files.length}: ${file.name}`;
       try{
       if(!/\.(wav|mp3|m4a|aac|flac|aiff?|wma)$/i.test(file.name))throw Error('Unsupported format');
@@ -607,7 +665,12 @@
       }catch(e){failed.push(`${file.name}: ${e.message}`);}
     }
     // Build the editor and decode a waveform just once for a batch import.
-    if(last)accept(last,last.clips.at(-1).id);
+    if(last){
+      const addedId=last.clips.at(-1).id;
+      // Invalid drops and failed batches must never change the live microphone.
+      if(last.micFxId)last=await request('micfx',{id:null});
+      accept(last,addedId);
+    }
     $('#sbNotice').textContent=`Added ${added} sound${added===1?'':'s'}.`;if(failed.length)error(failed.join(' · '));
     }finally{$('#sbImport').disabled=false;}
   });}
@@ -619,14 +682,16 @@
   $('#sbDrop').ondrop=e=>{e.preventDefault();dragDepth=0;$('#sbDrop').classList.remove('dragging');importFiles([...e.dataTransfer.files]);};
   function stopAll(){
     const generation=++stopGeneration;
+    $('#sbNotice').textContent='Stopping sounds...';
     stopping=(async()=>{
       try{
         const stop=request('stop',{}),sentAt=revision;
         const result=await stop;
         if(generation!==stopGeneration)return;
         if(sentAt===revision)accept(result);
-        $('#sbNotice').textContent='All sounds stopped.';
-      }catch(e){error(e);}
+        $('#sbNotice').textContent='All sounds stopped.'+(board?.status.route?' Chat output is still connected.':'')+
+          (board?.status.recording?' Capture is still recording.':'');
+      }catch(e){if(generation===stopGeneration){$('#sbNotice').textContent='';error(e);}}
     })();
     return stopping;
   }
@@ -650,12 +715,24 @@
   }
   $('#sbRecord').onclick=()=>capture(board?.pendingRecording?'record-stop':'record-start');
   $('#sbDiscard').onclick=()=>capture('record-discard');
-  $('#sbRoute').onclick=()=>act(async()=>{
-    $('#sbRoute').disabled=true;
-    try{await flush();await mutate('route',{on:!board.status.route,output:$('#sbOutput').value,input:$('#sbInput').value,mic:$('#sbIncludeMic').checked});
-      setMode(board.status.route?'chat':'preview');
-    }finally{status();}
-  });
+  function setRoute(on){
+    if(routing || !board)return;
+    // Capture the intention now. A device loss or a second click during
+    // autosave must never turn a disconnect into an enable request.
+    const change={on,output:$('#sbOutput').value,input:$('#sbInput').value,mic:$('#sbIncludeMic').checked};
+    routing=true;
+    status();
+    act(async()=>{
+      try{
+        if(on)await flush();
+        await mutate('route',change);
+        $('#sbNotice').textContent=on?'':'Chat output disconnected.';
+        setMode(on && board.status.route?'chat':'preview');
+      }finally{routing=false;status();}
+    });
+  }
+  $('#sbRoute').onclick=()=>setRoute(!board?.status.route);
+  $('#sbDisconnect').onclick=()=>setRoute(false);
   $('#sbDevices').onclick=()=>act(async()=>{accept(await request('state?refresh=1'));});
   for(const id of ['sbCapture','sbOutput','sbInput'])$('#'+id).onchange=e=>prefs.set(id,e.target.value);
   const saveListening=()=>{

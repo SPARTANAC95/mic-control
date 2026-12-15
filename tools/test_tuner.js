@@ -58,3 +58,21 @@ for (const midi of [36,38,40,45,50,55,59,64,69,76]) {
   }
 }
 console.log('50 distortion, missing-fundamental and hum cases passed within three cents.');
+
+for (const rate of [32000, 44100, 48000, 96000, 192000]) {
+  for (const hz of [1600, 1760, 2200]) {
+    const input = block(rate, t => .25 * Math.sin(2 * Math.PI * hz * t));
+    assert.equal(detectPitch(input, rate), 0, 'Out-of-range tone aliased at ' + hz + ' Hz');
+  }
+  for (const a4 of [415, 440, 465]) {
+    for (const midi of [36, 40, 45, 50, 55, 59, 64, 88]) {
+      const hz = a4 * 2 ** ((midi - 69) / 12);
+      const input = block(rate, t => .25 * Math.sin(2 * Math.PI * hz * t));
+      assert.ok(Math.abs(1200 * Math.log2(detectPitch(input, rate) / hz)) < 1);
+    }
+  }
+}
+for (const invalid of [null, -1, Infinity, NaN, 0]) {
+  assert.equal(detectPitch(new Float32Array(8192), invalid), 0);
+}
+console.log('Reference pitch extremes and out-of-range rejection passed.');

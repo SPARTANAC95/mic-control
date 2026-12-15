@@ -70,7 +70,10 @@
       current = hz;
       const midi = hz ? 69 + 12 * Math.log2(hz / Number(reference.value)) : null;
       const expected = target ? strings()[target - 1] : midi === null ? null : Math.round(midi);
-      const match = midi === null ? 0 : strings().indexOf(Math.round(midi)) + 1;
+      const heard = midi === null ? null : Math.round(midi);
+      // A manual target stays selected. Never paint a different string as
+      // selected when the user plucks the wrong one.
+      const match = heard === null || (target && heard !== expected) ? 0 : strings().indexOf(heard) + 1;
       if (match !== lastButton) {
         buttons[lastButton]?.classList.remove('gt-detected');
         if (match) buttons[match].classList.add('gt-detected');
@@ -78,7 +81,8 @@
       }
       const label = expected === null ? '' : name(expected);
       text(note, label || '—');
-      text(frequency, hz ? format(hz) : target ? format(pitch(expected)) : 'Pitch');
+      const mismatch = hz && target && heard !== expected;
+      text(frequency, hz ? (mismatch ? name(heard) + ' · ' : '') + format(hz) : target ? format(pitch(expected)) : 'Pitch');
       needle.hidden = !hz;
       if (!hz) {
         element.dataset.tone = 'idle';
@@ -99,7 +103,7 @@
       text(action, direction);
       needle.style.left = Math.max(0, Math.min(100, 50 + delta)) + '%';
       // Don't announce every frame as a held note fluctuates.
-      text(status, label + ', ' + direction);
+      text(status, (mismatch ? 'Heard ' + name(heard) + ', target ' : '') + label + ', ' + direction);
     }
 
     function selectTarget(index) {
@@ -132,13 +136,18 @@
         samples = [];
         if (current) display(0);
       }
-      if (!hz) return;
+      if (!Number.isFinite(hz) || hz < 50 || hz > 1400) return;
       lastHeard = now;
       // Median rejects single-frame octave jumps without lag during a sustained bend.
       samples.push(hz);
       if (samples.length > 3) samples.shift();
-      if (samples.length === 3) display([...samples].sort((a,b) => a - b)[1]);
-      else if (samples.length === 2 && Math.abs(Math.log2(hz / samples[0])) < .025) display(hz);
+      if (samples.length < 2) return;
+      const sorted = [...samples].sort((a,b) => a - b);
+      // A median alone can "lock" on three unrelated notes. Require two
+      // readings within 30 cents, even once the rolling window is full.
+      if (sorted.some((v, i) => i && Math.log2(v / sorted[i-1]) < .025)) {
+        display(samples.length === 2 ? hz : sorted[1]);
+      } else if (current) display(0);
     }
 
     function suspend() {
@@ -185,17 +194,26 @@
         const sample = buffer => {
           if (worker !== detector) return;
           if (ctx.state === 'closed' || source.mediaStream?.active === false) return fail();
-          last = performance.now();
-          tap.getFloatTimeDomainData(new Float32Array(buffer));
-          detector.postMessage({buffer, rate: ctx.sampleRate}, [buffer]);
+          // A suspended device leaves the analyser holding its last block.
+          // Don't keep showing a green "in tune" reading for frozen audio.
+          if (ctx.state !== 'running') {
+            estimate(0);
+            timer = setTimeout(() => sample(buffer), 100);
+            return;
+          }
+          try {
+            last = performance.now();
+            tap.getFloatTimeDomainData(new Float32Array(buffer));
+            detector.postMessage({buffer, rate: ctx.sampleRate}, [buffer]);
+          } catch { fail(); }
         };
         detector.onmessage = ({data}) => {
           if (worker !== detector) return;
-          estimate(data.hz);
+          estimate(performance.now() - last > 190 || ctx.state !== 'running' ? 0 : data.hz);
           // At most one buffer in flight. A busy PC never queues stale pitch work.
           timer = setTimeout(() => sample(data.buffer), Math.max(0, 50 - (performance.now() - last)));
         };
-        detector.onerror = () => { if (worker === detector) fail(); };
+        detector.onmessageerror = detector.onerror = () => { if (worker === detector) fail(); };
         sample(new ArrayBuffer(tap.fftSize * 4));
       } catch { fail(); }
     }
@@ -217,7 +235,7 @@
       active = pending = true;
       updateButton(); display(0);
       try {
-        const ok = await onStart();
+        const ok = await onStart((context, node) => sequence === run && setSource(context, node));
         if (sequence !== run) return;
         if (ok === false || !source) { fail(); return; }
         pending = false;
@@ -237,7 +255,7 @@
     });
     window.addEventListener('pagehide', () => stop(true));
     setGuitar(); renderStrings();
-    return {setSource, setVisible, setGuitar, stop: () => stop(), get active() { return active; }};
+    return {setSource, setVisible, setGuitar, stop, get active() { return active; }};
   }
   window.GuitarTuner = Object.freeze({mount});
 })();

@@ -20,7 +20,7 @@ async function main() {
     const ready = await Promise.race([once(server.stdout, 'data'), stopped]);
     if (String(ready[0]).trim() !== 'READY') throw Error('Test server did not start. Check port 47827.');
     browser = await chromium.launch({ args: ['--mute-audio', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
-    for (const file of ['layout_smoke', 'ui_smoke', 'studio_smoke', 'studio_pro_smoke', 'voice_check_smoke', 'audio_smoke',
+    for (const file of ['layout_smoke', 'ui_smoke', 'studio_smoke', 'studio_pro_smoke', 'selection_smoke', 'voice_check_smoke', 'audio_smoke',
                         'soundboard_smoke', 'soundboard_easy_smoke', 'soundboard_monitor_smoke']) {
       const page = await browser.newPage({viewport: {width: 1320, height: 900}, reducedMotion: 'reduce'});
       const errors = [];

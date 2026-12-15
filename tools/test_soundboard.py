@@ -144,6 +144,48 @@ class WaveformAndPollingTests(unittest.TestCase):
             self.assertIsNone(clean.notice)
             write.assert_not_called()
 
+    def test_live_devices_and_snapshot_order_survive_poll_and_disconnect(self):
+        board = self.board
+        devices = dict(inputs=[dict(id='physical', name='USB Mic')],
+                       outputs=[dict(id='virtual', name='CABLE Input')])
+        live = dict(route=True, routeOutput='virtual', mic=True, playing=[])
+        with patch.object(board, 'call', side_effect=lambda op, **kw: devices if op == 'devices' else live):
+            before = board.handle('route', dict(on=True, output='virtual', input='physical', mic=True))
+            self.assertEqual(before['status']['routeInput'], 'physical')
+            delta = board.handle('poll', dict(revision=before['revision']))
+            self.assertGreater(delta['sequence'], before['sequence'])
+            self.assertEqual(delta['status']['routeInput'], 'physical')
+            self.assertNotIn('clips', delta)
+        board.mic_fx_id = self.clip['id']
+        offline = dict(route=False, mic=False, playing=[])
+        with patch.object(board, 'call', side_effect=[dict(live, route=False, error='Lost device'), offline]) as call:
+            result = board.snapshot()
+            call.assert_any_call('route', on=False)
+            self.assertEqual(result['status']['error'], 'Lost device')
+            self.assertIsNone(result['micFxId'])
+            self.assertIsNone(result['status']['routeInput'])
+            self.assertFalse(result['status']['mic'])
+
+    def test_clear_mic_fx_never_applies_a_hidden_voice_effect(self):
+        self.board.mic_fx_id = self.clip['id']
+        with patch.object(self.board, 'call', return_value=dict(route=True, mic=True)) as call:
+            snapshot = self.board.handle('micfx', dict(id=None, fx=dict(robot=1, pitch=-8)))
+            call.assert_any_call('micfx', fx=soundboard.effects(dict(volume=1)))
+            self.assertIsNone(snapshot['micFxId'])
+
+    def test_invalid_hotkeys_never_assign_or_clear_a_shortcut(self):
+        self.board.handle('update', dict(id=self.clip['id'], hotkey=4))
+        for invalid in (10, -1, 100.5, -0.1, True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.board.handle('update', dict(id=self.clip['id'], hotkey=invalid))
+            self.assertEqual(self.clip['hotkey'], 4)
+
+    def test_capture_source_clears_when_discarded(self):
+        status = self.board.handle('record-start', dict(output='headphones'))
+        self.assertEqual(status['status']['captureOutput'], 'headphones')
+        done = self.board.handle('record-discard', {})
+        self.assertIsNone(done['status']['captureOutput'])
+
     def test_warmup_only_starts_worker_for_global_hotkeys(self):
         with patch.object(self.board, 'start') as start:
             self.board.handle('warmup', {})

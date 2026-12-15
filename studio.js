@@ -5,6 +5,7 @@ const Studio = (() => {
   const sections = {eqPanel:'EQ', inputPanel:'Input', cleanupPanel:'Cleanup', dynamicsPanel:'Dynamics', tonePanel:'Tone', effectsPanel:'Effects'};
   const fragments = new Map();
   const memory = new Map();
+  let preferredSnapshot;
   let tuner, ownsMeter = false, route, selected = 'bass', expanded = false, observer;
   const svg = (path,size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
   function placeLibrary() {
@@ -15,6 +16,19 @@ const Studio = (() => {
       el.hidden = wide && page !== name;
     }
     $('#railLibrary').hidden = !wide || !fragments.has(page);
+    revealPreset();
+  }
+  function revealPreset() {
+    const rail = $('#railLibrary');
+    if (rail.hidden) return;
+    requestAnimationFrame(() => {
+      if (rail.hidden) return;
+      const item = $('.presets:not([hidden]) .pitem[aria-pressed=true]', rail);
+      if (!item || rail.querySelector('.rename')) return;
+      const view = rail.getBoundingClientRect(), rect = item.getBoundingClientRect();
+      if (rect.top < view.top) rail.scrollTop += rect.top - view.top - 10;
+      else if (rect.bottom > view.bottom) rail.scrollTop += rect.bottom - view.bottom + 10;
+    });
   }
   function showPage(name) {
     placeLibrary();
@@ -47,12 +61,14 @@ const Studio = (() => {
   // Slots are deliberately scoped to this open window and contain no recording or device settings.
   function snapshot(letter, write) {
     if (!cur || actionBusy || $('.modal') || page !== 'mic') return;
+    preferredSnapshot = letter;
     if (write || !memory.has(letter)) {
       memory.set(letter, {sound:clone(cur),key:toneKey(cur)});
       refresh();
       toast(`Snapshot ${letter} captured for this session.`);
       return;
     }
+    if (memory.get(letter).key === toneKey(cur) && !bypass) { refresh(); return; }
     const kept = memory.get(letter).sound;
     cur = {...clone(kept), route:cur.route, mute:cur.mute, guitar:cur.guitar, enabled:cur.enabled};
     changed();
@@ -152,15 +168,16 @@ const Studio = (() => {
     $('#autoLevelBtn').title = $('#levelInfo').textContent;
     tuner?.setGuitar?.(cur.route === 'guitar', cur.guitar.mute);
     const key = memory.size ? toneKey(cur) : '';
+    const match = [preferredSnapshot, 'A', 'B'].find(id => memory.get(id)?.key === key);
     for (const letter of ['A','B']) {
       const group = $('#snap' + letter), saved = memory.get(letter), btn = $('.recall', group);
       const label = (saved ? 'Recall' : 'Capture') + ' snapshot ' + letter;
-      const sig = label + (saved?.key === key);
+      const sig = label + (letter === match);
       if (group.dataset.sig === sig) continue;
       group.dataset.sig = sig;
       btn.title = label + ' (Alt+' + letter + ')';
       btn.setAttribute('aria-label', label);
-      btn.setAttribute('aria-pressed', String(saved?.key === key));
+      btn.setAttribute('aria-pressed', String(letter === match));
       btn.innerHTML = (saved ? '' : svg('M4 10h12M10 4v12',13)) + letter;
       $('.replace', group).hidden = !saved;
     }
@@ -219,8 +236,8 @@ const Studio = (() => {
     const playback=$$('.check-players button',modal), progress=find('.check-progress i');
     const dev=currentDevice(), level=state.level;
     const profile=$('#micBuiltins [aria-pressed=true], #micCustom [aria-pressed=true]')?.textContent;
-    const dry=bypass || !cur.enabled || state.apo.detached;
-    find('.check-device').textContent=[dev?.adapter,dev?.name,dry?'Processing off':profile||'Custom sound'].filter(Boolean).join('  ·  ');
+    const dry=bypass || !cur.enabled || !micConnected();
+    find('.check-device').textContent=[dev?.adapter,dev?.name,!micConnected()?'Processing unavailable':cur.mute?'Mic muted':dry?'Processing off':profile||'Custom sound'].filter(Boolean).join('  ·  ');
     if (level && !dry) {
       const info=find('.check-level');
       info.hidden=false;
@@ -288,6 +305,9 @@ const Studio = (() => {
       const run=session={keep:!!stream?.active,recorders:[]};
       button.textContent='Cancel'; say('Opening the selected microphone…');
       try {
+        await flushPreview();
+        if (session!==run) return;
+        if (cur.mute && micConnected()) throw Error('Your mic is muted. Unmute it when ready.');
         const opening=ensureMic();
         run.request=micRequest;
         const ok=await opening;
@@ -403,12 +423,12 @@ const Studio = (() => {
       }),
       ...state.sound.modes.map(m => [m.name, 'Sound mode', () => {go('sound'); $('#modeGrid [data-mode="'+CSS.escape(m.id)+'"]')?.click();}])
     ];
-    function select(idx) {
+    function select(idx, scroll=true) {
       index = idx;
       $$('.command',el).forEach((item,i) => item.setAttribute('aria-selected',String(i===idx)));
       if (rows.length) {
         input.setAttribute('aria-activedescendant','cmd'+idx);
-        list.children[idx]?.scrollIntoView({block:'nearest'});
+        if (scroll) list.children[idx]?.scrollIntoView({block:'nearest'});
       } else input.removeAttribute('aria-activedescendant');
     }
     function run() {
@@ -430,6 +450,10 @@ const Studio = (() => {
         if (rows.length) select((index+(e.key==='ArrowUp'||e.shiftKey?-1:1)+rows.length)%rows.length);
       }
     }
+    list.onpointermove = e => {
+      const b=e.target.closest('[data-index]');
+      if (b && e.pointerType==='mouse' && (e.movementX || e.movementY) && index!==+b.dataset.index) select(+b.dataset.index,false);
+    };
     list.onmousedown = e => e.preventDefault();
     list.onclick = e => { const b=e.target.closest('button'); if(b) { index=+b.dataset.index; run(); } };
     el.onclick = e => { if (e.target===el) close(); };
@@ -442,6 +466,18 @@ const Studio = (() => {
     matchMedia('(min-width:1101px)').addEventListener('change',placeLibrary);
     const nav = $('#signalPath');
     nav.innerHTML = Object.entries(sections).map(([id,title])=>`<button data-target="${id}">${title}</button>`).join('');
+    let currentPanel;
+    const mark = panel => {
+      if (!panel || currentPanel === panel.id) return;
+      currentPanel=panel.id;
+      for (const b of $$('button',nav)) {
+        if (b.dataset.target===currentPanel) b.setAttribute('aria-current','true');
+        else b.removeAttribute('aria-current');
+      }
+    };
+    const grid=$('#micGrid');
+    for (const event of ['focusin','pointerdown']) grid.addEventListener(event,e => mark(e.target.closest('section[id]')));
+    mark($('#eqPanel'));
     nav.onclick = e => { if (e.target.dataset.target) jump(e.target.dataset.target); };
     $('#deviceQuick').onclick = () => go('settings');
     $('#findAction').onclick = palette;
@@ -471,16 +507,16 @@ const Studio = (() => {
       }
     });
     if (window.GuitarTuner) tuner = GuitarTuner.mount($('#guitarTuner'), {
-      async onStart() {
+      async onStart(attach) {
         if (recorder || !player.paused || $('#stTest').disabled) { toast('Finish your mic test first.'); return false; }
         ownsMeter = !stream?.active && !micOpening;
         if (!await ensureMic() || page!=='guitar' || document.hidden) return false;
-        return tuner.setSource(ctx,source);
+        return attach(ctx,source);
       },
       onStop() {
         const stop = ownsMeter;
         ownsMeter = false;
-        if (stop && !recorder && !$('.modal')) releaseMic();
+        if (stop && !recorder) releaseMic();
       }
     });
     document.addEventListener('visibilitychange', () => {
@@ -488,6 +524,7 @@ const Studio = (() => {
       if (!document.hidden && state) { ping(); draw(); }
     });
   }
-  function resetTuner() { if (tuner?.active) tuner.stop(); ownsMeter=false; }
-  return {init,showPage,refresh,voicePresets,buildBands,selectBand,colors,decorateDials,resetTuner,get selected(){return selected;}};
+  function stopTuner() { tuner?.stop(true); }
+  function resetTuner() { ownsMeter=false; tuner?.stop(); }
+  return {init,showPage,revealPreset,refresh,voicePresets,buildBands,selectBand,colors,decorateDials,resetTuner,stopTuner,get selected(){return selected;}};
 })();

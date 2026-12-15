@@ -20,7 +20,10 @@
   html, body { margin: 0; height: 100%; }
   body { background: var(--bg); color: var(--text); font: 400 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
   button, input { font: inherit; color: inherit; }
-  button { cursor: pointer; }
+  button { cursor: pointer; user-select: none; }
+  button:disabled { cursor: default; }
+  ::selection { color: #10152b; background: #c5cbff; }
+  #jobs, #library { display: contents; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .app { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100vh; }
@@ -86,17 +89,20 @@
   .tgl i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); }
   .tgl[aria-checked="true"] i { background: var(--green); }
   .tgl[aria-checked="true"] i::after { background:#12152a; transform: translateX(15px); }
-  .tgl:hover { color: var(--text); }
+  .tgl:hover:not(:disabled) { color: var(--text); }
+  .tgl:disabled { opacity: .55; }
 
   .modes { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
   .mode { border: 0; border-radius: 10px; background: var(--card-2); padding: 12px 10px; display: grid; gap: 3px; text-align: center; color: var(--muted); transition: background .15s, color .15s, transform .1s; }
-  .mode:hover { background: #2a3340; color: var(--text); }
-  .mode:active { transform: scale(.97); }
+  .mode:hover:not(:disabled):not([aria-pressed="true"]) { background: #2a3340; color: var(--text); }
+  .mode:active:not(:disabled) { transform: scale(.97); }
   .mode b { font-weight: 500; font-size: 14px; color: var(--text); }
   .mode small { font-size: 11px; color: var(--dim); }
   .mode[aria-pressed="true"] { background: var(--accent); color:#10152b; }
-  .mode[aria-busy="true"] { outline: 1px dashed var(--green); }
-  .mode[data-previous="true"] { box-shadow: inset 0 0 0 1px #616d9d; }
+  .mode[aria-busy="true"] { box-shadow: inset 0 0 0 1px var(--green); }
+  .mode[aria-busy="true"] small { color: var(--green); }
+  .mode:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #modes .mode { min-width: 0; overflow-wrap: anywhere; }
   .mode[data-previous="true"] small { color: #c6ccff; }
   .mode:disabled { opacity:.6; cursor:default; }
   .mode[aria-pressed="true"] b { color: #12162e; }
@@ -141,7 +147,7 @@
   #compare:hover:not(:disabled) { background:#364069; }
   #compare:disabled { background:var(--card-2); }
   .transport .btn:not(.round) { width:36px; padding:0; }
-  @media (max-width: 1170px) { .modes { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  @media (max-width: 1220px) { .modes { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   @media (max-width: 900px) {
     .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
     aside { max-height: max(156px, 34vh); }
@@ -150,9 +156,10 @@
     .side-foot { padding: 8px 12px; }
     main { padding: 16px; }
   }
+  @media (max-width: 610px) { .modes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 520px) {
     .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .mode { padding: 10px 12px; grid-template-columns: 1fr auto; text-align: left; align-items: center; }
+    .mode { padding: 10px 8px; }
     .mode b { font-size: 13px; }
     .transport { gap: 8px; }
     .head > div { min-width: 0; flex-basis: 100%; }
@@ -176,7 +183,7 @@
       <svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.3" stroke-linecap="round">
         <path d="M4 14v4m6-9v14m6-19v24m6-17v10m6-7v4"/>
       </svg>Sound Modes Player</h1><p>Compare your original mix with six sound modes.</p></div>
-    <div class="clips" id="clips"></div>
+    <div class="clips" id="clips"><div id="jobs"></div><div id="library"></div></div>
     <div class="side-foot"><button class="btn white" id="addBtn" style="width:100%">Add a clip</button></div>
   </aside>
   <main id="main">
@@ -210,7 +217,7 @@
         <button class="btn" id="fwd" title="Forward 5 s (→)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m13 7 5 5-5 5M6 7l5 5-5 5"/></svg></button>
         <span class="time" id="time">0:00 / 0:00</span>
         <span class="grow"></span>
-        <button class="tgl" id="matchTg" role="switch" aria-checked="true" title="Plays every version at the original's loudness, so no mode wins just by being louder (L)"><i></i>Match loudness</button>
+        <button class="tgl" id="matchTg" role="switch" aria-checked="true" title="Matches the original loudness up to the available peak headroom (L)"><i></i>Match loudness</button>
         <button class="tgl" id="blindTg" role="switch" aria-checked="false" title="Hides the names in a random order, for a fair listen (B)"><i></i>Blind test</button>
         <button class="btn" id="reveal" hidden>Reveal</button>
       </div>
@@ -296,8 +303,13 @@ const position = () => positionAt(ctx.currentTime);
 function levelGain(v) {
   const vs = clip?.versions || {};
   if (!match || !vs[v] || !vs.original) return 1;
-  const diff = vs.original.lufs - vs[v].lufs;
-  return Number.isFinite(diff) ? Math.pow(10, diff / 20) : 1;
+  const { lufs, peak } = vs[v];
+  const diff = vs.original.lufs - lufs;
+  // Below the EBU gate the measurement is a silence sentinel. Never amplify
+  // that value, or apply positive gain beyond the measured true-peak headroom.
+  if (!Number.isFinite(diff) || lufs <= -70 || vs.original.lufs <= -70) return 1;
+  const headroom = Number.isFinite(peak) ? Math.max(0, -peak) : 0;
+  return Math.pow(10, Math.min(diff, headroom, 12) / 20);
 }
 
 const cacheLimit = 96 * 1024 * 1024;
@@ -508,17 +520,42 @@ function regain(at = ctx.currentTime) {
 }
 // Serialize changes so a delayed release cannot cancel the next play request.
 const session = crypto.randomUUID();
-let pendingListen = Promise.resolve();
+let pendingListen = Promise.resolve(), liveSeq = 0, away = false, holdOutstanding = false;
 function listen(on) {
-  const request = pendingListen.then(() => api('/api/player/listen', { on, session }, 4500)).then(updateLive);
+  const request = pendingListen.then(async () => {
+    if (away) return;
+    ++liveSeq;
+    if (on) holdOutstanding = true;
+    const state = await api('/api/player/listen', { on, session }, 4500);
+    ++liveSeq; // Invalidate heartbeats which began during this mutation.
+    if (!on) holdOutstanding = false;
+    if (!away) updateLive(state);
+  });
   pendingListen = request.catch(() => {});
   return request;
 }
 window.addEventListener('pagehide', () => {
-  loading?.abort(); cancelSwitch();
-  if (!playing && !starting) return;
-  ++playSeq; starting = false; clearInterval(listenTimer); stopSources();
+  away = true;
+  ++liveSeq; ++stateSeq; ++playSeq;
+  clearTimeout(pollTimer); clearTimeout(pingTimer); clearInterval(listenTimer);
+  loading?.abort(); loading = null; cancelSwitch();
+  if (playing) offset = position();
+  starting = false; stopSources();
+  cancelAnimationFrame(animation);
+  ctx.suspend().catch(() => {});
+  // A just-paused page may still have its normal release queued or in flight.
+  if (!holdOutstanding) return;
+  holdOutstanding = false;
   fetch('/api/player/listen', { method: 'POST', keepalive: true, headers: { 'X-Mic-Control': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({on: false, session}) }).catch(() => {});
+});
+
+window.addEventListener('pageshow', () => {
+  if (!away) return;
+  away = false;
+  if (!S) return;
+  if (clip && !duration() && !loadError) loadClip(clip);
+  else render();
+  heartbeat(); poll(true);
 });
 
 // ------------------------------------------------------------------ drawing
@@ -657,7 +694,7 @@ function updateTime() {
   if (!clip) return;
   const t = position(), end = duration() || clip.length;
   const label = `${fmt(t)} / ${fmt(end)}`;
-  if ($('#time').textContent !== label) {
+  if ($('#time').textContent !== label || Number($('#graph').getAttribute('aria-valuemax')) !== end) {
     $('#time').textContent = label;
     $('#graph').setAttribute('aria-valuemax', end);
     $('#graph').setAttribute('aria-valuenow', Math.floor(t));
@@ -674,17 +711,19 @@ function stats() {
   if (loadError) return `<div class="stat loadError"><span>${esc(loadError)}</span><button class="btn" data-retry>Retry</button></div>`;
   if (loading) return '<div class="stat"><span>Loading</span><b>Preparing audio…</b></div>';
   if (blind && !revealed) return '<div class="stat" style="grid-column:1/-1"><b>Listen for your favourite</b><span>The graph shows only the original. Reveal the names to compare levels.</span></div>';
-  if (!clip?.versions?.original) return '<div class="stat"><b>Measurements unavailable</b><span>Add this clip again to rebuild them.</span></div>';
-  const o = clip.versions.original, v = clip.versions[active] || o, c = clip.curve?.values || {};
+  if (!clip?.versions?.original || !clip.versions[active]) return '<div class="stat"><b>Measurements unavailable</b><span>Add this clip again to rebuild them.</span></div>';
+  const o = clip.versions.original, v = clip.versions[active], c = clip.curve?.values || {};
   const jump = (arr) => {
     const s = (arr || []).filter((x) => x > -69).sort((a, b) => a - b);
     return s.length ? s[s.length - 1] - s[Math.floor(s.length / 2)] : 0;
   };
   const jo = jump(c.original), jv = jump(c[active]);
+  const gain = 20 * Math.log10(levelGain(active));
+  const limited = Math.abs(gain - (o.lufs - v.lufs)) > .05;
   const arrow = (a, b, unit) => active === 'original' ? `<b>${a.toFixed(1)} ${unit}</b>` : `<b>${a.toFixed(1)} → <em>${b.toFixed(1)}</em> ${unit}</b>`;
   return `<div class="stat"><span>Peak above typical level</span>${arrow(jo, jv, 'dB')}</div>
     <div class="stat"><span>Loudness range (EBU)</span>${arrow(o.lra, v.lra, 'LU')}</div>
-    <div class="stat"><span>${match ? 'Gain to match original' : 'Loudness'}</span><b>${match ? (active === 'original' ? '0.0 dB' : `${(o.lufs - v.lufs).toFixed(1)} dB`) : `${v.lufs.toFixed(1)} LUFS`}</b></div>
+    <div class="stat"><span>${match ? (limited ? 'Match gain (limited)' : 'Gain to match original') : 'Loudness'}</span><b>${match ? (active === 'original' ? '0.0 dB' : `${gain.toFixed(1)} dB`) : `${v.lufs.toFixed(1)} LUFS`}</b></div>
     <div class="stat"><span>What it does</span><b style="font-size:13px">${esc(active === 'original' ? 'The sound as mixed' : S.effects[active] || '')}</b></div>`;
 }
 function setList(container, html) {
@@ -700,14 +739,22 @@ function setList(container, html) {
 function renderClips() {
   if (!S) return;
   const jobs = Object.entries(S.jobs || {});
-  setList($('#clips'), jobs.map(([id, j]) => {
-    const progress = Math.round(j.progress * 100);
+  setList($('#jobs'), jobs.map(([id, j]) => {
     const update = S.clips.some((c) => c.id === id);
     return `<div class="job ${j.error ? 'bad' : ''}"><b>${esc(j.name || 'Clip')}</b>${j.error
       ? `<span>${esc(j.error)}</span><button class="btn" data-dismiss="${id}">Dismiss</button>`
-      : `<span>${esc(j.step)} · ${progress}%</span><div class="bar"><i style="width:${progress}%"></i></div>
+      : `<span></span><div class="bar"><i></i></div>
          ${update ? '' : `<button class="btn" data-cancel="${id}">Cancel import</button>`}`}</div>`;
-  }).join('') + S.clips.map((c) => `<div class="clip-row">
+  }).join(''));
+  // Preserve keyboard focus and pointer capture as the progress bar advances.
+  const rows = $('#jobs').children;
+  jobs.forEach(([, j], i) => {
+    if (j.error) return;
+    const progress = Math.min(100, Math.max(0, Math.round(j.progress * 100) || 0));
+    rows[i].querySelector('span').textContent = `${j.step} \u00b7 ${progress}%`;
+    rows[i].querySelector('i').style.width = progress + '%';
+  });
+  setList($('#library'), S.clips.map((c) => `<div class="clip-row">
     <button class="clip" data-clip="${c.id}" aria-current="${clip?.id === c.id}" title="${esc(c.name)}"><b>${esc(c.name)}</b><span>${esc(c.source)} · ${fmt(c.start)} · ${Math.round(c.length)} s</span></button>
     <button class="x" data-del="${c.id}" title="Delete this clip" aria-label="Delete ${esc(c.name)}">✕</button></div>`).join(''));
 }
@@ -721,15 +768,29 @@ function render() {
   $('#clipName').textContent = clip.name;
   $('#clipSource').textContent = `${clip.source} · from ${fmt(clip.start)} · ${Math.round(clip.length)} s`;
   const vs = blind ? order : S.versions;
-  setList($('#modes'), vs.map((v, i) => `<button class="mode" data-v="${v}" aria-pressed="${v === active}"
-    data-previous="${v === previous && !(blind && !revealed)}" aria-busy="${switching?.v === v}" ${duration() ? '' : 'disabled'}><b>${esc(label(v))}</b><small>${switching?.v === v ? 'Loading…' : i + 1}</small></button>`).join(''));
+  // Keep the button under the pointer attached during asynchronous switches.
+  const modes = $('#modes');
+  setList(modes, vs.map((v, i) => `<button class="mode" data-v="${v}" aria-keyshortcuts="${i + 1}"><b></b><small></small></button>`).join(''));
+  vs.forEach((v, i) => {
+    const button = modes.children[i];
+    const busy = switching?.v === v;
+    const compare = v === previous && !(blind && !revealed);
+    button.disabled = !duration();
+    button.setAttribute('aria-pressed', String(v === active));
+    button.setAttribute('aria-busy', String(busy));
+    button.dataset.previous = String(compare);
+    button.firstElementChild.textContent = label(v);
+    button.lastElementChild.textContent = busy ? 'Loading\u2026' : compare ? `A/B \u00b7 ${i + 1}` : i + 1;
+  });
   $('#compare').disabled = !duration() || !!switching || (blind && !revealed);
   $('#compare span').textContent = blind && !revealed ? 'Compare' : `A/B \u00b7 ${label(previous)}`;
   $('#play').innerHTML = playing || starting ? PAUSE : PLAY;
   $('#play').setAttribute('aria-label', starting ? 'Cancel playback' : playing ? 'Pause' : 'Play');
   $('#play').disabled = $('#back').disabled = $('#fwd').disabled = !duration();
   $('#blindTg').disabled = $('#reveal').disabled = !duration() || !!switching;
-  $('#matchTg').setAttribute('aria-checked', String(match));
+  const measured = !!clip.versions?.original && !!clip.versions[active];
+  $('#matchTg').disabled = !duration() || !measured;
+  $('#matchTg').setAttribute('aria-checked', String(match && measured));
   $('#blindTg').setAttribute('aria-checked', String(blind));
   $('#reveal').hidden = !blind; $('#reveal').textContent = revealed ? 'Shuffle again' : 'Reveal';
   $('#legendNow').hidden = active === 'original' || blind && !revealed;
@@ -757,7 +818,7 @@ document.addEventListener('click', async (e) => {
     // The library may have switched revisions while a version was being fetched.
     retry.disabled = true;
     const id = clip.id;
-    await poll();
+    await poll(true);
     if (loadError && clip?.id === id) loadClip(clip);
     return;
   }
@@ -789,7 +850,10 @@ $('#reveal').addEventListener('click', () => { if (revealed) startBlind(); else 
 document.addEventListener('keydown', (e) => {
   if (!clip || $('#dlg').open || e.target.closest('input') || e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.code === 'Space') {
-    if (e.target.closest('button:focus-visible')) return;
+    // Space on the current item has no selection work to do. Keep the
+    // transport shortcut usable immediately after choosing a clip or mode.
+    const btn = e.target.closest('button:focus-visible');
+    if (btn && !btn.matches('.mode[aria-pressed=true], .clip[aria-current=true]')) return;
     e.preventDefault(); if (!e.repeat) $('#play').click();
   }
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -797,13 +861,21 @@ document.addEventListener('keydown', (e) => {
   }
   else if (e.target === $('#graph') && ['Home', 'End'].includes(e.key)) { e.preventDefault(); seek(e.key === 'Home' ? 0 : duration()); }
   else if (e.repeat) return;
-  else if (/^[1-7]$/.test(e.key) && clip) { const vs = blind ? order : S.versions; const v = vs[Number(e.key) - 1]; if (v) select(v); }
+  else if (/^[1-7]$/.test(e.key)) {
+    const v = (blind ? order : S.versions)[Number(e.key) - 1];
+    if (!v) return;
+    select(v);
+    if (e.target.closest('.mode')) $(`[data-v="${v}"]`)?.focus({preventScroll:true});
+  }
   else if (e.key.toLowerCase() === 'l') $('#matchTg').click();
   else if (e.key.toLowerCase() === 'b') $('#blindTg').click();
   else if (e.key.toLowerCase() === 'r') $('#loop').click();
   else if (e.key.toLowerCase() === 'i') $('#markIn').click();
   else if (e.key.toLowerCase() === 'o') $('#markOut').click();
-  else if (e.key.toLowerCase() === 'a') $('#compare').click();
+  else if (e.key.toLowerCase() === 'a' && !$('#compare').disabled) {
+    $('#compare').click();
+    if (e.target.closest('.mode')) $('.mode[aria-pressed=true]')?.focus({preventScroll:true});
+  }
   else if (e.key === 'Escape' && !$('#clearLoop').hidden) $('#clearLoop').click();
 });
 
@@ -885,10 +957,17 @@ function acceptState(state) {
 }
 function schedulePoll() {
   clearTimeout(pollTimer);
-  if (Object.values(S?.jobs || {}).some((j) => !j.error))
+  if (!away && Object.values(S?.jobs || {}).some((j) => !j.error))
     pollTimer = setTimeout(poll, document.hidden ? 4000 : 800);
 }
-async function change(action, body) {
+// Serialize edits so an older response cannot bring a deleted clip back.
+let pendingChange = Promise.resolve();
+function change(action, body) {
+  const request = pendingChange.then(() => applyChange(action, body));
+  pendingChange = request.catch(() => {});
+  return request;
+}
+async function applyChange(action, body) {
   ++stateSeq; clearTimeout(pollTimer);
   try {
     const result = await api('/api/player/' + action, body, action === 'add' ? 35000 : 12000);
@@ -898,12 +977,12 @@ async function change(action, body) {
     toast(e.message);
   } finally { schedulePoll(); }
 }
-async function poll() {
+async function poll(force = false) {
   const seq = ++stateSeq;
   clearTimeout(pollTimer);
   try {
     const before = new Set(S.clips.map((c) => c.id));
-    const state = S.libraryVersion ? await api('/api/player/sync', {libraryVersion:S.libraryVersion})
+    const state = !force && S.libraryVersion ? await api('/api/player/sync', {libraryVersion:S.libraryVersion})
       : await api('/api/player/state');
     if (seq !== stateSeq) return;
     acceptState(state);
@@ -914,12 +993,16 @@ async function poll() {
 let pingTimer;
 async function heartbeat() {
   clearTimeout(pingTimer);
-  try { updateLive(await api('/api/ping?player=1')); } catch {}
+  const seq = liveSeq;
+  try {
+    const state = await api('/api/ping?player=1');
+    if (seq === liveSeq) updateLive(state);
+  } catch {}
   clearTimeout(pingTimer);
-  pingTimer = setTimeout(heartbeat, document.hidden ? 45000 : 10000);
+  if (!away) pingTimer = setTimeout(heartbeat, document.hidden ? 45000 : 10000);
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && S) { heartbeat(); poll(); }
+  if (!away && !document.hidden && S) { heartbeat(); poll(); }
 });
 
 (async function init() {

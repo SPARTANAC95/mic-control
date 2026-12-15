@@ -144,6 +144,7 @@ class Soundboard:
         self.meta = self.root / 'library.json'
         self.exe = Path(app_dir) / 'soundboard' / 'bin' / 'MicSoundboard.exe'
         self.lock = threading.RLock()
+        self.sequence = 0
         self.proc = None
         self.responses = queue.Queue()
         self.clips = []
@@ -151,6 +152,8 @@ class Soundboard:
         self.listen = False
         self.listen_output = ''
         self.record_id = None
+        self.capture_output = None
+        self.route_input = None
         self.mic_fx_id = None  # Only live while the native microphone route is active.
         self.devices = dict(inputs=[], outputs=[])
         self.devices_at = 0
@@ -278,6 +281,7 @@ class Soundboard:
         if not self.exe.exists():
             raise ValueError('Soundboard helper is missing. Build soundboard/Soundboard.csproj first.')
         self.mic_fx_id = None
+        self.route_input = None
         self.responses = queue.Queue()
         self.proc = subprocess.Popen([str(self.exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding='utf-8', bufsize=1, creationflags=0x08000000)
@@ -322,8 +326,16 @@ class Soundboard:
     def snapshot(self, refresh=False, revision=None):
         with self.lock:
             status = self.call('status')
+            # A render failure can leave the native microphone running even
+            # though the route is reported as off. Close that orphaned route.
+            if not status.get('route') and (status.get('routeOutput') or status.get('mic')):
+                reason = status.get('error') or 'Chat output disconnected. Reconnect the device to resume.'
+                status = dict(self.call('route', on=False), error=reason)
             if not status.get('route') or not status.get('mic'):
                 self.mic_fx_id = None
+                self.route_input = None
+            status = dict(status, routeInput=self.route_input,
+                          captureOutput=self.capture_output if self.record_id else None)
             if refresh or time.monotonic() - self.devices_at > 15:
                 devices = self.call('devices')
                 if self.devices != devices:
@@ -331,7 +343,11 @@ class Soundboard:
                     self.devices = devices
                 self.devices_at = time.monotonic()
             notice, self.notice = self.notice, None
-            result = dict(revision=self.revision, status=status, pendingRecording=bool(self.record_id),
+            # A panic stop can overtake a slow response. Serialize snapshots
+            # under the same lock as mutations so clients can ignore stale ones.
+            self.sequence = max(self.sequence + 1, time.perf_counter_ns() // 1000)
+            result = dict(sequence=self.sequence, revision=self.revision, status=status,
+                          pendingRecording=bool(self.record_id),
                           micFxId=self.mic_fx_id, error=notice)
             # All persistent edits and device changes advance the revision.
             # Playback, recording and live mic effects always travel separately.
@@ -349,8 +365,9 @@ class Soundboard:
         loop = data.get('loop', clip.get('loop', False))
         if not isinstance(loop, bool):
             raise ValueError('Loop must be on or off.')
-        hotkey = number(data.get('hotkey', clip.get('hotkey', 0)), 0, 9)
-        if hotkey != int(hotkey):
+        key = data.get('hotkey', clip.get('hotkey', 0))
+        hotkey = number(key, 0, 9)
+        if key != hotkey or hotkey != int(hotkey):
             raise ValueError('Choose a whole-number shortcut from 0 to 9.')
         favorite = data.get('favorite', clip.get('favorite', False))
         if not isinstance(favorite, bool):
@@ -505,11 +522,11 @@ class Soundboard:
             elif action == 'route':
                 if not isinstance(data.get('on'), bool) or not isinstance(data.get('mic', False), bool):
                     raise ValueError('Choose whether to enable chat output and the microphone.')
+                output = str(data.get('output', ''))
+                input_id = str(data.get('input', ''))
                 if data.get('on') is True:
                     if self.record_id:
                         raise ValueError('Save your recording before sending to voice chat.')
-                    output = str(data.get('output', ''))
-                    input_id = str(data.get('input', ''))
                     devices = self.call('devices')
                     target = next((d for d in devices['outputs'] if d['id'] == output), None)
                     if not target or not any(s in target['name'].lower() for s in ('cable', 'virtual', 'voicemeeter')):
@@ -517,8 +534,8 @@ class Soundboard:
                     source = next((d for d in devices['inputs'] if d['id'] == input_id), None)
                     if data.get('mic') and (not source or any(s in source['name'].lower() for s in ('cable', 'virtual', 'voicemeeter'))):
                         raise ValueError('Choose a physical microphone to avoid a feedback loop.')
-                self.call('route', on=data.get('on') is True, output=str(data.get('output', '')),
-                          input=str(data.get('input', '')), mic=data.get('mic') is True)
+                self.call('route', on=data['on'], output=output, input=input_id, mic=data.get('mic') is True)
+                self.route_input = input_id if data['on'] and data.get('mic') else None
                 self.mic_fx_id = None
             elif action == 'micfx':
                 # The native route outlives the window. Return its live source on
@@ -532,7 +549,9 @@ class Soundboard:
                     if not state.get('route') or not state.get('mic'):
                         raise ValueError('Enable voice-chat output with a microphone first.')
                 else:
-                    self.call('micfx', fx=effects(data.get('fx', {'volume': 1})))
+                    # Clearing the live source always means transparent audio.
+                    # Never accept detached effects while showing the switch as off.
+                    self.call('micfx', fx=effects({'volume': 1}))
                 self.mic_fx_id = ident
             elif action in ('play', 'stop'):
                 if action == 'play' and not isinstance(data.get('preview', False), bool):
@@ -546,6 +565,7 @@ class Soundboard:
                 ident = uuid.uuid4().hex
                 self.call('record-start', output=str(data.get('output', 'default')), path=str(self.root / (ident + '.wav')))
                 self.record_id = ident
+                self.capture_output = str(data.get('output', 'default'))
             elif action == 'record-stop':
                 if not self.record_id:
                     raise ValueError('No recording is waiting to be saved.')

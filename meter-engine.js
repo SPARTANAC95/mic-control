@@ -68,10 +68,13 @@
   function connect(ctx, source, onFrame) {
     if (!ctx || source?.context !== ctx || typeof onFrame !== 'function') throw TypeError('Invalid meter source.');
     let latest = null, mode = 'starting', clipCount = 0, node, stopFallback, timer, resolveReady;
+    let resetAt = 0;
     const ready = new Promise(resolve => { resolveReady = resolve; });
     const held = [];
     function emit(lp, rp, ls, rs, clips, channels, time, samples) {
-      if (mode === 'closed') return;
+      // A delayed worklet message or an overlapping analyser window can contain
+      // a transient from before Clear Peak. Accept only fully fresh windows.
+      if (mode === 'closed' || Math.round(time * ctx.sampleRate) - samples < resetAt) return;
       const L = {pk: amplitudeDb(lp), rms: powerDb(ls)};
       const R = {pk: amplitudeDb(rp), rms: powerDb(rs)};
       const pk = Math.max(L.pk, R.pk);
@@ -87,6 +90,7 @@
       onFrame(latest);
     }
     function reset() {
+      resetAt = Math.round((ctx.currentTime || 0) * ctx.sampleRate);
       held.length = 0;
       clipCount = 0;
       latest = null;

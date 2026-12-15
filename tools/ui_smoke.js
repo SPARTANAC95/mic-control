@@ -57,7 +57,10 @@ async page => {
   check(await page.locator('#saveState').textContent() === 'Preview · not saved', 'Failed preview lost unsaved status');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   check(await button('Apply').isEnabled(), 'Focus lost local edits');
+  check(await page.isVisible('[data-act=retry-preview]'), 'No persistent recovery after failed preview');
   await page.unroute('**/api/preview');
+  await page.click('[data-act=retry-preview]'); await idle();
+  check(!await page.isVisible('[data-act=retry-preview]'), 'Successful retry left a stale warning');
   page.off('request', onRequest);
   await button('Apply').click(); await saved();
 

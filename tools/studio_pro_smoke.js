@@ -125,6 +125,15 @@ async page => {
   await page.waitForFunction(()=>document.querySelector('.gt-start').textContent==='Stop tuner');
   await mic();
   check(await page.evaluate(()=>!stream && synth.tracks.every(t=>t.readyState==='ended')),'Tuner left its own stream open');
+  // An unrelated dialog must not keep a tuner-owned capture alive in the background.
+  await guitar(); await page.click('.gt-start');
+  await page.waitForFunction(()=>document.querySelector('.gt-start').textContent==='Stop tuner');
+  await page.click('#stTest');
+  await page.locator('#stTest.red').waitFor();
+  await mic(); await page.waitForTimeout(250);
+  await page.click('#stTest');
+  await page.waitForFunction(()=>!recorder && !stream && synth.tracks.every(t=>t.readyState==='ended'));
+  await page.waitForFunction(()=>player.paused);
   // Complete the whole measurement wizard with quiet room and speech at distinct levels.
   await page.click('#autoLevelBtn'); await page.click('[data-w=start]');
   await page.locator('.wiz-meter').waitFor();

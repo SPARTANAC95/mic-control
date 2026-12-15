@@ -87,7 +87,35 @@ const longWave = silentWave(180, 2);
     await page.click('[data-retry]');
     await page.waitForSelector('#play:enabled');
     assert.doesNotMatch(await page.innerText('#stats'), /NaN|Loading/);
-    for (const width of [360, 390, 768, 930, 1120, 1240]) {
+    // No gain boost for a silent measurement, no gain above true-peak headroom,
+    // and no fabricated measurements when one version is damaged.
+    await page.click('[data-v="movie"]');
+    const gainChecks = await page.evaluate(() => {
+      const saved = clip.versions.movie;
+      clip.versions.movie = {lufs:-70, peak:-70, lra:0};
+      const silence = levelGain('movie');
+      clip.versions.movie = {lufs:-40, peak:-1, lra:3};
+      const gain = 20 * Math.log10(levelGain('movie'));
+      const limited = stats().includes('limited');
+      delete clip.versions.movie;
+      render();
+      const missing = stats().includes('unavailable') && document.querySelector('#matchTg').disabled;
+      clip.versions.movie = saved;
+      render();
+      return {silence, gain, limited, missing};
+    });
+    assert.equal(gainChecks.silence, 1);
+    assert.ok(Math.abs(gainChecks.gain - 1) < .001);
+    assert.ok(gainChecks.limited && gainChecks.missing);
+    const movieButton = await page.locator('.mode[data-v=movie]').elementHandle();
+    await page.keyboard.press('3');
+    assert.equal(await movieButton.evaluate(el => el.isConnected), true);
+    assert.equal(await page.locator('.mode[aria-pressed=true]').count(), 1);
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.v), 'night');
+    await page.keyboard.press('a');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.v), 'movie');
+    await page.keyboard.press('1');
+    for (const width of [320, 360, 390, 521, 610, 768, 901, 930, 1120, 1171, 1221, 1240]) {
       await page.setViewportSize({width,height:820});
       const overflows = await page.evaluate(() => [...document.querySelectorAll('main, .clip-row, .clips, .mode, .modes')]
         .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className));
@@ -103,7 +131,8 @@ const longWave = silentWave(180, 2);
     }
     await page.click('#reveal');
     assert.match(await page.innerText('#stats'), /LUFS/);
-    await page.click('#play');
+    await page.focus('.mode[aria-pressed=true]');
+    await page.keyboard.press('Space');
     await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Could not pause'));
     assert.equal(await page.getAttribute('#play','aria-label'),'Play');
     denyPlay = false;
@@ -188,10 +217,14 @@ const longWave = silentWave(180, 2);
     await page.waitForSelector('[data-cancel]');
     assert.equal(adds,1);
     const syncStart = syncs.length;
+    const originalButton = await page.locator('.clip[aria-current=true]').elementHandle();
+    const cancelButton = await page.locator('[data-cancel]').elementHandle();
     state.jobs['12345678abcd'].progress = .42;
     await page.evaluate(() => poll());
     assert.equal(syncs[syncStart], state.libraryVersion);
     assert.match(await page.innerText('.job'), /42%/);
+    assert.equal(await originalButton.evaluate(el => el.isConnected), true);
+    assert.equal(await cancelButton.evaluate(el => el.isConnected), true);
     await page.click('[data-cancel]');
     await page.waitForSelector('[data-cancel]', {state:'detached'});
     // Visiting a cached clip and renaming it must not cause another decode.
@@ -246,6 +279,19 @@ const longWave = silentWave(180, 2);
     await page.click('[data-retry]');
     await page.waitForSelector('#play:enabled');
     assert.equal(await page.evaluate(() => Object.keys(buffers).length), 7);
+    // Leaving immediately after pausing must still release live processing.
+    await page.click('#play');
+    await page.waitForFunction(() => playing);
+    const released = page.waitForRequest(req => req.url().endsWith('/api/player/listen') &&
+      !req.postDataJSON().on && req.postDataJSON().session === holds[0].session);
+    await page.evaluate(() => {
+      pause();
+      window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}));
+    });
+    await released;
+    assert.ok(await page.evaluate(() => !playing && !starting && !holdOutstanding));
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true})));
+    await page.waitForSelector('[aria-label="Play"]:enabled');
     state.clips = [];
     state.libraryVersion = 'cleared';
     await page.evaluate(() => poll());

@@ -123,9 +123,22 @@ sealed partial class Monitor
         m.Push(Input(96, 24, 2), 24);
         Require(m.Pull(dst, 48, 0) == 0, "restarted too early");
         m.Push(Input(120, 72, 2), 72);
+        Require(m.Pull(dst, 96, 0) == 0 && !m.playing, "restarted without a safety cushion");
+        m.Push(Input(192, m.margin, 2), m.margin);
         Require(m.Pull(dst, 96, 0) == 96 && m.playing, "did not resume");
         Require(dst.AsSpan(0, 192).SequenceEqual(Input(96, 96, 2)), "lost samples after underrun");
-        Console.WriteLine("PASS: 1/2/6/8 channels, wraps, drift, split crossfades, 192 kHz, stalls, underrun and recovery");
+        m = Synthetic(48000, 1, 96);
+        dst = new float[480];
+        for (int i = 0; i < 5; i++)
+        {
+            m.Push(Input(i * 96, 96, 1), 96);
+            Require(m.Pull(dst, 480, 0) == (i == 4 ? 480 : 0), "partial first render block");
+        }
+        Require(m.underruns == 0 && dst.AsSpan().SequenceEqual(Input(0, 480, 1)), "mixed periods lost samples");
+        m.Push(Input(480, 480, 1), 480);
+        m.pending = 72;
+        Require(m.Pull(dst, 480, 0) == 480 && m.trimmed == 0, "stale trim forced a dropout");
+        Console.WriteLine("PASS: mixed periods, safe trims, 1/2/6/8 channels, wraps, drift, split crossfades, 192 kHz, stalls, underrun and recovery");
         return 0;
     }
 

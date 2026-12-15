@@ -41,11 +41,14 @@ function rejectHum(n, rate, period, power, score) {
 }
 
 function detectPitch(samples, sampleRate) {
+  if (!Number.isFinite(sampleRate) || sampleRate < 2 * HIGH || !samples?.length) return 0;
   // Decimate to at least 16 kHz when possible. The two-stage moving average reduces aliasing.
   const stride = Math.max(1, Math.floor(sampleRate / 16000));
   const rate = sampleRate / stride;
   const n = Math.floor(samples.length / stride) - 1;
-  const lo = Math.max(2, Math.floor(rate / HIGH));
+  // Include the shorter periods when finding the first strong peak. Otherwise
+  // an out-of-range tone (e.g. 1600 Hz) can masquerade as an in-range octave.
+  const lo = 2;
   const hi = Math.ceil(rate / LOW);
   if (n < hi * 3) return 0;
   if (n > signal.length) signal = new Float32Array(n);
@@ -76,7 +79,6 @@ function detectPitch(samples, sampleRate) {
   for (let lag = 1; lag <= hi + 1; lag++) {
     const a = signal[n - lag], b = signal[lag - 1];
     energy -= a * a + b * b;
-    if (lag < lo - 1) continue;
     let cross = 0;
     for (let i = 0; i < n - lag; i++) cross += signal[i] * signal[i + lag];
     similarity[lag] = energy > 0 ? 2 * cross / energy : 0;

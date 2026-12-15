@@ -365,6 +365,135 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.current['gain'], 4)
         self.assertTrue(engine.current['mute'])
 
+    def test_tray_mic_status_tracks_hardware_and_hook_without_an_open_window(self):
+        dev = dict(id="usb", name="Mic", adapter="Example", rate=48000, channels=2, apo=True, apoKey="fake")
+        with patch.object(server, "capture_devices", return_value=[dev]) as capture, \
+                patch.object(server, "key_mtime", return_value=None) as changed, \
+                patch.object(server, "boot_time", return_value=10):
+            engine = self.make_engine()
+            engine.startup()
+            self.assertIsNone(engine.last_window)
+            self.assertTrue(engine.ping()["micConnected"])
+            self.assertTrue(engine.handle("/api/bypass", {"on": True})["apo"]["micConnected"])
+            engine.sound_error = "unrelated output error"
+            self.assertTrue(engine.ping()["micConnected"])
+            engine.mic_error = "locked"
+            self.assertFalse(engine.ping()["micConnected"])
+            engine.mic_error = engine.sound_error = None
+            for devices, timestamp, expected in [([], None, False), ([dict(dev, apo=False)], None, False),
+                                                 ([dev], 11, False), ([dev], 5, True)]:
+                capture.return_value, changed.return_value = devices, timestamp
+                engine.poll_devices(server.time.monotonic(), True)
+                self.assertIs(engine.ping()["micConnected"], expected)
+            engine.mic_file.write_text("truncated")
+            self.assertFalse(engine.snapshot()["apo"]["micConnected"])
+            engine.heal()
+            self.assertTrue(engine.ping()["micConnected"])
+            engine.handle("/api/detach", {})
+            self.assertFalse(engine.ping()["micConnected"])
+            engine.handle("/api/hook", {})
+            self.assertTrue(engine.ping()["micConnected"])
+
+    def test_quit_after_fast_slider_return_cannot_leave_previous_preview(self):
+        engine = self.make_engine()
+        engine.handle("/api/preview", {"settings": dict(engine.applied, gain=7)})
+        with patch.object(server, "RELOAD_GAP", 60):
+            engine.handle("/api/preview", {"settings": engine.applied})
+            self.assertEqual(engine.current, engine.applied)
+            self.assertIn("Preamp: 7", engine.mic_file.read_text())
+            engine.finalize()
+            self.assertIn("Preamp: 0", engine.mic_file.read_text())
+            self.assertIsNone(engine.flush_timer)
+
+    def test_edited_managed_files_and_wrong_stages_are_repaired(self):
+        engine = self.make_engine({"applied": {"mute": True}})
+        with patch.object(server, "RELOAD_GAP", 0):
+            engine.startup()
+            cfg = self.cfg / "config.txt"
+            files = [engine.mic_file, engine.sound_file, cfg]
+            original = [f.read_bytes() for f in files]
+            engine.mic_file.write_text("No mute")
+            engine.sound_file.write_bytes(b"\xff")
+            cfg.write_text(cfg.read_text().replace("Stage: capture", "Stage: post-mix"))
+            self.assertFalse(engine.is_hooked())
+            engine.heal()
+            self.assertEqual(original, [f.read_bytes() for f in files])
+            with patch.object(server, "write_atomic") as write:
+                engine.heal()
+                write.assert_not_called()
+
+    def test_monitor_pauses_when_selected_headphones_disappear(self):
+        monitor = self.make_engine().monitor
+        monitor.on = True
+        monitor.output = "headphones"
+        speakers = {"id": "speakers", "default": True}
+        headphones = {"id": "headphones"}
+        with patch.object(server, "MONITOR_EXE", Path(__file__)), \
+                patch.object(monitor, "list_outputs", return_value=[speakers]) as outputs, \
+                patch.object(monitor, "_start") as launch:
+            monitor.sync("mic")
+            launch.assert_not_called()
+            self.assertIn("paused", monitor.error)
+            outputs.return_value = [speakers, headphones]
+            monitor.sync("mic")
+            self.assertEqual(launch.call_args.args[0][1:], ("headphones", True))
+            monitor.output = "default"
+            monitor.sync("mic")
+            self.assertEqual(launch.call_args.args[0][1:], ("speakers", False))
+
+    def test_monitor_invalid_requests_cannot_start_or_redirect_audio(self):
+        engine = self.make_engine()
+        for body in ({"on": "false"}, {"output": []}, {"mode": "exclusiv"}, {"output": None}):
+            with self.assertRaises(ValueError):
+                engine.handle("/api/monitor", body)
+        self.assertFalse(engine.monitor.on)
+        self.assertEqual(engine.monitor.mode, "auto")
+        self.assertEqual(engine.monitor.output, "default")
+
+    def test_ping_does_not_advertise_an_unconfirmed_mute(self):
+        engine = self.make_engine()
+        engine.write_mic(now=True)
+
+        def refuse(*args, **kwargs):
+            self.assertFalse(engine.ping()["muted"])
+            raise OSError("locked")
+
+        with patch.object(server, "write_atomic", side_effect=refuse), self.assertRaises(ValueError):
+            engine.handle("/api/mixer", {"micMute": True})
+        self.assertFalse(engine.ping()["muted"])
+
+    def test_stale_preview_reports_the_live_mixer_switches(self):
+        engine = self.make_engine()
+        stale = copy.deepcopy(engine.current)
+        engine.handle("/api/mixer", {"micMute": True, "guitarOn": True, "guitarMute": True})
+        reply = engine.handle("/api/preview", {"settings": stale})
+        for key in ("muted", "guitarOn", "guitarMute", "micConnected"):
+            self.assertEqual(reply[key], engine.ping()[key])
+        self.assertTrue(reply["muted"] and reply["guitarOn"] and reply["guitarMute"])
+
+    def test_fixed_inserts_are_actually_disabled_after_crash(self):
+        engine = self.make_engine({"applied": {"route": "guitar", "gate": {"on": True}}})
+        engine.lib.files = {chain.GATE_DLL, chain.COMP_DLL}
+        engine.write_mic(now=True)
+        self.assertIn(chain.GATE_DLL, engine.last_text)
+        self.assertIn(chain.COMP_DLL, engine.last_text)
+        engine.check_crashes([(server.time.time(), filename.upper()) for filename in engine.lib.files])
+        self.assertNotIn(chain.GATE_DLL, engine.last_text)
+        self.assertNotIn(chain.COMP_DLL, engine.last_text)
+        self.assertEqual({c["name"] for c in engine.snapshot()["crashGuard"]}, {"ReaGate", "ReaComp"})
+        reloaded = self.make_engine()
+        self.assertEqual(reloaded.lib.disabled, {"reagate", "reacomp"})
+        self.assertIsNone(chain.sound_source(reloaded.lib, "reacomp"))
+        reloaded.lib.files.add(chain.COMP_DLL)
+        self.assertEqual(chain.sound_source(reloaded.lib, "reacomp"), chain.COMP_DLL)
+
+    def test_failed_crash_guard_reset_keeps_plugin_disabled(self):
+        engine = self.make_engine({"crashGuard": {"nova": "today"}})
+        with patch.object(engine, "save", side_effect=OSError("locked")), self.assertRaises(OSError):
+            engine.handle("/api/crash-guard/clear", {"id": "nova"})
+        self.assertIn("nova", engine.lib.disabled)
+        self.assertIn("nova", engine.crashed)
+
     def test_invalid_requests_do_not_reset_settings(self):
         engine = self.make_engine()
         engine.current['gain'] = 3

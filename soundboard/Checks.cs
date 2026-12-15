@@ -19,6 +19,20 @@ static class Checks
             src.Settings = clip with { loop = false };
             for (int i = 0; i < 4; i++) src.Read(b, 0, b.Length);
             Assert(src.Ended, "Disabling loop must finish the clip and tail");
+            var dryClip = clip with { start = 0, end = 1, loop = false };
+            var dry = new ClipSource(samples, dryClip);
+            var through = new Effects(dry, new Fx(volume: 1));
+            Assert(through.Read(b, 0, b.Length) == b.Length && dry.Ended, "Dry clips must finish without a silent tail");
+            Assert(b.AsSpan(144, b.Length - 288).SequenceEqual(samples.AsSpan(144, b.Length - 288)), "Neutral processing must preserve the samples");
+            var wet = new ClipSource(samples, dryClip with { fx = new Fx(echo: .5f) });
+            Assert(wet.Read(b, 0, b.Length) == b.Length && !wet.Ended, "Echo must retain its tail");
+            var impulse = new float[48000];
+            impulse[1000] = .5f;
+            var tailCheck = new Effects(new ClipSource(impulse, dryClip), new Fx(volume: 1));
+            tailCheck.Read(b, 0, 12000);
+            tailCheck.Settings = new Fx(volume: 1, echo: 1);
+            tailCheck.Read(b, 0, 12000);
+            Assert(b.Take(12000).All(x => x == 0), "Activating echo must not reveal earlier dry speech");
             var pitchSource = new ClipSource(samples, clip with { start = 0, end = 1 });
             var fx = new Effects(pitchSource, new Fx(volume: 1));
             fx.Read(b, 0, b.Length);
@@ -32,7 +46,7 @@ static class Checks
             fx.Settings = new Fx(volume: 0);
             fx.Read(b, 0, b.Length);
             Assert(b.Skip(24000).All(x => Math.Abs(x) < .0001), "Live volume zero must mute");
-            Console.WriteLine("PASS: trim, looping, live loop off, pitch frequency, extreme FX, live mute"); return 0;
+            Console.WriteLine("PASS: dry sample identity, effect tails, trim, looping, live loop off, pitch frequency, extreme FX, live mute"); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
     }

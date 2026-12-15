@@ -37,6 +37,8 @@ even while this window is closed.
 
 Press **Ctrl+K** to find a preset, effect or page. On wide windows the active instrument's presets stay in the sidebar. On smaller windows open **Presets** above the controls.
 
+The highlighted name follows the last matching preset you chose, even if several presets sound identical. A muted grey highlight means that processing for the selected input is off or unavailable. Check the bottom bar for the connection state. **Retry preview** resends an edit if the audio engine could not confirm it. The selection alone cannot confirm what another app recorded.
+
 - Drag a numbered EQ point to change its frequency and gain. The line shows the combined filter response. A short stem shows where a band's gain differs from that response. Turn on **Fine-tune**, then select the band name to adjust its frequency and Q. **Reset** zeros the five gains, and **Ctrl+Z** undoes the reset.
 - **Alt+A** and **Alt+B** capture the current mic sound in empty slots or recall a saved slot. Add **Shift** to overwrite it. Mute, routing, the effects switch and the guitar stay put. Slots live in this window only. Use **Apply** to keep the settings or save a named preset.
 - **Spectrum** opens the same input as **Meter**. **Freeze** holds the graph while the input meter continues. The two bars show RMS levels. Click the peak readout to clear the 1.5-second hold and the overload count. These are sample peaks. The graph uses a separate scale for the live spectrum and the filter response.
@@ -72,7 +74,9 @@ your own saved sounds restore everything.
 
 - Leave the Windows recording level at 100% and turn off "automatically adjust microphone" in Discord.
 - Distance to the mic changes everything: a dynamic mic at 30 cm sounds thin, at 5-10 cm full and deep.
-- The status bar's **Monitor** button lets you hear yourself; use headphones.
+- The status bar's **Monitor** button lets you hear yourself. Use headphones. If you select a specific
+  output and unplug it, monitoring pauses until that device returns or you select a different output.
+  Choosing **Follow Windows default** lets Windows redirect audio when devices change.
 - **Meter** starts/stops the live input meter and EQ spectrum. **Test** records five seconds, plays them
   back on the selected output and reports the level. With a specific output selected, the test
   stops if the browser cannot identify that output. Choose **Follow Windows default** to follow
@@ -142,7 +146,7 @@ a surround output (a TV over HDMI set to 5.1) is skipped and plays untouched.
 
 Open **Compare in the player** from Sound modes. Press `1` through `7` to select a version, then `A` to compare the last two at the same time position. The player keeps a bounded set of decoded versions. Loading a new version can take a moment. The current version continues playing while it loads.
 
-Drag across the loudness graph or use `I` and `O` to mark a passage. Press `R` to loop it. **Match loudness** is on by default, and **Blind test** hides the names. The graph shows short-term loudness for the original and selected version. Live processing pauses during playback so effects are applied only once.
+Drag across the loudness graph or use `I` and `O` to mark a passage. Press `R` to loop it. **Match loudness** is on by default. The player limits positive gain to 12 dB and the measured peak headroom. The level display indicates when a full match is unavailable. **Blind test** hides the names. The graph shows short-term loudness for the original and selected version. Live processing pauses during playback so effects are applied only once.
 
 Use **Rename** to label a clip without changing its source. You can cancel an import or retry
 a failed load. When two players are open, live processing resumes after the last one stops.
@@ -199,6 +203,8 @@ produce no usable samples. Original imported and captured files stay in `soundbo
   (the tray is fine). Voice-chat output must be enabled for hotkeys to send clips.
 
 For voice chat, choose a virtual playback endpoint and your physical microphone, then enable output.
+Use **Disconnect chat** to release the soundboard route and stop sending the live microphone through it. Switch your call back to the physical input if you want to keep talking.
+
 Select the matching virtual **recording** endpoint in Discord/FiveM/your game. For example,
 VB-CABLE playback is **CABLE Input**, and the input selected in Discord is **CABLE Output**.
 The physical microphone keeps its existing Equalizer APO processing. Routing is off after a restart
@@ -246,7 +252,7 @@ node tools/soundboard_state_smoke.js
 The first command starts an isolated server on port 47827 with temporary settings, simulated
 devices and muted Chromium. It checks all six pages at 13 window sizes, exercises the mic
 and soundboard, and saves screenshots under `output/ui-checks/output/`. It expects the supplied
-native helpers and the plugins installed by `setup.bat`. The two standalone suites mock the API. The mixer checks include a synthetic input, a complete Auto level cycle, tuner and meter ownership, snapshot recall, interrupted edits and an unavailable engine.
+native helpers and the plugins installed by `setup.bat`. The two standalone suites mock the API. The mixer checks include a synthetic input, a complete Auto level cycle, tuner and meter ownership, snapshot recall, duplicated mic and guitar presets, selection after reload, interrupted edits, a failed preview and an unavailable engine.
 
 For additional offline diagnostics run the following from the repository root.
 

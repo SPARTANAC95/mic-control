@@ -36,11 +36,12 @@ async function run() {
       const source = window.source = ctx.createMediaStreamSource(dest.stream);
       window.releases = 0;
       window.tunerUI = GuitarTuner.mount(document.querySelector('#tuner'), {
-        async onStart() {
+        async onStart(attach) {
           if (window.deny) return false;
+          window.attach = attach;
           if (window.pending) await new Promise(resolve => {window.ready = resolve;});
           await ctx.resume();
-          return tunerUI.setSource(ctx,source);
+          return attach(ctx,source);
         },
         onStop() { window.releases++; }
       });
@@ -75,14 +76,28 @@ async function run() {
     await note('A2','Tune down');
     await strings.nth(1).click();
     await note('E2','Check string');
+    assert.equal(await page.locator('.gt-strings [aria-pressed=true]').count(), 1);
+    assert.equal(await strings.nth(1).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.gt-detected').count(), 0);
+    assert.match(await page.locator('.gt-hz').innerText(), /^A2/);
     await tuning.selectOption({label:'Drop D'});
     await note('D2','Check string');
     await page.evaluate(() => { wave.frequency.value = 73.416; });
+    await note('D2','In tune');
+    assert.equal(await strings.nth(1).evaluate(b => b.classList.contains('gt-detected')),true);
+    await page.evaluate(() => audio.suspend());
+    await note('D2','Listening');
+    assert.equal(await page.locator('.gt-detected').count(), 0);
+    await page.evaluate(() => audio.resume());
     await note('D2','In tune');
     await reference.selectOption('432');
     await note('D2','Tune down');
     await tuning.selectOption({label:'Half step down'});
     await note('E♭2','Tune up');
+    // Exercise a four-digit frequency with an accidental and a large delta.
+    await page.evaluate(() => { wave.frequency.value = 1088.6; });
+    await note('E♭2','Check string');
+    assert.match(await page.locator('.gt-hz').innerText(), /^D♭6/);
     for (const width of [1200, 940, 852, 768, 590, 480, 401, 400, 360, 320, 290, 240]) {
       await page.setViewportSize({width,height:450});
       const overflow = await page.evaluate(() => [...document.querySelectorAll('body,main,.gt-frame,.gt-panel,.gt-strings button,.gt-readout')]
@@ -104,6 +119,7 @@ async function run() {
     await page.evaluate(() => { window.deny = false; window.pending = true; });
     await start.click();
     assert.equal(await start.textContent(),'Cancel');
+    await page.evaluate(() => { window.staleAttach = window.attach; });
     await start.click();
     await page.evaluate(() => { window.ready(); });
     await note('—','Off');
@@ -111,6 +127,7 @@ async function run() {
     await page.evaluate(() => { window.pending = false; amplifier.gain.value = .14; wave.frequency.value = 432; });
     await start.click();
     await note('A4','In tune');
+    assert.equal(await page.evaluate(() => window.staleAttach(audio,source)), false);
     await page.evaluate(() => { tunerUI.stop(); });
     await note('—','Off');
     assert.equal(await page.evaluate(() => window.releases),3);
@@ -119,9 +136,23 @@ async function run() {
     await start.click();
     await note('—','Off');
     assert.equal(await page.evaluate(() => window.releases),4);
+    await page.evaluate(() => { window.pending = true; });
+    await start.click();
+    await page.evaluate(() => { tunerUI.setVisible(false); window.ready(); });
+    await note('—','Off');
+    assert.equal(await page.evaluate(() => window.releases),5);
+    assert.equal(page.workers().length,0);
+    // Closing the context while live must release its own worker exactly once.
+    await page.evaluate(() => { tunerUI.setVisible(true); window.pending = false; });
+    await start.click();
+    await note('A4','In tune');
+    await page.evaluate(() => audio.close());
+    await note('—','Unavailable');
+    assert.equal(await page.evaluate(() => window.releases),6);
+    assert.equal(await page.evaluate(() => tunerUI.active),false);
+    assert.equal(await start.getAttribute('aria-pressed'), 'false');
     assert.equal(await page.evaluate(() => source.mediaStream.active), true);
     assert.equal(await page.evaluate(() => window.micRequests),0);
-    await page.evaluate(() => audio.close());
     await page.reload();
     await page.evaluate(() => GuitarTuner.mount(document.querySelector('#tuner'),{}));
     assert.equal(await reference.inputValue(),'432');

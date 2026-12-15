@@ -4,16 +4,26 @@ class MicWindowProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.size = Math.max(1, Math.round(sampleRate / 50));
-    this.count = this.channels = this.clips = 0;
-    this.leftPeak = this.rightPeak = this.leftSum = this.rightSum = 0;
+    this.clear();
     this.result = new Float64Array(8);
     this.closed = false;
     this.port.onmessage = () => { this.closed = true; };
   }
 
+  clear() {
+    this.count = this.channels = this.clips = 0;
+    this.leftPeak = this.rightPeak = this.leftSum = this.rightSum = 0;
+  }
+
   process(inputs) {
+    if (this.closed) return false;
     const left = inputs[0]?.[0];
-    if (this.closed || !left) return false;
+    // A transient input gap must not retire the processor or join two partial
+    // windows across a disconnect. The port close message ends this tap.
+    if (!left?.length) {
+      this.clear();
+      return true;
+    }
     const right = inputs[0][1] || left;
     const channels = Math.min(inputs[0].length, 2);
     let offset = 0;
@@ -42,8 +52,7 @@ class MicWindowProcessor extends AudioWorkletProcessor {
         report[6] = (currentFrame + offset) / sampleRate;
         report[7] = this.size;
         this.port.postMessage(report); // structured clone, backing storage stays here
-        this.count = this.channels = this.clips = 0;
-        this.leftPeak = this.rightPeak = this.leftSum = this.rightSum = 0;
+        this.clear();
       }
     }
     return true;

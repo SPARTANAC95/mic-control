@@ -62,9 +62,13 @@ for (const rate of [32000, 44100, 48000, 88200, 96000, 192000]) {
   mono[2] = NaN; mono[8] = Infinity; mono[15] = -.75;
   render(mono);
   assert.deepEqual(packets[0], [.75, .75, .5625 / 960, .5625 / 960, 0, 1, .02, 960]);
+  render(new Float32Array(480).fill(1));
+  assert.equal(render(), true);
+  render(new Float32Array(960).fill(.25));
+  assert.deepEqual(packets[1], [.25, .25, .0625, .0625, 0, 1, .05, 960]);
   instance.port.onmessage({data: 'close'});
   assert.equal(render(mono), false);
-  assert.equal(packets.length, 1);
+  assert.equal(packets.length, 2);
 }
 
 async function wrapper() {
@@ -107,7 +111,12 @@ async function wrapper() {
   assert.equal(frames[94].peakHold, 20 * Math.log10(.5));
   assert.equal(frames[95].peakHold, -120);
   assert.equal(h.latest.clipCount, 1);
+  ctx.currentTime = 1.95;
   h.reset();
+  for (const time of [1.94, 1.96]) {
+    node.port.onmessage({data: [1, 0, 1, 0, 960, 2, time, 960]});
+  }
+  assert.equal(frames.length, 96, 'Queued and overlapping windows must not restore cleared overloads');
   assert.equal(h.latest, null);
   node.port.onmessage({data: [0, .25, 0, .0625, 0, 2, 2, 960]});
   assert.equal(h.latest.clipCount, 0);

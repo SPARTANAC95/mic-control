@@ -21,6 +21,12 @@ class DelayEstimates(unittest.TestCase):
                 self.assertEqual(chain.chain_latency_ms(s, self.lib), expected)
                 self.assertEqual(chain.guitar_latency_ms(s, self.lib), expected)
 
+    def test_factory_guitar_racks_round_trip_without_precision_changes(self):
+        for name, preset in chain.builtin_guitar_presets(self.lib).items():
+            with self.subTest(name=name):
+                stored = chain.sanitize({'version': 2, 'guitar': preset}, self.lib)
+                self.assertEqual(stored['guitar']['rack'], preset['rack'])
+
     def test_guitar_rate_and_mute(self):
         s = chain.sanitize({'route': 'guitar', 'guitar': {'rack': [{'plugin': 'graillon'}]}}, self.lib)
         for rate in (44100, 48000, 96000):

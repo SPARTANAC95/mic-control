@@ -20,8 +20,22 @@ button:focus-visible, [tabindex="0"]:focus-visible, input:focus-visible { outlin
 #applyBtn { padding-inline:22px; box-shadow:none }
 #applyBtn:disabled { color:#b6bee6; background:#2a3047; opacity:.78 }
 .seg { background:var(--well) }
-.seg .pill { background:#343d57; box-shadow:inset 0 0 0 1px #a1afff28 }
-.seg button[aria-pressed=true] { color:#e2e5ff }
+.seg button { transition:none }
+.seg button[aria-pressed=true] { color:#f1f3ff; background:#343d57; box-shadow:inset 0 0 0 1px #a1afff4a }
+.seg button:focus-visible,.snapshots button:focus-visible,.rail button:focus-visible { outline-offset:-2px }
+.modal button:focus-visible { outline-offset:-2px }
+#abBtn[aria-pressed=true] { background:#4b3924; color:#ffda99; box-shadow:inset 0 0 0 1px #f5c57166 }
+#abBtn[aria-pressed=true]:hover { background:#5b462a; color:#ffe3b2 }
+.presets .pitem { transition:none }
+.presets .preset-item .pitem { white-space:normal; min-height:34px; height:auto; padding-block:6px; line-height:1.35; overflow-wrap:anywhere }
+.presets .preset-item .pitem span { overflow:visible }
+.preset-item:has(.rename) .icon-btn { display:none }
+.preset-item input.rename:focus-visible { outline-offset:-2px }
+#railLibrary .presets .preset-item { padding-block:1px }
+#railLibrary .presets .preset-item .pitem { padding-inline:10px 4px }
+#railLibrary .preset-item .icon-btn { width:22px }
+.presets .pitem[aria-pressed=true] { box-shadow:inset 0 0 0 1px #62deca33 }
+.presets .pitem[aria-pressed=true]:focus-visible { outline-color:var(--green) }
 .tg { background:var(--track) }
 .tg[aria-checked=true] { background:var(--green) }
 .nav[aria-current=page] { background:#252a41; color:#bdc5ff }
@@ -41,7 +55,7 @@ button:focus-visible, [tabindex="0"]:focus-visible, input:focus-visible { outlin
   #findAction { width:100%; border:1px solid var(--line); border-radius:8px; height:36px; padding:0 8px 0 11px; background:#181c25; margin-bottom:10px; gap:8px }
   .rail > *:not(#railLibrary,.spacer) { flex-shrink:0 }
   .rail .nav { flex-direction:row; justify-content:flex-start; padding:0 13px; height:39px; gap:12px; border-radius:8px }
-  .nav:not([aria-current]):hover,.rail .pitem:hover { background:#ffffff0b }
+  .nav:not([aria-current]):hover,.rail .pitem:hover:not([aria-pressed=true]) { background:#ffffff0b }
   .nav::before { display:none }
   .nav .tip { font-size:13px; font-weight:450 }
   .nav .dot { top:16px; right:12px }
@@ -80,13 +94,23 @@ button:focus-visible, [tabindex="0"]:focus-visible, input:focus-visible { outlin
 #studioBar { justify-content:space-between; gap:8px; margin:0 0 15px; flex-wrap:wrap }
 #signalPath { gap:2px; flex-wrap:wrap }
 #signalPath button { height:30px; padding:0 10px; border-radius:6px; font-size:12.5px; color:var(--muted) }
-#signalPath button:hover,.snapshots button:hover,#signalPath button[aria-current=true] { background:#252a38; color:white }
+#signalPath button:hover,.snapshots button:hover { background:#252a38; color:white }
+#signalPath button[aria-current=true] { background:#252a41; color:#cdd3ff }
+#signalPath button,.mode,.nav { transition:transform .15s var(--ease) }
+button,.tg,.sl,.fader,.band-cell,#curve,.slot-head,.status,.head,.snapshots { user-select:none }
+input,textarea,.head #deviceQuick span { user-select:text }
+body.mic-inactive :is(#micBuiltins,#micCustom) .pitem[aria-pressed=true],
+body.guitar-inactive :is(#gBuiltins,#gCustom) .pitem[aria-pressed=true] {
+  background:#282d3b; color:#c9cfdf; box-shadow:inset 0 0 0 1px #c9cfdf26
+}
+body.mic-inactive :is(#micBuiltins,#micCustom) .pitem[aria-pressed=true]::before,
+body.guitar-inactive :is(#gBuiltins,#gCustom) .pitem[aria-pressed=true]::before { background:#a4acc3 }
 .snapshots { gap:7px; font-size:11.5px; color:var(--dim) }
 .snapshots>span { margin-right:3px }
 .snapshots>div { border:1px solid var(--line-2); border-radius:7px; overflow:hidden }
 .snapshots button { height:28px; min-width:27px; justify-content:center; gap:3px }
 .snapshots .recall { padding-inline:10px; color:var(--text); font-weight:500 }
-.snapshots .recall[aria-pressed=true] { background:#353b59; color:#d4d9ff }
+.snapshots .recall[aria-pressed=true] { background:#424b71; color:#f1f3ff }
 .snapshots .replace { border-left:1px solid var(--line) }
 #micGrid { grid-template-columns:repeat(12,minmax(0,1fr)); align-items:stretch }
 #eqPanel { grid-column:span 8; display:flex; flex-direction:column; overflow:hidden }
@@ -150,8 +174,7 @@ button:focus-visible, [tabindex="0"]:focus-visible, input:focus-visible { outlin
 #results { padding:8px; overflow:auto }
 .command { width:100%; padding:12px; justify-content:space-between; text-align:left; color:var(--text); border-radius:7px; font-size:13px; overflow-wrap:anywhere }
 .command small { color:var(--dim); flex:none }
-.command[aria-selected=true] { background:#303752 }
-.command:hover { background:#242b3b }
+.command[aria-selected=true] { background:#303752; box-shadow:inset 3px 0 0 var(--accent); color:white }
 @media(min-width:1480px) {
   #eqPanel { grid-column:span 9 }
   #inputPanel { grid-column:span 3 }
