@@ -54,12 +54,16 @@ your own saved sounds restore everything.
 - Distance to the mic changes everything: a dynamic mic at 30 cm sounds thin, at 5-10 cm full and deep.
 - The status bar's **Monitor** button lets you hear yourself; use headphones.
 - **Meter** starts/stops the live input meter and EQ spectrum. **Test** records five seconds, plays them
-  back on your selected output and tells you whether the level is healthy.
+  back on the selected output and reports the level. With a specific output selected, the test
+  stops if the browser cannot identify that output. Choose **Follow Windows default** to follow
+  the system output. Test and Auto level release the microphone unless Meter was already on.
 - Edits are live previews. **Apply** (Ctrl+S) saves them; **Revert** restores your last applied sound.
   **Ctrl+Z / Ctrl+Y** undo and redo an edit, **Ctrl+M** mutes, **Ctrl+B** is A/B. Double-click resets a control.
 - **Settings → Mute from anywhere** sets a shortcut that works in every app (needs the tray icon).
   **Settings → Backup** saves your sound and presets to a file and restores them, also on another PC.
-- Hover a saved preset for **Update** (store the sound you hear now), **Rename** and **Delete**.
+- Use **Update** to replace a saved sound, or **Rename** to give it a new name. After **Delete**,
+  the message offers **Undo** for five seconds. Saving a new preset requires an unused name.
+  In a narrow window, open **Presets** at the top of Mic or Guitar to see your sounds.
 - **Settings → Equalizer APO → Disconnect** is the off-switch: it takes Mic Control out of Equalizer APO's
   config (your own lines stay), so every app gets the untouched mic until you click **Reconnect**.
 
@@ -67,8 +71,8 @@ your own saved sounds restore everything.
 
 - Starting the app writes nothing to Equalizer APO's folder when nothing changed, so opening it (or it
   starting with Windows) never interrupts your sound.
-- `settings.json` is flushed to disk on every save; `settings.backup.json` is the last copy that loaded
-  fine and takes over when the file is damaged; `backups/` holds one copy per day the settings changed,
+- `settings.json` is flushed to disk on every save. A successful save also refreshes
+  `settings.backup.json` for recovery if the primary file is damaged. `backups/` retains daily copies
   for two weeks (**Settings → Backup → Daily copies**; Restore takes those files too). The soundboard's
   library recovers the same way, and the Sound Modes Player finds its clips again from their folders.
 - A mic that comes back under a new Windows id (driver reinstall, another USB port) is followed by name.
@@ -121,6 +125,10 @@ from any movie, episode, game recording or song in every mode at once, sample-al
 mid-play with no gap. **Match loudness** (on by default) plays every version at the original's loudness, so
 no mode wins by being louder; **Blind test** hides the names. The graph shows short-term loudness of the
 original and the version you hear. While it plays, the live sound mode pauses so nothing is processed twice.
+
+Use **Rename** to label a clip without changing its source. You can cancel an import or retry
+a failed load. When two players are open, live processing resumes after the last one stops.
+Existing audio stays in place until its replacement finishes rendering.
 
 Clips are cut with ffmpeg (downmixed to stereo, Dolby's own night mode off) and rendered in a child process
 through the same plugin DLLs and settings Equalizer APO uses; they're kept in `player/` (not in git).
@@ -202,6 +210,23 @@ against the exact version Mic Control was tested with. Installers are never run:
 All plugins belong to their makers and are used under their own licenses.
 Fonts: Lexend, SIL Open Font License (`fonts/OFL.txt`).
 
+## Offline checks
+
+Run `python -m unittest discover -s tools -p "test*.py"` for the full Windows regression suite.
+For browser checks, install Playwright for Node.js with Chromium, then run the following from
+the repository root.
+
+```console
+node tools/run_ui_checks.js
+node tools/player_smoke.js
+node tools/soundboard_state_smoke.js
+```
+
+The first command starts an isolated server on port 47827 with temporary settings, simulated
+devices and muted Chromium. It checks all six pages at 13 window sizes, exercises the mic
+and soundboard, and saves screenshots under `output/ui-checks/output/`. It expects the supplied
+native helpers and the plugins installed by `setup.bat`. The two standalone suites mock the API.
+
 ## For developers
 
 - `server.py`: the engine (local web server on port 47820, writes Equalizer APO's config, runs the monitor and tray)
@@ -217,7 +242,7 @@ Fonts: Lexend, SIL Open Font License (`fonts/OFL.txt`).
   and backup, effect IDs, persistence, routing state, API validation, the single-instance lock and the
   watchdog. These use temporary folders and do not touch the live microphone.
 - Only one engine runs per port (a named mutex plus an exclusive socket). `settings.backup.json` is the
-  last settings file that loaded fine and is used automatically when `settings.json` is damaged.
+  last successfully backed-up settings file and is used automatically when `settings.json` is damaged.
 - For an isolated UI test, set `MICCONTROL_HOME` and `MICCONTROL_APO_CONFIG` to temporary folders, then run `python server.py --no-window --no-tray --port 47827`.
 - With that server open in a Playwright CLI session: `playwright-cli run-code --filename tools/ui_smoke.js` checks layouts, saving, failed/delayed requests, tray state and keyboard access. `tools/audio_smoke.js` checks the meter and recording with synthetic audio, including missing-device and playback errors.
 - Soundboard UI checks: `tools/soundboard_smoke.js` and `tools/soundboard_easy_smoke.js` run

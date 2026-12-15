@@ -5,29 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mic Control</title>
 <link rel="stylesheet" href="/soundboard.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23000'/%3E%3Cpath d='M12 4l7 15h-3.2L12 10.6 8.2 19H5z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101113'/%3E%3Cpath d='M4 14v4m6-9v14m6-19v24m6-17v10m6-7v4' stroke='%2365e5bd' stroke-width='3.3' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
-  /* Look and feel after the Audeze app: pure black, dark rounded cards, white type, grey descriptions,
-     monochrome controls with a white "on" state, a geometric typeface and one yellow highlight. */
+  /* Keep labels neutral. Mint indicates selected controls, amber marks unsaved edits. */
   @font-face { font-family: "Lexend"; src: url("/fonts/Lexend.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
   @font-face { font-family: "Lexend Exa"; src: url("/fonts/LexendExa.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
   :root {
-    --bg: #000000;
-    --rail: #0e0e0e;
-    --card: #131313;
-    --card-2: #1a1a1a;
+    --bg: #090a0b;
+    --rail: #101113;
+    --card: #16181a;
+    --card-2: #1e2023;
     --well: #0a0a0a;
-    --line: #232323;
-    --line-2: #2f2f2f;
-    --track: #2c2c2c;
+    --line: #292c2f;
+    --line-2: #383c40;
+    --track: #373b3f;
     --text: #ffffff;
     --text-2: #e6e6e6;
     --muted: #b7b7b7;
-    --dim: #8e8e8e;
-    --faint: #555555;
-    --yellow: #ffdd00;
-    --red: #ff2643;
-    --green: #00ea95;
+    --dim: #a3a8ae;
+    --faint: #848a91;
+    --yellow: #ffcf68;
+    --red: #ff6275;
+    --green: #65e5bd;
     --blue: #1a9fff;
     --radius: 10px;
     --ease: cubic-bezier(.2, .8, .2, 1);
@@ -45,15 +44,15 @@
   :focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
   ::selection { background: #444; }
 
-  .app { display: grid; grid-template-columns: 76px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: 100vh; height: 100dvh; }
+  .app { display: grid; grid-template-columns: 88px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: 100vh; height: 100dvh; }
 
   /* ---------- rail ---------- */
   .rail { grid-row: 1 / 3; background: var(--rail); display: flex; flex-direction: column; align-items: center; padding: 18px 0 14px; gap: 6px; z-index: 3; }
   .logo { width: 40px; height: 40px; display: grid; place-items: center; margin-bottom: 18px; }
-  .nav { width: 100%; height: 64px; display: grid; place-items: center; background: none; border: 0; color: var(--muted); position: relative; transition: color .2s, background .2s; }
+  .nav { padding-inline: 0; width: 100%; height: 64px; display: grid; place-items: center; background: none; border: 0; color: var(--muted); position: relative; transition: color .2s, background .2s; }
   .nav:hover { color: var(--text); }
-  .nav[aria-current="page"] { background: #1c1c1c; color: var(--text); }
-  .nav::before { content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 0; background: var(--text); border-radius: 0 3px 3px 0; transform: translateY(-50%); transition: height .25s var(--ease); }
+  .nav[aria-current="page"] { background: #182420; color: var(--green); }
+  .nav::before { content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 0; background: var(--green); border-radius: 0 3px 3px 0; transform: translateY(-50%); transition: height .25s var(--ease); }
   .nav[aria-current="page"]::before { height: 28px; }
   .nav .tip { position: absolute; left: 72px; background: #222; color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 12.5px; white-space: nowrap; opacity: 0; pointer-events: none; transform: translateX(-6px); transition: .18s var(--ease); }
   .nav:hover .tip, .nav:focus-visible .tip { opacity: 1; transform: none; }
@@ -93,9 +92,9 @@
   .btn.ghost { background: none; }
   .btn svg { width: 16px; height: 16px; flex: none; }
   .btn.on { background: var(--text); color: #000; }
-  .apply-glow { position: relative; }
-  .apply-glow:not(:disabled)::after { content: ""; position: absolute; inset: -3px; border-radius: 10px; border: 1px solid rgba(255,255,255,.5); animation: glow 1.8s ease-in-out infinite; pointer-events: none; }
-  @keyframes glow { 50% { opacity: 0; transform: scale(1.06); } }
+  .btn.apply-glow:enabled { background: var(--green); color: #041911; }
+  .btn.apply-glow:enabled:hover { background: #91f0d2; }
+  .btn.apply-glow:disabled { background: var(--line-2); color: var(--muted); opacity: .65; }
   .chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 99px; background: #161616; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
   .chip.ok::before, .chip.warn::before, .chip.bad::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px currentColor; color: var(--green); }
   .chip.warn::before { background: var(--yellow); color: var(--yellow); }
@@ -104,7 +103,7 @@
   /* ---------- toggle (Audeze pill) ---------- */
   .tg { width: 36px; height: 20px; border-radius: 99px; background: #3a3a3a; border: 0; padding: 0; position: relative; flex: none; transition: background .2s; }
   .tg::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #161616; transition: transform .22s var(--ease), background .2s; }
-  .tg[aria-checked="true"] { background: var(--text); }
+  .tg[aria-checked="true"] { background: var(--green); }
   .tg[aria-checked="true"]::after { transform: translateX(16px); background: #000; }
 
   /* ---------- row: title + description + control ---------- */
@@ -114,7 +113,7 @@
   .row .txt b { display: block; font-weight: 500; font-size: 14.5px; }
   .row .txt span { color: var(--dim); font-size: 12.5px; }
   .sub-ctls { display: grid; gap: 14px; margin-top: 14px; transition: opacity .25s; }
-  .off-dim .sub-ctls { opacity: .35; }
+  .off-dim .sub-ctls { opacity: .68; }
 
   /* ---------- slider (thin track, white thumb, end labels) ---------- */
   .sl { display: grid; gap: 6px; }
@@ -130,7 +129,7 @@
   body.fine .adv { display: grid !important; }
 
   /* ---------- segmented (Audeze vertical list, moving white pill) ---------- */
-  .seg { position: relative; display: grid; background: #1b1b1b; border-radius: 8px; padding: 4px; gap: 2px; overflow: clip; }
+  .seg { position: relative; display: grid; background: #0f1113; border-radius: 8px; padding: 4px; gap: 2px; overflow: clip; }
   .seg button:focus-visible { outline-offset: -2px; }
   .seg.h { grid-auto-flow: column; grid-auto-columns: 1fr; }
   .seg button { position: relative; z-index: 1; height: 28px; border: 0; background: none; color: var(--muted); font-size: 13px; border-radius: 6px; transition: color .22s; }
@@ -148,7 +147,7 @@
   /* ---------- vertical faders (Audeze EQ page) ---------- */
   .faders { display: grid; grid-template-columns: 34px repeat(var(--n), minmax(0, 1fr)); gap: 0 6px; height: 270px; margin-top: 8px; }
   .scale { display: flex; flex-direction: column; justify-content: space-between; color: var(--dim); font-size: 11.5px; padding: 20px 0 28px; text-align: right; }
-  .fader { display: grid; grid-template-rows: 18px 1fr 22px; justify-items: center; gap: 6px; min-width: 0; }
+  .fader { display: grid; grid-template-rows: 18px 1fr 34px; justify-items: center; gap: 6px; min-width: 0; }
   .fader .fv { color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; transition: color .2s; }
   .fader .ff { color: var(--dim); font-size: 11.5px; white-space: nowrap; display: grid; justify-items: center; gap: 1px; }
   .fader .ff b { color: var(--soft, #e6e6e6); font-weight: 500; font-size: 12.5px; }
@@ -166,10 +165,10 @@
   /* ---------- presets list (Audeze left column) ---------- */
   .presets { position: sticky; top: 0; }
   .plist { display: grid; gap: 6px; margin-bottom: 18px; }
-  .pitem { display: flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 6px; background: #1c1c1c; color: var(--text-2); font-size: 13.5px; border: 0; text-align: left; width: 100%; transition: background .18s, color .18s; position: relative; }
+  .pitem { display: flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 6px; background: var(--card-2); color: var(--text-2); font-size: 13.5px; border: 0; text-align: left; width: 100%; transition: background .18s, color .18s; position: relative; }
   .pitem:hover { background: #262626; }
-  .pitem[aria-pressed="true"] { background: #2e2e2e; color: var(--text); }
-  .pitem[aria-pressed="true"]::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--yellow); }
+  .pitem[aria-pressed="true"] { background: #1b3731; color: var(--green); }
+  .pitem[aria-pressed="true"]::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--green); }
   .pitem .x { margin-left: auto; opacity: 0; color: var(--dim); padding: 4px; border-radius: 4px; transition: opacity .15s, color .15s; }
   .pitem:hover .x { opacity: 1; }
   .pitem .x:hover { color: var(--red); }
@@ -240,6 +239,8 @@
 
   #toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%) translateY(14px); opacity: 0; transition: .28s var(--ease); background: #1f1f1f; color: var(--text); padding: 10px 16px; border-radius: 8px; pointer-events: none; z-index: 30; box-shadow: 0 12px 30px rgba(0,0,0,.6); max-width: calc(100vw - 40px); font-size: 13.5px; }
   #toast.show { opacity: 1; transform: translateX(-50%); }
+  #toast button { margin-left: 12px; pointer-events: auto; color: var(--green); height: 28px; }
+  #toast { width: max-content; overflow-wrap: anywhere; }
   #offline { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: grid; place-items: center; z-index: 40; text-align: center; animation: fade .3s both; }
 
   .kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; font-size: 13.5px; }
@@ -296,7 +297,7 @@
   .slot-card .adv.adv-on { display: grid !important; }
   .head .icon-btn { width: 34px; height: 34px; border-radius: 7px; }
   .head .icon-btn svg { width: 18px; height: 18px; }
-  .preset-item .icon-btn { width: 24px; height: 24px; opacity: .4; transition: opacity .15s, background .15s, color .15s; }
+  .preset-item .icon-btn { width: 24px; height: 24px; opacity: .75; transition: opacity .15s, background .15s, color .15s; }
   .preset-item:hover .icon-btn, .preset-item:focus-within .icon-btn { opacity: 1; }
   .preset-item .icon-btn svg { width: 14px; height: 14px; }
   .preset-item .icon-btn.del:hover { color: var(--red); }
@@ -321,6 +322,131 @@
   .wiz-result span { color: var(--dim); font-size: 12.5px; }
   .wiz-result b { font-weight: 500; font-size: 15px; }
   .wiz-warn { color: var(--yellow); font-size: 13px; margin-top: 12px; }
+  .rail { border-right: 1px solid var(--line); }
+  .dial svg .track { stroke: #383d41; }
+  .dial { border-radius: 50%; }
+  .dial .val { letter-spacing: 0; font-size: 24px; }
+  .dial-wrap { justify-content: center; }
+  .dial-ends { width: min(230px,100%); }
+  .status { background: var(--rail); font-size: 12.5px; }
+  #peak { font-variant-numeric: tabular-nums; }
+  .st:focus-visible { outline-color: var(--green); }
+  .status button:disabled { cursor: wait; opacity: .6; }
+  .st.hot, .st[aria-pressed="true"]:not(.red) { color: var(--green); }
+  .st.red { background: #401f27; padding-inline: 8px; }
+  .st .lamp { flex: none; }
+  .head, .card-head { row-gap: 10px; }
+  .card-head { flex-wrap: wrap; }
+  .card-head > div:first-child { flex-basis: 150px; }
+  .card { box-shadow: inset 0 0 0 1px #ffffff08; }
+  @media (min-width: 761px) {
+    [data-page=mic] .layout > .grid > .card:first-child { display: flex; flex-direction: column; }
+    #boostDial { flex: 1; align-content: center; }
+  }
+  .guitar-off #gBoostDial .knob { fill: var(--dim); }
+  .guitar-off .card:first-child h2::after { content: "  ·  Off"; color: var(--dim); font-size: 13px; }
+  .master { cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .preset-item, .plist, .save-row, .layout > *, .grid > *, .seg button, .mode, .sl, .sl input { min-width: 0; }
+  .preset-item { gap: 2px; }
+  .pitem { white-space: nowrap; }
+  .pitem span { overflow: hidden; text-overflow: ellipsis; }
+  .seg button { overflow-wrap: anywhere; height: auto; min-height: 30px; }
+  .seg button:hover:not(:disabled,[aria-pressed="true"]) { color: white; background: #ffffff0c; }
+  .seg button[aria-pressed="true"] { font-weight: 500; }
+  .seg .pill { background: #e8ecee; }
+  .card .desc, .kv, .banner, .slot-head .nm { overflow-wrap: anywhere; }
+  .presets { padding: 20px 18px; }
+  .presets .note { line-height: 1.5; }
+  .presets .empty { margin: 0; }
+  .preset-toggle { display: none; }
+  .meter i b { background-image: linear-gradient(90deg, var(--green) 0 70%, var(--yellow) 85%, var(--red) 100%); }
+  .mode[aria-pressed="true"] { background: #1c332e; border-color: #458677; }
+  .mode[aria-pressed="true"] b { color: var(--green); }
+  .mode[aria-pressed="true"] span, .mode[aria-pressed="true"] small { color: #c3d9d3; }
+  .fx-card { min-width: 0; overflow-wrap: anywhere; }
+  .fader .slot:focus-visible .fill, .fader.active .fill { background: var(--green); }
+  .fader .bar { background: #36393c; }
+  .slot-head .nm small { display: block; color: var(--yellow); }
+  @media (min-width: 761px) {
+    .nav { display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; }
+    .nav .tip { position: static; opacity: 1; transform: none; color: inherit; padding: 0; font-size: 11px; background: transparent; }
+    .nav .dot { top: 8px; right: 25px; }
+    .nav svg { width: 21px; height: 21px; }
+  }
+  @media (min-width: 1101px) {
+    .presets { max-height: calc(100dvh - 175px); overflow: auto; scrollbar-width: thin; }
+    .layout { grid-template-columns: 240px minmax(0,1fr); }
+    .presets .pitem { height: 36px; }
+  }
+  @media (max-width: 1250px) {
+    .status { gap: 8px 12px; padding-inline: 18px; }
+    .status .meter { width: 92px; }
+    #stDevice span { max-width: 150px; }
+  }
+  @media (max-width: 1100px) {
+    .presets { padding: 14px 16px; }
+    .preset-toggle { display: flex; align-items: center; justify-content: space-between; color: var(--text); border: 0; padding: 0; width: 100%; background: none; text-align: left; min-height: 28px; gap: 12px; }
+    .preset-toggle span { color: var(--green); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .preset-toggle::after { content: ''; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); width: 7px; height: 7px; margin: 0 4px 4px auto; flex: none; }
+    .preset-toggle[aria-expanded=true]::after { transform: rotate(225deg); margin-top: 6px; }
+    .presets > .sec:first-of-type, .presets:has(.preset-toggle[aria-expanded=false]) > :not(.preset-toggle) { display: none !important; }
+    .presets .plist { margin: 10px 0 16px; }
+    .presets .pitem { font-size: 12px; padding: 0 8px; }
+    .status { justify-content: center; }
+    .status .grow { display: none; }
+  }
+  @media (max-width:760px) {
+    .app { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto; }
+    .rail { grid-row: 1; flex-direction: row; padding: 0; gap: 0; border: none; border-bottom: 1px solid var(--line); }
+    .rail .logo,.rail .spacer,.nav .tip { display: none; }
+    .nav { flex: 1; height: 46px; }
+    .nav svg { width: 21px; height: 21px; }
+    .nav::before { top: auto; bottom: 0; left: 50%; width: 0; height: 2px; transform: translateX(-50%); transition-property: width; }
+    .nav[aria-current="page"]::before { width: 28px; height: 2px; }
+    .nav .dot { top: 7px; right: 20%; }
+    .status { grid-column: 1; font-size: 12px; padding: 8px 12px; }
+    .head { padding: 12px 14px; margin-bottom: 8px; }
+    .scroll { padding: 4px 12px 14px; }
+    .head h1 { flex: 1; font-size: 21px; }
+    #saveState { order: initial; width: auto; font-size: 11.5px; }
+    #latChip { display: none; }
+    .seg.h button { font-size: 12px; padding-inline: 4px; }
+    .head .btn { padding-inline: 12px; font-size: 12.5px; }
+    #stDevice { display: none; }
+    .st { gap: 5px; }
+    .st svg { width: 15px; height: 15px; }
+    .faders { grid-template-columns: 24px repeat(var(--n), minmax(0, 1fr)); gap: 2px; }
+    .fader .ff, .fader .ff b { font-size: 10px; }
+    #toast { bottom: 100px; }
+  }
+  @media (max-width: 520px) {
+    .head { display: grid; grid-template-columns: 1fr auto auto auto; }
+    #abBtn { grid-column: 1 / span 2; }
+    #revertBtn { grid-column: 3; }
+    #applyBtn { grid-column: 4; }
+    .head .btn { justify-content: center; }
+    .head .icon-btn { justify-self: end; }
+    .head:has(#applyBtn[hidden]) { display: flex; }
+    .head h1 { white-space: nowrap; }
+    .head .btn { padding-inline: 8px; }
+    .plug-list, .modes { grid-template-columns: minmax(0,1fr); }
+    .row { gap: 10px; }
+    .status { gap: 4px 10px; }
+    .keys { grid-template-columns: minmax(0,1fr); }
+    .dial { width: 184px; height: 184px; }
+    .dial .val { font-size: 21px; }
+    .dial-ends { width: 197px; }
+    .fader .ff b { font-size: clamp(8px,2.6vw,11px); }
+    .fader .ff span { font-size: 9px; }
+    #eqFine { grid-template-columns: minmax(0,1fr) !important; }
+  }
+  @media (max-height: 560px) and (min-width:761px) {
+    .rail { gap: 2px; padding-block: 4px; }
+    .rail .logo, .nav .tip { display: none; }
+    .nav { min-height: 30px; }
+    .head { padding-block: 8px; margin-bottom: 6px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .scroll { scroll-behavior: auto; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -328,7 +454,9 @@
 <div class="app" inert aria-busy="true">
   <nav class="rail" aria-label="Pages">
     <div class="logo" aria-hidden="true">
-      <svg width="30" height="30" viewBox="0 0 24 24"><path d="M12 3l8 17h-3.6L12 10.2 7.6 20H4z" fill="#fff"/><path d="M9.4 15.8h5.2" stroke="#000" stroke-width="1.6"/></svg>
+      <svg width="34" height="34" viewBox="0 0 32 32" fill="none" stroke="var(--green)" stroke-width="3.3" stroke-linecap="round">
+        <path d="M4 14v4m6-9v14m6-19v24m6-17v10m6-7v4"/>
+      </svg>
     </div>
     <button class="nav" data-go="mic" aria-label="Mic">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
@@ -377,14 +505,14 @@
           <aside class="card presets" style="--i:0">
             <p class="sec">Presets</p>
             <div class="plist" id="micBuiltins"></div>
-            <p class="note">Equally loud, and they keep your Mic boost and gate threshold.</p>
+            <p class="note">Presets keep your boost and gate threshold.</p>
             <p class="sec">Custom</p>
             <div class="plist" id="micCustom"></div>
-            <div class="save-row"><input id="micPresetName" maxlength="40" placeholder="Name this sound"><button class="btn" id="micSave">Save</button></div>
+            <div class="save-row"><input id="micPresetName" aria-label="New mic preset name" maxlength="40" placeholder="Name this sound"><button class="btn" id="micSave">Save</button></div>
           </aside>
           <div class="grid">
             <section class="card" style="--i:1">
-              <div class="card-head"><div><h2>Mic boost</h2><p class="desc">Adjust the input level before noise removal, tone and dynamics.</p></div><button class="tg" data-switch="enabled" role="switch" aria-label="All effects" title="All effects on or off"></button></div>
+              <div class="card-head"><div><h2>Mic boost</h2><p class="desc">Input level before processing.</p></div><label class="master">All effects<button class="tg" data-switch="enabled" role="switch" aria-label="All effects" title="Switch all processing on or off"></button></label></div>
               <div class="dial-wrap" id="boostDial"></div>
               <div class="level-row"><button class="btn" id="autoLevelBtn" title="Measures your voice and room, then sets the boost and the noise gate">Auto level</button><span class="desc" id="levelInfo"></span></div>
               <div class="row" style="margin-top:18px"><div class="txt"><b>Plugged into</b><span id="routeHint">Choose your microphone input.</span></div></div>
@@ -401,7 +529,7 @@
             </section>
 
             <section class="card span2" style="--i:3">
-              <div class="card-head"><div><h2>Voice tone</h2><p class="desc">What makes a deep podcast voice. Bass and Clarity move the Bass and Presence faders below.</p></div></div>
+              <div class="card-head"><div><h2>Voice tone</h2><p class="desc">Bass and Clarity also adjust the Bass and Presence EQ bands.</p></div></div>
               <div class="grid" style="gap:18px 34px">
                 <div id="toneCtl" style="display:grid;gap:16px;align-content:start"></div>
                 <div class="row" data-dim="warmth.on" style="border:0;padding-top:0"><div class="txt"><b>Warmth</b><span>Analog-style saturation (TDR SlickEQ "Deep" stage): weight and density at the same loudness, no added delay.</span><div class="sub-ctls" id="warmCtl"></div></div><button class="tg" data-switch="warmth.on" role="switch" aria-label="Warmth"></button></div>
@@ -444,7 +572,7 @@
             <div class="plist" id="gBuiltins"></div>
             <p class="sec">Custom</p>
             <div class="plist" id="gCustom"></div>
-            <div class="save-row"><input id="gPresetName" maxlength="40" placeholder="Name this guitar sound"><button class="btn" id="gSave">Save</button></div>
+            <div class="save-row"><input id="gPresetName" aria-label="New guitar preset name" maxlength="40" placeholder="Name this guitar sound"><button class="btn" id="gSave">Save</button></div>
           </aside>
           <div class="grid" id="gGrid">
             <section class="card" style="--i:1">
@@ -499,7 +627,7 @@
         <div class="grid">
           <section class="card" style="--i:0">
             <h2>Microphone</h2><p class="desc" style="margin-bottom:16px">The Windows input Mic Control works on.</p>
-            <select class="sel" id="deviceSel"></select>
+            <select class="sel" id="deviceSel" aria-label="Microphone input"></select>
             <div class="kv" style="margin-top:16px" id="devInfo"></div>
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="sound">Windows sound settings</button></div>
           </section>
@@ -510,7 +638,7 @@
           </section>
           <section class="card" style="--i:2">
             <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Hear yourself, exactly as apps hear you. Plays where you pick here, with the test recording. Use headphones.</p>
-            <select class="sel" id="outSel"></select>
+            <select class="sel" id="outSel" aria-label="Monitor and test output"></select>
             <div class="seg h" style="margin-top:14px" id="monModeSeg"></div>
             <p class="desc" style="margin-top:8px;font-size:12.5px" id="monModeDesc"></p>
             <div id="monVolCtl" style="margin-top:6px"></div>
@@ -648,7 +776,8 @@ function slider(container, spec) {
   const pct = (v) => (spec.table ? v : spec.log ? toPos(v) / N : (v - spec.min) / (spec.max - spec.min)) * 100;
   ends[0].textContent = spec.ends ? spec.ends[0] : spec.fmt(spec.min);
   ends[1].textContent = spec.ends ? spec.ends[1] : spec.fmt(spec.max);
-  const set = (v) => { put(spec.table ? clamp(v, 0, 1) : clamp(+(+v).toFixed(3), spec.min, spec.max)); spec.quiet ? sync() : changed(); };
+  const set = (v) => { put(spec.table ? clamp(v, 0, 1) : clamp(+(+v).toFixed(3), spec.min, spec.max)); spec.quiet ? sync() : changed(spec); };
+  input.addEventListener('pointerdown', newGesture);
   input.addEventListener('input', () => set(fromPos(+input.value)));
   input.addEventListener('dblclick', () => spec.def !== undefined && set(spec.def));
   const sync = () => {
@@ -707,10 +836,10 @@ function dial(container, spec) {
   const R = 100, A0 = 225, SWEEP = 270;  // degrees clockwise from 12 o'clock: bottom-left to bottom-right
   container.innerHTML = `<div class="dial" tabindex="0" role="slider" aria-label="${esc(spec.label)}" aria-valuemin="${spec.min}" aria-valuemax="${spec.max}">
     <svg viewBox="0 0 220 220"><path class="track" fill="none" stroke="#3b3b3b" stroke-width="12" stroke-linecap="round"/>
-    <path class="arc" fill="none" stroke="#bdbdbd" stroke-width="12" stroke-linecap="round"/>
+    <path class="arc" fill="none" stroke="var(--green)" stroke-width="12" stroke-linecap="round"/>
     <circle cx="110" cy="110" r="80" fill="none" stroke="#262626" stroke-width="6"/>
     <line class="mark" x1="110" y1="8" x2="110" y2="20" stroke="#fff" stroke-width="2"/>
-    <rect class="knob" x="106" y="40" width="8" height="18" rx="3" fill="#cfcfcf"/></svg>
+    <rect class="knob" x="106" y="40" width="8" height="18" rx="3" fill="var(--green)"/></svg>
     <div class="val"></div></div><div class="dial-ends"><span>${esc(spec.fmt(spec.min))}</span><span>${esc(spec.fmt(spec.max))}</span></div>`;
   const el = $('.dial', container), arc = $('.arc', el), knob = $('.knob', el), val = $('.val', el), track = $('.track', el);
   const polar = (deg, r = R) => { const a = (deg - 90) * Math.PI / 180; return [110 + r * Math.cos(a), 110 + r * Math.sin(a)]; };
@@ -726,17 +855,18 @@ function dial(container, spec) {
     knob.setAttribute('transform', `rotate(${a} 110 110)`);
     val.textContent = spec.fmt(v);
     el.setAttribute('aria-valuenow', v);
+    el.setAttribute('aria-valuetext', spec.fmt(v));
   };
   const animateTo = (target) => {  // smooth glide to new values that come from presets or the engine
     cancelAnimationFrame(raf);
-    if (shown === null || dragging || matchMedia('(prefers-reduced-motion: reduce)').matches) { shown = target; draw(target); return; }
+    if (shown === target || shown === null || dragging || matchMedia('(prefers-reduced-motion: reduce)').matches) { shown = target; draw(target); return; }
     const from = shown, t0 = performance.now();
     const step = (t) => { const k = Math.min(1, (t - t0) / 260); const e = 1 - Math.pow(1 - k, 3); shown = from + (target - from) * e; draw(shown); if (k < 1) raf = requestAnimationFrame(step); };
     raf = requestAnimationFrame(step);
   };
   let dragging = false, startY = 0, startV = 0;
-  const set = (v) => { v = clamp(Math.round(v / spec.step) * spec.step, spec.min, spec.max); setPath(cur, spec.path, v); shown = v; draw(v); changed(); };
-  el.addEventListener('pointerdown', (e) => { dragging = true; startY = e.clientY; startV = getPath(cur, spec.path); el.setPointerCapture(e.pointerId); });
+  const set = (v) => { v = clamp(Math.round(v / spec.step) * spec.step, spec.min, spec.max); setPath(cur, spec.path, v); shown = v; draw(v); changed(spec); };
+  el.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; newGesture(); dragging = true; startY = e.clientY; startV = getPath(cur, spec.path); el.setPointerCapture(e.pointerId); });
   el.addEventListener('pointermove', (e) => { if (dragging) set(startV + (startY - e.clientY) * (spec.max - spec.min) / 260); });
   el.addEventListener('pointerup', () => { dragging = false; });
   el.addEventListener('pointercancel', () => { dragging = false; });
@@ -753,12 +883,12 @@ function faders(container, bands, range = 12) {
   for (const b of bands) {
     const f = document.createElement('div');
     f.className = 'fader';
-    f.innerHTML = `<div class="fv"></div><div class="slot" role="slider" tabindex="0" aria-label="${esc(b.label)}"><div class="bar"><div class="fill"></div></div></div><div class="ff"></div>`;
+    f.innerHTML = `<div class="fv"></div><div class="slot" role="slider" aria-orientation="vertical" tabindex="0" aria-label="${esc(b.label)}"><div class="bar"><div class="fill"></div></div></div><div class="ff"></div>`;
     const slot = $('.slot', f), bar = $('.bar', f), fill = $('.fill', f), fv = $('.fv', f), ff = $('.ff', f);
-    const set = (v) => { setPath(cur, b.path, clamp(Math.round(v * 2) / 2, b.min ?? -range, b.max ?? range)); changed(); };
+    const set = (v) => { setPath(cur, b.path, clamp(Math.round(v * 2) / 2, b.min ?? -range, b.max ?? range)); changed(b); };
     const fromY = (y) => { const r = bar.getBoundingClientRect(); return range - (y - r.top) / r.height * 2 * range; };
     let drag = false;
-    slot.addEventListener('pointerdown', (e) => { drag = true; f.classList.add('active'); slot.setPointerCapture(e.pointerId); set(fromY(e.clientY)); });
+    slot.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; newGesture(); drag = true; f.classList.add('active'); slot.setPointerCapture(e.pointerId); set(fromY(e.clientY)); });
     slot.addEventListener('pointermove', (e) => { if (drag) set(fromY(e.clientY)); });
     const end = () => { drag = false; f.classList.remove('active'); };
     slot.addEventListener('pointerup', end); slot.addEventListener('pointercancel', end);
@@ -794,7 +924,7 @@ function buildMic() {
   dial($('#boostDial'), { path: 'gain', min: -12, max: 24, step: 0.5, center: 0, def: 0, fmt: fmtDb, label: 'Mic boost' });
   switchFor($('[data-switch="enabled"]'), 'enabled');
   segmented($('#routeSeg'), ROUTES, () => (cur.route === 'guitar' ? 'in1' : cur.route), (v) => { cur.route = v; }, { vertical: false, disabled: () => cur.route === 'guitar' });
-  syncers.push(() => { $('#routeHint').textContent = cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Choose your microphone input. Input 1, Input 2 and Both send your voice to both ears; Stereo keeps the channels separate.'; });
+  syncers.push(() => { $('#routeHint').textContent = cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Select one input or mix both to centre your voice. Stereo keeps left and right separate.'; });
   segmented($('#denoiseSeg'), [{ value: 'off', label: 'Off' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }],
     () => (cur.denoise.on ? cur.denoise.strength : 'off'), (v) => { cur.denoise.on = v !== 'off'; if (v !== 'off') cur.denoise.strength = v; });
   switchFor($('[data-switch="lowcut.on"]'), 'lowcut.on');
@@ -845,7 +975,7 @@ function buildMic() {
 // ============================================================== guitar page
 function buildGuitar() {
   $('#gOnTg').addEventListener('click', () => toggleGuitar());
-  syncers.push(() => { const on = cur.route === 'guitar'; $('#gOnTg').setAttribute('aria-checked', String(on)); $('#gGrid').style.opacity = on ? '1' : '.45'; });
+  syncers.push(() => { const on = cur.route === 'guitar'; $('#gOnTg').setAttribute('aria-checked', String(on)); $('#gGrid').classList.toggle('guitar-off', !on); $('#gOnTg').title = on ? 'Turn off guitar input' : 'Turn on guitar input to hear your edits'; });
   dial($('#gBoostDial'), { path: 'guitar.gain', min: -12, max: 24, step: 0.5, center: 0, def: 0, fmt: fmtDb, label: 'Guitar input boost' });
   slider($('#gLevelCtl'), { path: 'guitar.level', min: -30, max: 6, step: 0.5, center: 0, fmt: fmtDb, label: 'Level next to your voice', def: 0 });
   switchFor($('[data-switch="guitar.gate.on"]'), 'guitar.gate.on');
@@ -862,7 +992,10 @@ function buildGuitar() {
 async function toggleGuitar(force) {
   const on = force ?? cur.route !== 'guitar';
   await mixer({ guitarOn: on });
-  if (on) toast('Guitar on. Input 2 is mixed in with your voice for every app.');
+  if (on && cur.route === 'guitar') {
+    toast($('#stGuitar').classList.contains('hot') ? 'Guitar on. Input 2 is mixed with your voice.' :
+      cur.guitar.mute ? 'Guitar enabled and muted.' : 'Guitar enabled. Check your input in Settings.');
+  }
 }
 
 // ============================================================== effects rack
@@ -904,7 +1037,7 @@ function paramControl(container, pid, q, slotRef) {
     wrap.appendChild(seg); container.appendChild(wrap);
     segmented(seg, q.choices.map((c) => ({ value: String(c.value), label: c.text })), () => String(nearest()), (v) => set(+v), { vertical: false });
   } else {
-    const sel = document.createElement('select'); sel.className = 'sel';
+    const sel = document.createElement('select'); sel.className = 'sel'; sel.setAttribute('aria-label', q.label);
     sel.innerHTML = q.choices.map((c) => `<option value="${c.value}">${esc(c.text)}</option>`).join('');
     sel.addEventListener('change', () => { set(+sel.value); changed(); });
     wrap.appendChild(sel); container.appendChild(wrap);
@@ -913,7 +1046,7 @@ function paramControl(container, pid, q, slotRef) {
 }
 
 function rack(container, list, kind) {
-  let sig = null, local = [];
+  let sig = null, local = [], lastRemoval = -Infinity;
   const render = () => {
     const slots = list();
     const now = slots.map((s) => s.uid + s.plugin).join('|');
@@ -933,10 +1066,16 @@ function rack(container, list, kind) {
         <button class="icon-btn" data-a="up" title="Move up" ${i === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg></button>
         <button class="icon-btn" data-a="down" title="Move down" ${i === slots.length - 1 ? 'disabled' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></button>
         <button class="icon-btn" data-a="del" title="Remove"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        <button class="tg" role="switch" aria-label="On"></button>
+        <button class="tg" role="switch" aria-label="Enable ${esc(p.name)}"></button>
         <button class="icon-btn chev" aria-label="Show effect controls" aria-expanded="${openSlots.has(slot.uid)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></button></div>
         <div class="slot-body"><div><div class="slot-params"></div>
         ${p.params.some((q) => !q.main) ? '<div class="slot-more"><button class="btn ghost" data-a="more">All controls</button></div>' : ''}</div></div>`;
+      const availability = document.createElement('small');
+      $('.nm', card).appendChild(availability);
+      addSync(() => {
+        availability.textContent = p.installed === false ? 'Not installed' :
+          state.crashGuard?.some(c => c.id === slot.plugin) ? 'Paused after a crash' : '';
+      });
       const ref = () => list().find((s) => s.uid === slot.uid);
       $('.slot-body', card).inert = !openSlots.has(slot.uid);
       const params = $('.slot-params', card);
@@ -949,10 +1088,14 @@ function rack(container, list, kind) {
         if (e.target.closest('.tg')) { arr[idx].on = !arr[idx].on; changed(); return; }
         if (a === 'up' || a === 'down') { const j = idx + (a === 'up' ? -1 : 1); [arr[idx], arr[j]] = [arr[j], arr[idx]]; changed(); return; }
         if (a === 'del') {
-          if (card.dataset.removing) return;  // a double-click must not remove the next effect too
-          card.dataset.removing = '1';
-          card.style.transition = 'opacity .2s, transform .2s'; card.style.opacity = '0'; card.style.transform = 'translateX(12px)';
-          setTimeout(() => { const now = list(), k = now.findIndex((s) => s.uid === slot.uid); if (k >= 0) now.splice(k, 1); changed(); }, 180);
+          // Commit the edit before Apply, Revert or a preset can replace this rack.
+          if (idx < 0 || (e.detail > 1 && performance.now() - lastRemoval < 400)) return;
+          lastRemoval = performance.now();
+          arr.splice(idx, 1);
+          openSlots.delete(slot.uid);
+          store.set('openSlots', [...openSlots]);
+          changed();
+          toast(`Removed ${p.name}. Use Undo to bring it back.`);
           return;
         }
         if (a === 'more') { card.classList.toggle('show-all'); $$('.adv', params).forEach((el) => el.classList.toggle('adv-on')); e.target.textContent = e.target.textContent === 'All controls' ? 'Fewer controls' : 'All controls'; return; }
@@ -1023,6 +1166,16 @@ const gToneKey = (g) => { const t = clone(g || {}); delete t.on; delete t.mute; 
 function presetList(kind) {
   const ids = kind === 'mic' ? ['#micBuiltins', '#micCustom', '#micPresetName', '#micSave'] : ['#gBuiltins', '#gCustom', '#gPresetName', '#gSave'];
   const [bEl, cEl, nameEl, saveEl] = ids.map((s) => $(s));
+  const toggle = document.createElement('button');
+  toggle.className = 'preset-toggle';
+  toggle.innerHTML = 'Presets <span></span>';
+  toggle.setAttribute('aria-expanded', String(store.get(kind + 'PresetsExpanded', false)));
+  toggle.addEventListener('click', () => {
+    const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+    toggle.setAttribute('aria-expanded', String(expanded));
+    store.set(kind + 'PresetsExpanded', expanded);
+  });
+  bEl.parentElement.prepend(toggle);
   const list = () => (kind === 'mic' ? state.presets : state.guitarPresets) || [];
   // Built-in mic presets are balanced for a voice at one level and carry no Mic boost: the boost and the gate
   // threshold belong to your mic and room, so picking one keeps yours. Your own saved sounds restore everything.
@@ -1036,16 +1189,17 @@ function presetList(kind) {
   let sig = '';
   addSync(() => {
     if (!state) return;
-    const now = list().map((p) => p.name + active(p)).join('|');
+    const now = JSON.stringify(list().map(p => [p.name, p.builtin, active(p), p.builtin ? null : p.settings]));
     if (now === sig) return;
     sig = now;
+    $('span', toggle).textContent = list().find(active)?.name || 'Custom sound';
     for (const [el, builtin] of [[bEl, true], [cEl, false]]) {
       el.innerHTML = '';
       const items = list().filter((p) => p.builtin === builtin);
-      if (!builtin && !items.length) el.innerHTML = '<p class="empty" style="padding:0">Your saved sounds show up here.</p>';
+      if (!builtin && !items.length) el.innerHTML = '<p class="empty" style="padding:0">Save your current sound below.</p>';
       for (const p of items) {
         const b = document.createElement('button');
-        b.className = 'pitem';
+        b.className = 'pitem'; b.title = p.name;
         b.setAttribute('aria-pressed', String(active(p)));
         b.innerHTML = `<span>${esc(p.name)}</span>`;
         b.addEventListener('click', () => use(p));
@@ -1081,7 +1235,12 @@ function presetList(kind) {
               async () => { took(await api('/api/presets/save', { name: p.name, kind, settings: cur })); toast(`"${p.name}" now holds the sound you hear.`); }),
             tool('', 'Rename preset', '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>', rename),
             tool('del', 'Delete preset', '<path d="M6 6l12 12M18 6L6 18"/>',
-              async () => { took(await api('/api/presets/delete', { name: p.name, kind })); toast(`Deleted "${p.name}".`); }));
+              async () => { took(await api('/api/presets/delete', { name: p.name, kind })); toast(`Deleted "${p.name}".`, 5000, async () => {
+                if (list().some(item => item.name === p.name)) throw Error('That preset name is already in use.');
+                const settings = kind === 'guitar' ? { ...clone(cur), guitar: p.settings } : p.settings;
+                took(await api('/api/presets/save', { name: p.name, kind, settings }));
+                toast(`Restored "${p.name}".`);
+              }); }));
           el.appendChild(row);
         } else el.appendChild(b);
       }
@@ -1090,6 +1249,10 @@ function presetList(kind) {
   saveEl.addEventListener('click', async () => {
     const name = nameEl.value.trim();
     if (!name) { nameEl.focus(); return; }
+    if (list().some(p => p.name === name)) {
+      toast('That name is taken. Choose a new name or use Update on the saved preset.');
+      nameEl.focus(); nameEl.select(); return;
+    }
     try {
       const s = await api('/api/presets/save', { name, kind, settings: cur });
       state.presets = s.presets; state.guitarPresets = s.guitarPresets; sig = '';
@@ -1102,7 +1265,7 @@ function presetList(kind) {
 }
 
 // ============================================================== EQ curve
-const FS = 48000;
+let FS = 48000;
 function biquad(type, f0, gainDb, Q) {
   const A = Math.pow(10, gainDb / 40), w0 = 2 * Math.PI * f0 / FS, cw = Math.cos(w0), sw = Math.sin(w0), al = sw / (2 * Q);
   let b0, b1, b2, a0, a1, a2;
@@ -1120,6 +1283,7 @@ function magDb(c, f) {
 }
 let coefs = [];
 function rebuildFilters() {
+  FS = currentDevice()?.rate || 48000;
   coefs = [];
   if (!cur.enabled || bypass) return;
   if (cur.lowcut.on) coefs.push(biquad('HP', cur.lowcut.freq, 0, 0.54), biquad('HP', cur.lowcut.freq, 0, 1.31));
@@ -1148,7 +1312,7 @@ function draw() {
   for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
     const x = Math.round(xOf(f, w)) + .5;
     g.strokeStyle = '#1a1a1a'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke();
-    g.fillStyle = '#555'; g.fillText(f >= 1000 ? f / 1000 + 'k' : String(f), x + 4, h - 6);
+    g.fillStyle = '#90979b'; g.fillText(f >= 1000 ? f / 1000 + 'k' : String(f), x + 4, h - 6);
   }
   for (const db of [-10, -5, 0, 5, 10]) {
     const y = Math.round(yOf(db, h)) + .5;
@@ -1174,14 +1338,14 @@ function draw() {
   for (let x = 0; x <= w; x += 2) line.push([x, yOf(clamp(responseAt(fOf(x, w)), -DBR - 2, DBR + 2), h)]);
   g.beginPath(); g.moveTo(0, zero); for (const [x, y] of line) g.lineTo(x, y); g.lineTo(w, zero); g.closePath();
   const fill = g.createLinearGradient(0, 0, 0, h);
-  fill.addColorStop(0, 'rgba(255,255,255,.14)'); fill.addColorStop(.5, 'rgba(255,255,255,.02)'); fill.addColorStop(1, 'rgba(255,255,255,.14)');
+  fill.addColorStop(0, 'rgba(101,229,189,.15)'); fill.addColorStop(.5, 'rgba(255,255,255,.02)'); fill.addColorStop(1, 'rgba(101,229,189,.15)');
   g.fillStyle = fill; g.fill();
   g.beginPath(); line.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-  g.strokeStyle = cur.enabled && !bypass ? '#ffffff' : '#555'; g.lineWidth = 2; g.stroke();
+  g.strokeStyle = cur.enabled && !bypass ? '#65e5bd' : '#555'; g.lineWidth = 2; g.stroke();
   for (const hd of handles(w, h)) {
     const on = drag?.key === hd.key || hover === hd.key;
     g.beginPath(); g.arc(hd.x, hd.y, on ? 8 : 6, 0, Math.PI * 2);
-    g.fillStyle = on ? '#ffdd00' : '#ffffff'; g.fill();
+    g.fillStyle = on ? '#ffcf68' : '#ffffff'; g.fill();
     g.lineWidth = 3; g.strokeStyle = '#0a0a0a'; g.stroke();
   }
   const tip = handles(w, h).find((hd) => hd.key === (drag?.key || hover));
@@ -1199,14 +1363,14 @@ function hit(e) {
   for (const hd of handles(r.width, r.height)) { const d = Math.hypot(hd.x - x, hd.y - y); if (d < d0) { best = hd.key; d0 = d; } }
   return { key: best, x, y, w: r.width, h: r.height };
 }
-canvas.addEventListener('pointerdown', (e) => { const t = hit(e); if (!t.key) return; drag = { key: t.key }; canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing'; });
+canvas.addEventListener('pointerdown', (e) => { const t = hit(e); if (!t.key || e.button !== 0) return; drag = { key: t.key }; canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing'; });
 canvas.addEventListener('pointermove', (e) => {
   const t = hit(e);
   if (drag) {
     const b = BANDS[drag.key];
     cur[drag.key].freq = clamp(roundHz(fOf(t.x, t.w)), b.freq[0], b.freq[1]);
     cur[drag.key].gain = clamp(Math.round(dbOf(t.y, t.h) * 2) / 2, b.gain[0], b.gain[1]);
-    changed(); return;
+    changed(drag); return;
   }
   if (hover !== t.key) { hover = t.key; canvas.style.cursor = t.key ? 'grab' : 'default'; if (!raf) draw(); }
 });
@@ -1225,16 +1389,23 @@ function syncAll() {
 // Live preview. Every update makes Equalizer APO reload all plugins, which restarts them (a tiny gap you
 // can hear), so the sound updates when you pause or let go, and at most every 0.65 s during a long drag.
 const SETTLE = 180, MAX_WAIT = 650;
-let previewTimer = null, previewSeq = 0, lastEdit = 0, lastSent = 0, burstStart = 0;
+let previewTimer = null, previewSeq = 0, lastEdit = 0, burstStart = 0;
 const cancelPreview = () => { clearTimeout(previewTimer); previewTimer = null; };
 // Undo and redo, one step per gesture: a whole drag or a preset click, never a single pixel of a drag.
 const undoStack = [], redoStack = [];
-let histLast = null, histAt = 0;
-function remember() {
-  const snap = JSON.stringify(cur), now = Date.now();
+let histLast = null, histAt = 0, lastControl = null;
+function newGesture() { lastControl = null; }
+function remember(control) {
+  const snap = JSON.stringify(cur), now = performance.now();
   if (histLast !== null && snap !== histLast) {
-    if (now - histAt > 600) { undoStack.push(histLast); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+    // Only coalesce a continuous edit of the same slider, dial or EQ handle.
+    if (!control || control !== lastControl || now - histAt > 600) {
+      undoStack.push(histLast);
+      if (undoStack.length > 100) undoStack.shift();
+    }
+    redoStack.length = 0;
     histAt = now;
+    lastControl = control;
   }
   histLast = snap;
 }
@@ -1251,20 +1422,20 @@ function stepHistory(from, to) {
   if ('guitar' === next.route || 'guitar' === cur.route) next.route = cur.route;
   next.guitar.on = next.route === 'guitar';
   cur = next;
-  histLast = JSON.stringify(cur); histAt = 0;  // the next edit starts a new step
+  histLast = JSON.stringify(cur); newGesture();  // the next edit starts a new step
   changed(false);
 }
 const undo = () => stepHistory(undoStack, redoStack), redo = () => stepHistory(redoStack, undoStack);
-function changed(record = true) {
+function changed(control = null) {
   const now = Date.now();
-  if (record) remember();
+  if (control !== false) remember(control);
   if (!previewTimer) burstStart = now;
   lastEdit = now;
   bypass = false;
   state.dirty = JSON.stringify(cur) !== JSON.stringify(state.applied);
   syncAll();
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => { previewTimer = null; lastSent = Date.now(); sendPreview().catch((e) => toast(e.message)); },
+  previewTimer = setTimeout(() => { previewTimer = null; sendPreview().catch((e) => toast(e.message)); },
     Math.min(SETTLE, Math.max(0, burstStart + MAX_WAIT - now)));
 }
 async function sendPreview() {
@@ -1279,14 +1450,18 @@ async function sendPreview() {
 let actionBusy = false;
 async function action(work) {
   if (!state || actionBusy) return;
+  const focus = document.activeElement;
   actionBusy = true; $('.app').inert = true;
   $('.app').setAttribute('aria-busy', 'true');
   try { await work(); } catch (e) { toast(e.message); }
-  finally { actionBusy = false; $('.app').inert = false; $('.app').setAttribute('aria-busy', 'false'); }
+  finally {
+    actionBusy = false; $('.app').inert = !!$('.modal'); $('.app').setAttribute('aria-busy', 'false');
+    if (document.activeElement === document.body && focus?.isConnected) focus.focus({preventScroll: true});
+  }
 }
 function takeState(s) {
   state = s; bypass = s.bypass; cur = clone(s.current);
-  histLast = JSON.stringify(cur); histAt = 0;
+  histLast = JSON.stringify(cur); newGesture();
   renderDevices();
   syncAll();
 }
@@ -1294,10 +1469,25 @@ async function mixer(body) {
   return action(async () => {
     cancelPreview();
     // Send the hardware switch first; a failed preview must never prevent a mute.
-    const local = clone(cur), s = await api('/api/mixer', body);
+    const local = clone(cur);
+    let s;
+    try { s = await api('/api/mixer', body); }
+    catch (e) {
+      // The live mute may have succeeded even if Windows refused to save the preference.
+      try {
+        const fresh = await api('/api/state');
+        cur.mute = state.applied.mute = fresh.current.mute;
+        cur.guitar.mute = state.applied.guitar.mute = fresh.current.guitar.mute;
+        state.apo = fresh.apo;
+        histLast = JSON.stringify(cur);
+        syncAll();
+      } catch {}
+      throw e;
+    }
     local.mute = s.current.mute; local.guitar.mute = s.current.guitar.mute;
     if ('guitarOn' in body) { local.route = s.current.route; local.guitar.on = s.current.guitar.on; }
     takeState(s); cur = local; state.dirty = JSON.stringify(cur) !== JSON.stringify(s.applied); syncAll();
+    histLast = JSON.stringify(cur);
     if (state.dirty) await sendPreview();
   });
 }
@@ -1332,13 +1522,17 @@ function renderStatus() {
   if (bEl.dataset.html !== html) { bEl.innerHTML = html; bEl.dataset.html = html; }
   $('#stLive i').className = 'lamp ' + lamp;
   $('#stLive span').textContent = text;
+  $('#stDevice').title = dev ? `${dev.name} (${dev.adapter})` : 'No microphone connected';
   $('#stDevice span').textContent = dev ? `${dev.adapter.replace(' USB Audio', '')} · ${dev.name}` : 'No mic';
-  $('#stMute span').textContent = cur.mute ? 'Muted' : 'Mute Off';
+  const connected = !!(dev && a.installed && a.onDevice && !a.restartNeeded && a.hooked && !a.detached && !a.error);
+  $('#stMute span').textContent = cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mute Off';
+  $('#stMute').title = !connected ? 'Check the input in Settings before relying on mute.'
+    : cur.mute ? 'Unmute the mic' : 'Mute the mic for every app';
   $('#stMute').classList.toggle('red', !!cur.mute);
   $('#stMute').setAttribute('aria-pressed', String(cur.mute));
   const gOn = cur.route === 'guitar';
-  $('#stGuitar span').textContent = !gOn ? 'Guitar Off' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
-  $('#stGuitar').classList.toggle('hot', gOn && !cur.guitar.mute);
+  $('#stGuitar span').textContent = !gOn ? 'Guitar Off' : !connected ? 'Guitar offline' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
+  $('#stGuitar').classList.toggle('hot', connected && gOn && !cur.guitar.mute);
   $('#stGuitar').classList.toggle('red', gOn && !!cur.guitar.mute);
   $('#micDot').hidden = !cur.mute;
   $('#setDot').hidden = !banner;
@@ -1361,7 +1555,12 @@ function renderStatus() {
 function renderSound() {
   const snd = state?.sound;
   if (!snd) return;
-  const active = snd.outputs.filter((o) => o.apo);
+  const active = snd.outputs.filter(o => o.apo);
+  const ready = active.some(o => !o.restartNeeded && o.channels === 2);
+  const inactive = state.apo.detached || !state.apo.hooked || state.apo.error || !snd.plugins;
+  const pause = snd.mode === 'off' ? '' : (inactive ? 'Disconnected' : snd.held ? 'Paused in player' :
+    !ready ? 'Waiting for output' : '');
+  const live = snd.mode !== 'off' && !pause;
   const mode = snd.modes.find((m) => m.id === snd.mode) || snd.modes[0];
   const grid = snd.modes.map((m) => `<button class="mode" data-mode="${esc(m.id)}" aria-pressed="${m.id === snd.mode}"><b>${esc(m.name)}</b><span>${esc(m.desc)}</span><small>${esc(m.effect)}</small></button>`).join('');
   const g = $('#modeGrid');
@@ -1369,24 +1568,31 @@ function renderSound() {
   const setup = active.length ? '' : `<div class="banner" style="margin-bottom:16px"><div><b>Not on any output yet</b><p>Open Device Selector, tick your headphones or speakers under Playback devices, OK, then restart the PC once. Until then the modes are saved but nothing you hear changes.</p></div><button class="btn white" data-act="setup">Open Device Selector</button></div>`;
   const su = $('#soundSetup');
   if (su.dataset.html !== setup) { su.innerHTML = setup; su.dataset.html = setup; }
-  $('#soundLat').textContent = snd.mode === 'off' ? 'No delay' : `${snd.latency} ms delay`;
+  $('#soundLat').textContent = pause || (snd.mode === 'off' ? 'No delay' : `${snd.latency} ms delay`);
   const status = (o) => !o.apo ? '<span style="color:var(--faint)">Not set up</span>'
     : o.restartNeeded ? '<b style="color:var(--yellow)">Restart PC</b>'
-    : o.channels && o.channels !== 2 ? '<b style="color:var(--yellow)">Surround: plays untouched</b>' : '<b style="color:var(--green)">Active</b>';
+    : !o.channels ? 'Unknown format'
+    : o.channels !== 2 ? '<b style="color:var(--yellow)">Stereo required</b>'
+    : live ? '<b style="color:var(--green)">Active</b>' : pause || 'Ready';
   const real = snd.outputs.filter((o) => o.apo || !/virtual|cable|steam streaming|audiorelay/i.test(`${o.name} ${o.adapter}`));
   const info = real.map((o) => `<span>${esc(o.name)} · ${esc(o.adapter)}</span><div>${status(o)}</div>`).join('') || '<span>Outputs</span><div>None found</div>';
   if ($('#outInfo').dataset.html !== info) { $('#outInfo').innerHTML = info; $('#outInfo').dataset.html = info; }
-  $('#stSound span').textContent = snd.mode === 'off' ? 'Sound Off' : mode.name;
-  $('#stSound').classList.toggle('hot', snd.mode !== 'off');
+  $('#stSound span').textContent = snd.mode === 'off' ? 'Sound Off' : live ? mode.name : mode.name + ' · Paused';
+  $('#stSound').classList.toggle('hot', live);
+  $('#stSound').title = pause || 'Sound mode for what you hear';
   $('#soundDot').hidden = !snd.crash;
 }
 $('#modeGrid').addEventListener('click', (e) => {
   const b = e.target.closest('[data-mode]');
   if (!b || b.getAttribute('aria-pressed') === 'true') return;
   action(async () => {
-    takeState(await api('/api/sound', { mode: b.dataset.mode }));
+    // A sound mode updates playback only. Never replace a pending mic edit with an older snapshot.
+    state.sound = (await api('/api/sound', { mode: b.dataset.mode })).sound;
+    renderSound();
+    requestAnimationFrame(() => $('#modeGrid [aria-pressed=true]')?.focus({ preventScroll:true }));
     const m = state.sound.modes.find((x) => x.id === state.sound.mode);
-    toast(state.sound.mode === 'off' ? 'Sound modes off: the original sound.' : `${m.name} mode on${state.sound.outputs.some((o) => o.apo) ? '.' : ' (it starts once an output is set up).'}`);
+    toast(state.sound.mode === 'off' ? 'Sound modes off.' : $('#stSound').classList.contains('hot')
+      ? `${m.name} mode on.` : `${m.name} saved. ${$('#soundLat').textContent}.`);
   });
 });
 $('#stSound').addEventListener('click', () => go('sound'));
@@ -1406,20 +1612,34 @@ function renderSettings() {
 }
 $('#deviceSel').addEventListener('change', (e) => {
   const id = e.target.value;
-  action(async () => { cancelPreview(); await sendPreview(); takeState(await api('/api/device', { id })); if (stream) await openStream(); });
+  if (recorder || micOpening) { renderDevices(); toast('Finish the mic test before switching inputs.'); return; }
+  action(async () => {
+    try {
+      cancelPreview(); await sendPreview();
+      takeState(await api('/api/device', { id }));
+      if (stream) { stopMeter(); await ensureMic(); }
+    } finally { renderDevices(); }
+  });
 });
+// Connection controls can finish while a slider is still moving.
+function updateConnection(snapshot) {
+  for (const key of ['apo', 'crashGuard', 'sound', 'devices', 'deviceId', 'latency', 'guitarLatency'])
+    state[key] = snapshot[key];
+  renderDevices();
+  renderStatus();
+}
 document.addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   try {
     if (act === 'setup') { await api('/api/open-setup', {}); toast('Device Selector opened. It may be behind this window.'); }
-    if (act === 'hook') { takeState(await api('/api/hook', {})); toast('Reconnected.'); }
-    if (act === 'detach') { takeState(await api('/api/detach', {})); toast('Switched off. Every app now gets your untouched mic. Reconnect switches it back on.', 6000); }
+    if (act === 'hook') { updateConnection(await api('/api/hook', {})); toast('Reconnected.'); }
+    if (act === 'detach') { updateConnection(await api('/api/detach', {})); toast('Switched off. Every app now gets your untouched mic. Reconnect switches it back on.', 6000); }
     if (act === 'backups') { await api('/api/open-backups', {}); toast('Backups folder opened. It may be behind this window.'); }
-    if (act === 'soundok') { takeState(await api('/api/sound/clear-crash', {})); }
+    if (act === 'soundok') { updateConnection(await api('/api/sound/clear-crash', {})); }
     if (act === 'noticeok') { await api('/api/notice/clear', {}); state.notice = null; renderStatus(); }
     if (act === 'player') { await api('/api/open-player', {}); toast('Opening the Sound Modes Player…'); }
-  if (act?.startsWith('guard:')) { takeState(await api('/api/crash-guard/clear', { id: act.slice(6) })); toast('Turned back on.'); }
+    if (act.startsWith('guard:')) { updateConnection(await api('/api/crash-guard/clear', { id: act.slice(6) })); toast('Turned back on.'); }
     if (act === 'sound') { await api('/api/open-sound-settings', {}); toast('Sound settings opened. It may be behind this window.'); }
   } catch (err) { toast(err.message); }
 });
@@ -1454,9 +1674,10 @@ $('#stGuitar').title = 'Click: turn the guitar on, then mute/unmute it. Shift+cl
 document.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !state || capturingHotkey) return;
   const key = e.key.toLowerCase();
-  if (key === 's') { e.preventDefault(); apply(); return; }
+  if (key === 's') { e.preventDefault(); if (!$('.modal')) apply(); return; }
   // in a text field these keys keep their usual meaning (undo typing, and so on)
   if (e.target.closest?.('input:not([type=range]), textarea, select, [contenteditable]') || $('.modal')) return;
+  if (e.repeat && ['m','b'].includes(key)) { e.preventDefault(); return; }
   if (key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
   else if (key === 'y' || (key === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
   else if (key === 'm') { e.preventDefault(); mixer({ micMute: !cur.mute }); }
@@ -1486,18 +1707,20 @@ for (const n of $$('.nav[data-go]')) n.addEventListener('click', () => go(n.data
 let ctx = null, stream = null, source = null, analyser = null, anL = null, anR = null, raf = 0, buf = null, chans = 2;
 let recorder = null, clipUrl = null, peakHold = -120, peakAt = 0;
 const player = new Audio();
-let micOpening = null;
+let micOpening = null, micRequest = 0;
 async function ensureMic() {
-  if (stream?.active) return true;
   if (micOpening) return micOpening;
-  micOpening = (async () => {
-    try {
-      (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop());
-      await openStream();
-    } catch (e) { toast('Could not access the microphone. Check browser permission and Windows input settings.'); }
-    return !!stream?.active;
-  })();
-  try { return await micOpening; } finally { micOpening = null; }
+  if (stream?.active) return true;
+  const request = ++micRequest;
+  const opening = openStream(request);
+  micOpening = opening;
+  try { return await opening; }
+  finally { if (micOpening === opening) micOpening = null; }
+}
+function releaseMic() {
+  ++micRequest;
+  micOpening = null;
+  stopMeter();
 }
 function stopMeter() {
   stream?.getTracks().forEach((t) => t.stop()); stream = null;
@@ -1505,25 +1728,45 @@ function stopMeter() {
   analyser?.disconnect(); anL?.disconnect(); anR?.disconnect();
   analyser = anL = anR = null; spectrum = smooth = null;
   cancelAnimationFrame(raf); raf = 0; peakHold = -120;
+  lvl.L = lvl.R = 0; $('#peak').style.color = '';
   $('#mL').style.width = $('#mR').style.width = '0%'; $('#peak').textContent = '−∞';
   $('#meterBtn').setAttribute('aria-pressed', 'false'); $('#meterBtn').classList.remove('hot');
   if (ctx) ctx.suspend().catch(() => {});
   draw();
 }
 $('#meterBtn').addEventListener('click', async () => {
-  if (recorder?.state === 'recording') return toast('Finish the test recording before stopping the meter.');
-  if (stream) stopMeter(); else await ensureMic();
+  if (recorder || $('#stTest').disabled) return toast('Finish the test recording before stopping the meter.');
+  if (stream || micOpening) releaseMic(); else await ensureMic();
 });
-async function openStream() {
+async function openStream(request) {
   stopMeter();
   try {
-  const dev = currentDevice(), list = await navigator.mediaDevices.enumerateDevices();
-  const input = dev && list.find((d) => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId)
+  const dev = currentDevice();
+  if (!dev) throw Error('The selected microphone is unavailable. Check Settings.');
+  const media = navigator.mediaDevices;
+  if (!media?.getUserMedia) throw Error('Microphone access requires a supported browser and local connection.');
+  let list = await media.enumerateDevices();
+  // An already-authorized window can open the chosen endpoint directly.
+  if (!list.some(d => d.kind === 'audioinput' && d.label)) {
+    if (request !== micRequest) return false;
+    const permission = await media.getUserMedia({ audio: true });
+    permission.getTracks().forEach(t => t.stop());
+    if (request !== micRequest) return false;
+    list = await media.enumerateDevices();
+  }
+  if (request !== micRequest) return false;
+  const candidates = list.filter(d => d.kind === 'audioinput' && !['default', 'communications', ''].includes(d.deviceId)
     && d.label.toLowerCase().includes(dev.name.toLowerCase()) && d.label.toLowerCase().includes(dev.adapter.toLowerCase().split(' ')[0]));
-  if (!input) throw new Error('The selected microphone is unavailable in the browser. Check Settings and reconnect it.');
-  stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: input.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 } } });
+  const exact = candidates.filter(d => d.label.toLowerCase() === `${dev.name} (${dev.adapter})`.toLowerCase());
+  const input = exact.length === 1 ? exact[0] : candidates.length === 1 ? candidates[0] : null;
+  if (!input) throw Error(candidates.length ? 'Multiple inputs match this mic. Check their names in Windows.' :
+    'The selected microphone is unavailable in the browser. Check Settings and reconnect it.');
+  const opened = await media.getUserMedia({ audio: { deviceId: { exact: input.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 } } });
+  if (request !== micRequest || dev.id !== state.deviceId) { opened.getTracks().forEach(t => t.stop()); return false; }
+  stream = opened;
   ctx = ctx || new AudioContext({ latencyHint: 'interactive' });
   await ctx.resume();
+  if (request !== micRequest) return false;
   chans = stream.getAudioTracks()[0].getSettings().channelCount || 2;
   source = ctx.createMediaStreamSource(stream);
   analyser = ctx.createAnalyser(); analyser.fftSize = 8192; analyser.smoothingTimeConstant = 0.75;
@@ -1532,11 +1775,19 @@ async function openStream() {
   const split = ctx.createChannelSplitter(2); source.connect(split);
   anL = ctx.createAnalyser(); anR = ctx.createAnalyser(); anL.fftSize = anR.fftSize = 1024; buf = new Float32Array(1024);
   split.connect(anL, 0); split.connect(anR, 1);
-  await routePlayer();
   if (!raf) raf = requestAnimationFrame(loop);
   $('#meterBtn').setAttribute('aria-pressed', 'true'); $('#meterBtn').classList.add('hot');
-  stream.getAudioTracks()[0].addEventListener('ended', () => { stopMeter(); toast('The microphone disconnected. Reconnect it, then start Meter again.'); });
-  } catch (e) { stopMeter(); toast('Could not open the mic: ' + e.message); }
+  stream.getAudioTracks()[0].addEventListener('ended', () => {
+    if (stream !== opened) return;
+    cancelRecording?.();
+    releaseMic();
+    toast('The microphone disconnected. Reconnect it, then start Meter again.');
+  });
+  return true;
+  } catch (e) {
+    if (request === micRequest) { stopMeter(); toast('Could not open the mic: ' + e.message); }
+    return false;
+  }
 }
 const toDb = (x) => x > 1e-6 ? 20 * Math.log10(x) : -120;
 const lvl = { L: 0, R: 0 };
@@ -1560,23 +1811,41 @@ function loop(t) {
 }
 // The monitor itself is native (monitor/MicMonitor.exe, run by the engine): a browser adds 30-60 ms.
 const effectsDelay = () => (page === 'guitar' || cur?.route === 'guitar' ? Math.max(state.latency || 0, state.guitarLatency || 0) : state.latency || 0);
+let monitorChange = 0;
 async function monitorApi(body) {
-  try { const r = await api('/api/monitor', body); state.monitor = r.monitor; renderMonitor(); return r.monitor; }
-  catch (e) { toast(e.message); }
+  const id = ++monitorChange;
+  try {
+    const r = await api('/api/monitor', body);
+    if (id === monitorChange) { state.monitor = r.monitor; syncAll(); }
+    return r.monitor;
+  } catch (e) {
+    // Restore the confirmed hardware values after a rejected output, mode or volume change.
+    if (id === monitorChange) {
+      try {
+        const s = await api('/api/state');
+        if (id === monitorChange) { state.monitor = s.monitor; syncAll(); }
+      } catch {}
+    }
+    toast(e.message);
+  }
 }
 function renderMonitor() {
   const m = state?.monitor; if (!m) return;
   const st = m.status || {}, live = m.on && m.running && st.latencyMs !== undefined;
   const total = live ? st.latencyMs + effectsDelay() : 0;
+  $('#stMonitor').setAttribute('aria-pressed', String(m.on));
   $('#stMonitor').classList.toggle('hot', m.on && !m.error);
   $('#stMonitor').classList.toggle('red', m.on && !!m.error);
   $('#stMonitor span').textContent = !m.on ? 'Monitor' : m.error ? 'Monitor error' : live ? `Monitor · ${Math.round(total)} ms` : 'Monitor On';
   const sel = $('#outSel');
-  const opts = m.outputs.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}${o.default ? ' (Windows default)' : o.comms ? ' (Windows chat default)' : ''}</option>`).join('');
+  const missing = m.output !== 'default' && !m.outputs.some(o => o.id === m.output);
+  const opts = '<option value="default">Follow Windows default</option>'
+    + (missing ? `<option value="${esc(m.output)}" disabled>Saved output unavailable</option>` : '')
+    + m.outputs.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}${o.default ? ' (Windows default)' : o.comms ? ' (Windows chat default)' : ''}</option>`).join('');
   if (sel.dataset.opts !== opts) { sel.innerHTML = opts || '<option value="default">Default output</option>'; sel.dataset.opts = opts; }
-  if (document.activeElement !== sel) sel.value = m.outputs.some((o) => o.id === m.output) ? m.output : (m.outputs.find((o) => o.default)?.id || 'default');
+  if (!sel.disabled) sel.value = m.output || 'default';
   const out = m.outputs.find((o) => o.id === sel.value), shared = !out || out.default || out.comms;
-  $('#monModeDesc').textContent = {
+  $('#monModeDesc').textContent = missing ? 'The saved output is offline. Monitor uses the Windows default. Test playback is paused until you choose an available output.' : {
     auto: shared ? 'Shared on this output, so it keeps playing your other apps. For the lowest delay pick an output Windows doesn\'t default to, like a headset\'s Chat channel.'
                  : 'Lowest delay: Mic Control has this output to itself while monitoring, so other apps can\'t play on it meanwhile.',
     exclusive: 'Always has the output to itself while monitoring. Lowest delay, but other apps can\'t play on it meanwhile.',
@@ -1596,7 +1865,14 @@ $('#autoTg').addEventListener('click', async () => {
   try { const r = await api('/api/autostart', { on: !state.autostart }); state.autostart = r.autostart; syncAll(); toast(r.autostart ? 'Mic Control will start in the tray when you log in.' : 'Mic Control won\'t start with Windows.'); }
   catch (e) { toast(e.message); }
 });
-$('#outSel').addEventListener('change', async (e) => { await monitorApi({ output: e.target.value }); routePlayer(); });
+$('#outSel').addEventListener('change', async (e) => {
+  if (!player.paused) player.pause();
+  const sel = e.target, previous = state.monitor.output;
+  sel.disabled = true;
+  try {
+    if (!await monitorApi({ output: sel.value })) sel.value = previous;
+  } finally { sel.disabled = false; renderMonitor(); }
+});
 segmented($('#monModeSeg'), [{ value: 'auto', label: 'Auto' }, { value: 'exclusive', label: 'Direct' }, { value: 'shared', label: 'Shared' }],
   () => state?.monitor?.mode || 'auto', (v) => { state.monitor.mode = v; monitorApi({ mode: v }); }, { vertical: false, quiet: true });
 let volTimer = null;
@@ -1605,50 +1881,97 @@ slider($('#monVolCtl'), { label: 'Monitor volume', min: 0, max: 1.5, step: 0.05,
   set: (v) => { state.monitor.volume = v; clearTimeout(volTimer); volTimer = setTimeout(() => monitorApi({ volume: v }), 60); } });
 $('#stMonitor').addEventListener('click', async () => {
   if (!state?.monitor) return;
+  const btn = $('#stMonitor');
+  if (btn.disabled) return;
+  btn.disabled = true;
   const m = await monitorApi({ on: !state.monitor.on });
+  btn.disabled = false;
+  if (m?.error) { toast(m.error, 6000); return; }
   if (m?.on) { toast('Monitoring. Use headphones, or speakers will feed back.'); setTimeout(ping, 1300); }
 });
 // the test recording plays where the monitor does (Chrome names outputs like Windows does)
 async function routePlayer() {
-  if (!player.setSinkId) return;
-  try {
-  const name = ($('#outSel').selectedOptions[0]?.textContent || '').replace(/ \(Windows( chat)? default\)$/, '').toLowerCase();
-  const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
-  const hit = name && list.find((d) => d.label.toLowerCase() === name || d.label.toLowerCase().startsWith(name));
-  await player.setSinkId(hit ? hit.deviceId : '');
-  } catch {}
+  const { output, outputs } = state.monitor;
+  if (!output || output === 'default') {
+    if (player.setSinkId && player.sinkId) await player.setSinkId('');
+    return;
+  }
+  // Do not let a private test unexpectedly play on Windows' default speakers.
+  const out = outputs.find(o => o.id === output);
+  if (!out || !player.setSinkId) throw Error('Select an available test output in Settings.');
+  const name = out.name.toLowerCase();
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d =>
+    d.kind === 'audiooutput' && !['default', 'communications', ''].includes(d.deviceId));
+  const exact = devices.filter(d => d.label.toLowerCase() === name);
+  const matches = exact.length ? exact : devices.filter(d => d.label.toLowerCase().startsWith(name + ' '));
+  if (matches.length !== 1) throw Error('Cannot identify your selected headphones. Check the output in Settings.');
+  await player.setSinkId(matches[0].deviceId);
 }
+let cancelRecording = null;
 $('#stTest').addEventListener('click', async () => {
-  if ($('#stTest').disabled) return;
-  if (recorder?.state === 'recording') { recorder.stop(); return; }
+  const button = $('#stTest'), label = $('span', button);
+  if (button.disabled) return;
+  if (recorder) {
+    if (recorder.state === 'recording') recorder.stop();
+    return;
+  }
   if (!player.paused) { player.pause(); return; }
-  $('#stTest').disabled = true;
-  try {
-  if (!(await ensureMic())) return;
-  if (!window.MediaRecorder) throw new Error('Recording is unavailable in this browser. Use Chrome or Edge.');
-  const chunks = [], type = ['audio/webm;codecs=opus', 'audio/webm', ''].find((t) => !t || MediaRecorder.isTypeSupported(t));
-  recorder = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 192000 } : {});
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const label = $('#stTest span'); let left = 5;
-  $('#stTest').classList.add('red');
-  label.textContent = 'Recording 5';
-  const tick = setInterval(() => { left -= 1; if (left > 0) label.textContent = 'Recording ' + left; }, 1000);
-  const activeRecorder = recorder;
-  const stop = setTimeout(() => activeRecorder.state === 'recording' && activeRecorder.stop(), 5000);
-  recorder.onstop = () => {
+  button.disabled = true;
+  const keepMeter = !!(stream?.active || micOpening);
+  let tick, stop;
+  const finish = () => {
     clearInterval(tick); clearTimeout(stop);
-    $('#stTest').classList.remove('red');
-    if (clipUrl) URL.revokeObjectURL(clipUrl);
-    clipUrl = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
-    player.src = clipUrl;
-    player.play().then(() => { const note = takeNote(); if (note) toast(note, 6000); })
-      .catch(() => { resetTest(); toast('Playback could not start. Check your output device and try again.'); });
+    cancelRecording = null; recorder = null;
+    if (!keepMeter) releaseMic();
+    resetTest();
   };
-  recorder.onerror = () => { clearInterval(tick); clearTimeout(stop); resetTest(); toast('Recording failed. Check the microphone and try again.'); };
-  take = [];
-  recorder.start();
-  } catch (e) { resetTest(); toast(e.message); }
-  finally { $('#stTest').disabled = false; }
+  try {
+    if (!window.MediaRecorder) throw Error('Recording is unavailable in this browser. Use Chrome or Edge.');
+    if (!(await ensureMic())) return;
+    const chunks = [], type = ['audio/webm;codecs=opus', 'audio/webm', ''].find(t => !t || MediaRecorder.isTypeSupported(t));
+    const active = recorder = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 192000 } : {});
+    active.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    cancelRecording = () => {
+      active.onstop = active.onerror = active.ondataavailable = null;
+      if (active.state === 'recording') active.stop();
+      finish();
+    };
+    active.onerror = () => {
+      if (recorder !== active) return;
+      cancelRecording();
+      toast('Recording failed. Check the microphone and try again.');
+    };
+    active.onstop = async () => {
+      if (recorder !== active) return;
+      clearInterval(tick); clearTimeout(stop);
+      button.disabled = true;
+      const note = takeNote();
+      try {
+        if (!chunks.length) throw Error('No audio recorded. Try a longer test.');
+        const output = state.monitor.output;
+        await routePlayer();
+        if (recorder !== active) return;
+        if (output !== state.monitor.output) throw Error('Output changed. Run the test again.');
+        if (clipUrl) URL.revokeObjectURL(clipUrl);
+        clipUrl = URL.createObjectURL(new Blob(chunks, { type: active.mimeType }));
+        player.src = clipUrl;
+        finish();
+        await player.play();
+        if (note) toast(note, 6000);
+      } catch (e) {
+        if (recorder === active) finish();
+        finishPlayback();
+        toast('Playback could not start. ' + e.message);
+      } finally { button.disabled = false; }
+    };
+    take = []; active.start();
+    button.classList.add('red');
+    let left = 5;
+    label.textContent = 'Recording 5';
+    tick = setInterval(() => { if (--left > 0) label.textContent = 'Recording ' + left; }, 1000);
+    stop = setTimeout(() => { if (active.state === 'recording') active.stop(); }, 5000);
+  } catch (e) { finish(); toast(e.message); }
+  finally { button.disabled = false; }
 });
 // What the test take measured, in words: how loud your voice came out and whether that is a good level.
 let take = [];
@@ -1664,7 +1987,14 @@ function takeNote() {
 }
 player.addEventListener('play', () => { $('#stTest span').textContent = 'Playing'; $('#stTest').classList.add('hot'); });
 const resetTest = () => { $('#stTest span').textContent = 'Test'; $('#stTest').classList.remove('hot', 'red'); };
-player.addEventListener('pause', resetTest); player.addEventListener('ended', resetTest);
+function finishPlayback() {
+  if (recorder || !player.paused) return;
+  resetTest();
+  if (clipUrl) { URL.revokeObjectURL(clipUrl); clipUrl = null; }
+}
+player.addEventListener('pause', finishPlayback);
+player.addEventListener('ended', finishPlayback);
+player.addEventListener('error', finishPlayback);
 
 // ============================================================== Auto level
 // Measures the mic itself (effects off) for a few seconds: the room, then your voice. From that it sets the
@@ -1673,29 +2003,37 @@ const LEVEL_TEXT = 'The quick brown fox jumps over the lazy dog. I am talking th
 function renderLevel() {
   const l = state.level;
   $('#levelInfo').textContent = l ? `Set for your voice (${fmtDb(l.speech)}) and room (${fmtDb(l.noise)}) on ${l.when.slice(0, 10)}.`
-    : 'Not set yet. Listens for 10 seconds, then sets the boost and the noise gate for your voice and room.';
+    : 'Measure your room and voice in 9 seconds to set boost and gate.';
 }
 function autoLevel() {
   if (!state || actionBusy || $('.modal')) return;
+  if (recorder || $('#stTest').disabled || !player.paused) return toast('Finish your mic test first.');
   if (cur.mute) { toast('Unmute the mic first, so it can be heard.'); return; }
   const target = state.levelTarget ?? -22;
   const m = document.createElement('div');
   m.className = 'modal';
   m.innerHTML = '<div class="modal-panel wiz" role="dialog" aria-modal="true" aria-label="Auto level"><h3>Auto level</h3><div class="wiz-body" aria-live="polite"></div></div>';
   const body = $('.wiz-body', m), previousFocus = document.activeElement;
-  let timer = null, open = true, raw = false, result = null, stopListening = null;
-  const show = (html) => { body.innerHTML = html; $('button', body)?.focus(); };
-  const setRaw = async (on) => {  // effects off while listening, so the mic itself is measured
+  let timer = null, open = true, running = false, raw = false, result = null, stopListening = null;
+  const keepMeter = !!(stream?.active || micOpening), previousBypass = bypass;
+  const show = html => { if (open) { body.innerHTML = html; $('button', body)?.focus(); } };
+  const setRaw = async on => {
     if (raw === on) return;
-    raw = on;
-    const s = await api('/api/bypass', { on });
-    bypass = state.bypass = s.bypass; syncAll();
+    if (on) raw = true;
+    const request = on ? { on: true, autoLevel: true } : { on: previousBypass };
+    const s = await api('/api/bypass', request);
+    if (!on) raw = false;
+    bypass = state.bypass = s.bypass;
+    state.latency = s.latency; state.guitarLatency = s.guitarLatency;
+    syncAll();
   };
   const close = async () => {
     if (!open) return;
     open = false; clearInterval(timer); stopListening?.(null);
-    m.remove(); $('.app').inert = false; document.removeEventListener('keydown', onKey); previousFocus?.focus?.();
-    try { await setRaw(false); } catch (e) { toast(e.message); }
+    if (!keepMeter) releaseMic();
+    document.removeEventListener('keydown', onKey);
+    try { await setRaw(false); } catch (e) { toast('Check A/B processing. ' + e.message); }
+    finally { m.remove(); $('.app').inert = false; previousFocus?.focus?.(); }
   };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); close(); }
@@ -1712,7 +2050,7 @@ function autoLevel() {
     stopListening = resolve;
     timer = setInterval(() => {
       const t = performance.now() - t0;
-      if (!anL) { clearInterval(timer); resolve(null); return; }
+      if (!anL || !stream?.active || t > ms + 1500) { clearInterval(timer); resolve(null); return; }
       let p = 0, pk = 0;
       for (const an of chans > 1 ? [anL, anR] : [anL]) {  // the louder side: in Stereo the mic may be on either
         an.getFloatTimeDomainData(buf);
@@ -1737,7 +2075,7 @@ function autoLevel() {
     const peak = toDb(Math.max(...talk.map((f) => f.pk)));
     const gain = clamp(Math.round((target - speech) * 2) / 2, -12, 24);
     // the gate opens 6 dB above the room's loudest moments, but always well under the voice
-    const gate = clamp(Math.round(noiseTop + gain + 6), -60, Math.round(speech + gain - 14));
+    const gate = clamp(Math.round(noiseTop + gain + 6), -60, clamp(Math.round(speech + gain - 14), -60, -10));
     const snr = speech - noise, rank = { off: 0, light: 1, medium: 2, strong: 3 };
     const want = snr < 22 ? 'strong' : snr < 32 ? 'medium' : null, had = cur.denoise.on ? cur.denoise.strength : 'off';
     const denoise = want && rank[want] > rank[had] && catalog.rnnoise?.installed !== false ? want : null;
@@ -1749,16 +2087,22 @@ function autoLevel() {
     return { speech, noise, peak, gain, gate, denoise, room, warn };
   };
   const run = async () => {
-    result = null;
+    if (!open || running) return;
+    running = true; result = null;
+    show('<p class="wiz-step">Connecting to the mic…</p><div class="wiz-actions"><button class="btn" data-w="cancel">Cancel</button></div>');
     try {
-      if (!(await ensureMic())) return close();
+      if (!(await ensureMic()) || !open) return close();
       if (previewTimer) { cancelPreview(); await sendPreview(); }  // a pending edit would switch the effects back on mid-measurement
+      if (!open) return;
       await setRaw(true);
+      if (!open) return;
       const quiet = await listen(3000, 'Stay quiet', 'Listening to your room. Don\'t talk or type.');
-      if (!open || !quiet?.length) return;
+      if (!open || !quiet?.length) return close();
       const talk = await listen(6000, 'Now talk', `Read this out loud, the way you normally speak:<br><b>“${LEVEL_TEXT}”</b>`);
-      if (!open || !talk?.length) return;
+      if (!open || !talk?.length) return close();
+      if (!keepMeter) releaseMic();
       await setRaw(false);
+      if (!open) return;
       const r = result = analyse(quiet, talk);
       if (!r) {
         show('<p class="wiz-step">I couldn\'t hear you</p><p class="desc">Check that the right microphone is chosen in Settings, that it isn\'t muted on the device, and that its gain knob is up. Then try again.</p><div class="wiz-actions"><button class="btn white" data-w="start">Try again</button><button class="btn" data-w="cancel">Close</button></div>');
@@ -1770,10 +2114,12 @@ function autoLevel() {
         ${r.denoise ? `<div><span>The room can be heard under your voice</span><b>Noise suppression: ${r.denoise[0].toUpperCase() + r.denoise.slice(1)}</b></div>` : ''}
         </div>${r.warn ? `<p class="wiz-warn">${esc(r.warn)}</p>` : ''}
         <div class="wiz-actions"><button class="btn white" data-w="use">Use these</button><button class="btn" data-w="start">Measure again</button><button class="btn" data-w="cancel">Cancel</button></div>`);
-    } catch (e) { toast(e.message); close(); }
+    } catch (e) { toast(e.message); await close(); }
+    finally { running = false; }
   };
   m.addEventListener('click', async (e) => {
     const w = e.target.closest('[data-w]')?.dataset.w;
+    if (!open) return;
     if (w === 'cancel') close();
     else if (w === 'start') run();
     else if (w === 'use' && result) {
@@ -1839,7 +2185,7 @@ $('#backupBtn').addEventListener('click', () => {
   const a = document.createElement('a');
   a.href = '/api/export'; a.download = '';
   document.body.appendChild(a); a.click(); a.remove();
-  toast('Backup saved to your Downloads folder.');
+  toast('Backup download requested. Check your browser’s downloads.');
 });
 $('#restoreBtn').addEventListener('click', () => $('#restoreFile').click());
 $('#restoreFile').addEventListener('change', () => {
@@ -1847,7 +2193,7 @@ $('#restoreFile').addEventListener('change', () => {
   $('#restoreFile').value = '';
   if (file) action(async () => {
     let data = null;
-    try { if (file.size < 4e6) data = JSON.parse(await file.text()); } catch {}
+    try { if (file.size <= 4 * 1024 * 1024) data = JSON.parse(await file.text()); } catch {}
     if (!data) throw new Error('That isn\'t a Mic Control backup file.');
     cancelPreview(); ++previewSeq;
     const before = JSON.stringify(cur);
@@ -1875,34 +2221,66 @@ $('#diagBtn').addEventListener('click', async () => {
 
 // ============================================================== misc
 let toastTimer = null;
-function toast(msg, ms = 3200) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms); }
-let misses = 0, versions = null, newVersion = null;
+function toast(msg, ms = 3200, undoAction = null) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  if (undoAction) {
+    const button = document.createElement('button');
+    button.className = 'btn'; button.textContent = 'Undo';
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await undoAction(); } catch (e) { toast(e.message); }
+    };
+    t.appendChild(button);
+  }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.classList.remove('show'); $('button', t)?.remove(); }, ms);
+}
+let misses = 0, versions = null, newVersion = null, pingSeq = 0;
 async function ping() {
+  const seq = ++pingSeq, atStart = state, priorMonitor = monitorChange, priorQueue = mutationQueue;
   try {
     const r = await api('/api/ping');
-    if (!state) return;
+    if (!state || seq !== pingSeq || state !== atStart || priorQueue !== mutationQueue) return;
     if (!state.dirty && !actionBusy && !previewTimer && Date.now() - lastEdit > 1500 && !$('.modal')) {
-      const edit = lastEdit, fresh = await api('/api/state');
-      if (edit === lastEdit && !actionBusy && !state.dirty && !$('.modal')) takeState(fresh);
+      const edit = lastEdit, prior = state, fresh = await api('/api/state');
+      if (seq !== pingSeq || prior !== state || priorQueue !== mutationQueue || edit !== lastEdit) return;
+      if (!actionBusy && !state.dirty && !$('.modal') && priorMonitor === monitorChange) {
+        if (JSON.stringify(fresh) !== JSON.stringify(state)) takeState(fresh);
+      }
     }
-    else if (!actionBusy && typeof r.muted === 'boolean') {
+    else if (!actionBusy && typeof r.muted === 'boolean' && r.muted !== cur.mute) {
       cur.mute = state.current.mute = state.applied.mute = r.muted; syncAll();
     }
+    if (atStart === state && !actionBusy && !$('.modal') && !previewTimer) {
+      if (typeof r.bypass === 'boolean' && r.bypass !== bypass && Date.now() - lastEdit > 1500) {
+        bypass = state.bypass = r.bypass;
+        syncAll();
+      }
+      if ('apoError' in r && state.apo.error !== r.apoError) {
+        state.apo.error = r.apoError;
+        renderStatus();
+      }
+      if (state.sound && typeof r.soundHeld === 'boolean' && state.sound.held !== r.soundHeld) {
+        state.sound.held = r.soundHeld;
+        renderSound();
+      }
+    }
     misses = 0; $('#offline').hidden = true;
-    if (state?.monitor && r.monitor) { Object.assign(state.monitor, r.monitor); renderMonitor(); }
+    if (!actionBusy && priorMonitor === monitorChange && state?.monitor && r.monitor) { Object.assign(state.monitor, r.monitor); renderMonitor(); }
     if (state?.hotkeys && typeof r.muteHotkey === 'string') { Object.assign(state.hotkeys, { mute: r.muteHotkey, ok: r.hotkeyOk, tray: r.tray }); renderHotkey(); }
     // Updated: pick it up, but only once two checks in a row saw the same new version. A page that is still
     // being written (a copy in progress) must not be loaded half-finished.
     const v = `${r.engine}|${r.page}`;
-    if (versions && v !== versions && !state?.dirty && recorder?.state !== 'recording') { if (v === newVersion) location.reload(); newVersion = v; }
+    if (versions && v !== versions && !state?.dirty && !actionBusy && !$('.modal') && !micOpening && !recorder && !stream && player.paused && !capturingHotkey && !document.activeElement?.matches('input,select,textarea')) { if (v === newVersion) location.reload(); newVersion = v; }
     else newVersion = null;
     versions = versions || v;
-  } catch { if (++misses >= 2) $('#offline').hidden = false; }
+  } catch { if (seq === pingSeq && ++misses >= 2) $('#offline').hidden = false; }
 }
 setInterval(ping, 3000);
 window.addEventListener('focus', () => { if (state && !drag && Date.now() - lastEdit >= 1500) ping(); });
 window.addEventListener('resize', () => { if (!raf) draw(); });
-window.addEventListener('beforeunload', (e) => { if (state?.dirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (state?.dirty || recorder?.state === 'recording') { e.preventDefault(); e.returnValue = ''; } });
 window.addEventListener('pagehide', () => { fetch('/api/closing', { method: 'POST', keepalive: true, headers: { 'X-Mic-Control': '1' } }).catch(() => {}); });
 
 $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload());

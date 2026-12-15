@@ -434,22 +434,35 @@ def guitar_lines(g, lib, plugin_dir):
     return lines + rack_lines(lib, g["rack"], plugin_dir)
 
 
-def guitar_latency_ms(s, lib):
-    """Delay the guitar's plugins add (what a player feels on top of the monitor itself)."""
-    if s["route"] != "guitar" or not s["enabled"]:
-        return 0.0
-    ids = [slot["plugin"] for slot in s["guitar"]["rack"] if slot["on"] and lib.usable(slot["plugin"])]
-    if s["limiter"]["on"]:
-        ids.append("loudmax")
+def rack_latency_ms(slots, lib, rate):
+    """Count each audible insert using the same quality setting as the rendered plugin."""
     total = 0.0
-    for slot in s["guitar"]["rack"]:
-        if slot["on"] and slot["plugin"] == "slickeq" and lib.usable("slickeq"):  # Quality changes latency
-            q = lib.plugins["slickeq"]["byname"].get("Quality")
-            pos = slot["values"].get("Quality", q["default"] if q else 0)
-            near = min(q["choices"], key=lambda c: abs(c["value"] - pos))["text"] if q else "Full"
-            total += {"Full": 3.81, "Eco": 0.33, "Live": 0.0}.get(near, 3.81)
-            ids.remove("slickeq")
-    return round(total + sum(lib.latency_ms(i) for i in ids if lib.usable(i)), 1)
+    for slot in slots:
+        pid = slot["plugin"]
+        if not slot["on"] or not lib.usable(pid):
+            continue
+        if pid == "slickeq":
+            quality = lib.plugins[pid]["byname"].get("Quality")
+            if quality and quality.get("choices"):
+                pos = slot["values"].get("Quality", quality["default"])
+                mode = min(quality["choices"], key=lambda c: abs(c["value"] - pos))["text"]
+                if mode == "Live":
+                    continue
+                if mode == "Eco":
+                    total += 16 / rate * 1000
+                    continue
+        total += lib.latency_ms(pid, rate)
+    return total
+
+
+def guitar_latency_ms(s, lib, rate=48000):
+    """Delay the guitar's plugins add on top of the monitor itself."""
+    if s["route"] != "guitar" or not s["enabled"] or s["guitar"]["mute"]:
+        return 0.0
+    total = rack_latency_ms(s["guitar"]["rack"], lib, rate)
+    if s["limiter"]["on"] and lib.usable("loudmax"):
+        total += lib.latency_ms("loudmax", rate)
+    return round(total, 1)
 
 
 def render(s, lib, pattern, plugin_dir, bypass=False):
@@ -501,10 +514,10 @@ def chain_latency_ms(s, lib, rate=48000):
         ids.append("nova")
     if s["comp"]["on"]:
         ids.append("kotelnikov")
-    ids += [slot["plugin"] for slot in s["rack"] if slot["on"]]
+    inserts = rack_latency_ms(s["rack"], lib, rate)
     if s["limiter"]["on"]:
         ids.append("loudmax")
-    return round(sum(lib.latency_ms(i, rate) for i in ids if lib.usable(i)), 1)
+    return round(inserts + sum(lib.latency_ms(i, rate) for i in ids if lib.usable(i)), 1)
 
 
 def builtin_presets(lib):
@@ -659,7 +672,7 @@ SOUND_VERSION = __import__("hashlib").sha1(json.dumps({k: m["stages"] for k, m i
 
 
 def sound_mode(raw):
-    return raw if raw in SOUND_MODES else "off"
+    return raw if isinstance(raw, str) and raw in SOUND_MODES else "off"
 
 
 def reacomp_norm(name, value):

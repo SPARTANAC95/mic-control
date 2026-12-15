@@ -51,6 +51,7 @@ PAGE_FILES = ("index.html", "soundboard.js", "soundboard.css")  # the window rel
 MIME = {".woff2": "font/woff2", ".ttf": "font/ttf", ".svg": "image/svg+xml", ".png": "image/png"}
 PLAYER_TITLE = "Sound Modes Player"
 PLAYER_HOLD = 15  # seconds the live sound mode stays paused after the player's last "still playing"
+LEVEL_HOLD = 20   # abandon an Auto level bypass if the window disappears during measurement
 
 HKLM = winreg.HKEY_LOCAL_MACHINE
 APO_KEY = r"SOFTWARE\EqualizerAPO"
@@ -107,7 +108,7 @@ def write_atomic(path, text, durable=False):
     # The temp name carries the process id: two engines (or a test copy) can never trip over each other's file.
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="\r\n") as f:
             f.write(text)
             if durable:
                 f.flush()
@@ -136,10 +137,11 @@ def load_settings():
         if not path.exists():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-            if not isinstance(data, dict):
+            text = path.read_text(encoding="utf-8-sig")
+            data = json.loads(text)
+            if not isinstance(data, dict) or not data:
                 raise ValueError("not a settings object")
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             if path == STATE_FILE:
                 broken = STATE_FILE.with_name(f"settings.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
                 try:
@@ -151,14 +153,20 @@ def load_settings():
                 log(f"the settings backup is unreadable too ({e}); starting fresh")
             continue
         if path == STATE_FILE:
-            try:
-                shutil.copyfile(STATE_FILE, backup)  # this one loads: it is the new last good copy
-            except OSError:
-                pass
+            if not backup.exists():
+                keep_backup(text)
             return data, False
         log("restored the settings from settings.backup.json")
         return data, True
     return {}, False
+
+
+def keep_backup(text):
+    """Keep a complete, recent recovery point even when the app runs for weeks between launches."""
+    try:
+        write_atomic(STATE_FILE.with_name("settings.backup.json"), text, durable=True)
+    except OSError as e:
+        log(f"couldn't refresh the settings backup: {e}")  # the primary save already succeeded
 
 
 def history_dir():
@@ -172,12 +180,14 @@ def keep_history():
     try:
         if today.exists() or not STATE_FILE.exists():
             return
-        json.loads(STATE_FILE.read_text(encoding="utf-8-sig"))  # only ever keep a file that loads
+        prior = json.loads(STATE_FILE.read_text(encoding="utf-8-sig"))
+        if not isinstance(prior, dict) or not prior:
+            return
         history_dir().mkdir(exist_ok=True)
         shutil.copyfile(STATE_FILE, today)
         for old in sorted(history_dir().glob("settings-????-??-??.json"))[:-HISTORY_DAYS]:
             old.unlink()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass  # a missing history copy must never stop a save
 
 
@@ -535,9 +545,13 @@ class TrayIcon:
     def keep(self):
         if self.alive() or self.gave_up or not TRAY_EXE.exists() or time.monotonic() < self.retry_at:
             return
+        if ctypes.windll.user32.GetSystemMetrics(0x2000):  # SM_SHUTTINGDOWN: Windows is ending this session
+            return  # do not race Windows by repeatedly recreating a tray process it just closed
         if self.proc is not None:
             # A tray icon that keeps dying is retried ever more slowly; one that ran fine for a while starts over.
-            self.failures = self.failures + 1 if time.monotonic() - self.started_at < 60 else 1
+            uptime = time.monotonic() - self.started_at
+            code = self.proc.poll()
+            self.failures = self.failures + 1 if uptime < 60 else 1
             self.proc = None
             if self.failures >= self.GIVE_UP_AFTER:
                 # e.g. the .NET runtime is missing: Windows shows a dialog on every start, so stop asking for one
@@ -546,7 +560,7 @@ class TrayIcon:
                     "(is the .NET 9 Desktop Runtime installed? run setup.bat)")
                 return
             self.retry_at = time.monotonic() + min(60, 2 ** self.failures)
-            log("tray icon exited, starting it again")
+            log(f"tray icon exited after {uptime:.1f} s (exit code {code}), retrying in {2 ** self.failures} s")
             return
         self.started_at = time.monotonic()
         try:
@@ -739,10 +753,10 @@ class MicControl:
         self.sound_crash = data.get("soundCrash") if isinstance(data.get("soundCrash"), str) else None
         self.last_sound_text = None
         self.outputs = []
-        self.hold_until = 0.0   # the player is playing: live sound mode paused (so nothing is processed twice)
-        self.held = False
+        self.player_holds = {}  # per-window expiry for pausing the live mode while a player is active
+        self.level_hold = None  # expiry and prior A/B state during an Auto level measurement
         self.bypass = False
-        self.error = None
+        self.mic_error = self.sound_error = self.config_error = None
         self.last_text = None   # what mic.txt holds now; identical writes are skipped
         self.last_write = -RELOAD_GAP
         self.flush_timer = None
@@ -760,6 +774,7 @@ class MicControl:
     def refresh_devices(self):
         self.devices = capture_devices()
         self.outputs = playback_devices()
+        previous = self.device_info
         if not self.device_id and self.devices:
             self.device_id = self.devices[0]["id"]  # first run: pick the Focusrite (sorted first)
         elif self.device_info and not self.device():
@@ -768,12 +783,18 @@ class MicControl:
             same = [d for d in self.devices if (d["name"], d["adapter"]) == (self.device_info["name"], self.device_info["adapter"])]
             if len(same) == 1:
                 self.device_id = same[0]["id"]
-                self.device_info = {k: same[0][k] for k in ("id", "name", "adapter", "rate")}
                 log(f"the saved microphone has a new Windows id; following it ({same[0]['name']}, {same[0]['adapter']})")
+        self.config_device()
+        if self.device_info != previous:
+            # A first plug-in or a renamed endpoint also changes the Device: selector in mic.txt.
+            # At cold start, leave the first write to adopt_existing() / startup().
+            if self.last_text is not None:
+                self.write_mic(now=True)
+            if self.last_text is not None or previous:
                 try:
                     self.save()
-                except OSError:
-                    pass  # followed for now; saved with the next change
+                except OSError as e:
+                    log(f"couldn't save the new microphone yet: {e}")
 
     def device(self):
         return next((d for d in self.devices if d["id"] == self.device_id), None)
@@ -787,6 +808,11 @@ class MicControl:
         return self.device_info
 
     # ----- Equalizer APO config ------------------------------------------
+    @property
+    def error(self):
+        # A successful mic write must not erase a failed sound-mode or config.txt write.
+        return self.mic_error or self.config_error or self.sound_error
+
     @property
     def mic_file(self):
         return self.config_dir / MIC_SUBDIR / "mic.txt" if self.config_dir else None
@@ -857,18 +883,18 @@ class MicControl:
             text = (self.config_dir / "config.txt").read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             return False
-        low = text.lower()
-        return INCLUDE_LINE.lower() in low and SOUND_INCLUDE_LINE.lower() in low
+        active = {line.strip().lower() for line in text.splitlines()}
+        return INCLUDE_LINE.lower() in active and SOUND_INCLUDE_LINE.lower() in active
 
     def hook(self):
         """Insert the managed blocks into config.txt, keeping everything else the user has."""
         if not self.config_dir:
             return
         cfg = self.config_dir / "config.txt"
-        text = cfg.read_text(encoding="utf-8-sig", errors="replace") if cfg.exists() else ""
+        bom, text = self.config_text(cfg)
         backup = self.config_dir / "config.txt.before-mic-control"
         if not backup.exists() and cfg.exists():
-            backup.write_text(text, encoding="utf-8")
+            shutil.copyfile(cfg, backup)
         body = self.own_lines(text)
         head = [f"{MARK_BEGIN}: keep the lines below off the mic >>>", "Stage: post-mix", f"{MARK_END} <<<"]
         tail = [f"{MARK_BEGIN}: mic chain >>>", "Device: all", "Stage: capture", INCLUDE_LINE, f"{MARK_END} <<<",
@@ -877,19 +903,33 @@ class MicControl:
         out = "\n".join(head) + "\n" + (body + "\n" if body else "") + "\n".join(tail) + "\n"
         if out == text:
             return  # already in place: writing it again would make Equalizer APO restart every plugin for nothing
-        write_atomic(cfg, out)
+        write_atomic(cfg, bom + out)
         log("hooked config.txt")
+
+    @staticmethod
+    def config_text(cfg):
+        """Preserve the user's UTF-8 signature and any legacy single-byte text in comments or paths."""
+        text = cfg.read_text(encoding="utf-8", errors="surrogateescape") if cfg.exists() else ""
+        if "\0" in text:
+            raise OSError("Unsupported config.txt encoding. Save it as UTF-8 before reconnecting.")
+        return ("\ufeff", text[1:]) if text.startswith("\ufeff") else ("", text)
 
     @staticmethod
     def own_lines(text):
         """config.txt without Mic Control's blocks: the lines the user (or Peace) put there."""
-        kept, skipping = [], False
+        kept, start = [], None
+        includes = {INCLUDE_LINE.lower(), SOUND_INCLUDE_LINE.lower()}
         for line in text.splitlines():
-            if line.startswith(MARK_BEGIN):
-                skipping = True
-            elif line.startswith(MARK_END):
-                skipping = False
-            elif not skipping:
+            marker = line.strip()
+            if marker.startswith(MARK_BEGIN + ":") and marker.endswith(">>>"):
+                start = len(kept)
+            elif marker == f"{MARK_END} <<<":
+                # Keep user EQ even inside a damaged block. Only strip our routing lines when
+                # the block is complete. An orphaned include must not survive Disconnect.
+                if start is not None:
+                    kept[start:] = [s for s in kept[start:] if s.strip() not in ("Device: all", "Stage: capture", "Stage: post-mix")]
+                start = None
+            elif marker.lower() not in includes:
                 kept.append(line)
         return "\n".join(kept).strip("\n")
 
@@ -899,12 +939,37 @@ class MicControl:
         if not self.config_dir:
             return
         cfg = self.config_dir / "config.txt"
-        text = cfg.read_text(encoding="utf-8-sig", errors="replace") if cfg.exists() else ""
+        bom, text = self.config_text(cfg)
         body = self.own_lines(text)
         out = body + "\n" if body else ""
         if out != text:
-            write_atomic(cfg, out)
+            write_atomic(cfg, bom + out)
             log("disconnected from Equalizer APO: config.txt no longer pulls in Mic Control")
+
+    def set_detached(self, detached):
+        """A failed disconnect must not disable self-repair, or vice versa."""
+        if not self.config_dir:
+            raise ValueError("Equalizer APO is not installed.")
+        if detached:
+            self.unhook()
+        else:
+            # Have both chains ready before reconnecting the user's config to them.
+            self.install_plugins()
+            self.install_sound_plugins()
+            self.last_text = self.last_sound_text = None
+            self.adopt_existing()
+            self.write_mic(now=True)
+            self.write_sound()
+            if self.mic_error or self.sound_error:
+                raise ValueError(self.mic_error or self.sound_error)
+            self.hook()
+        self.config_error = None
+        try:
+            self.save_changes(detached=detached)
+        except OSError:
+            if self.detached != detached:
+                self.unhook() if self.detached else self.hook()
+            raise
 
     def adopt_existing(self):
         """Starting the app must not interrupt the sound. Every write makes Equalizer APO restart all plugins
@@ -933,14 +998,14 @@ class MicControl:
         writes are skipped and changes closer together than RELOAD_GAP are merged into one trailing
         write. `now` skips the wait: mutes, closing, repairs."""
         if not self.mic_file:
-            self.error = "Equalizer APO is not installed."
+            self.mic_error = "Equalizer APO is not installed."
             return
         try:
             text = chain.render(self.current, self.lib, device_pattern(self.config_device()), self.plugin_dir, self.bypass)
             while self.lib.failures:
                 log("plugin state failed, using its defaults: " + self.lib.failures.pop())
             if text == self.last_text and self.mic_file.exists():
-                self.error = None
+                self.mic_error = None
                 return
             wait = self.last_write + RELOAD_GAP - time.monotonic()
             if wait > 0 and not now:
@@ -952,10 +1017,10 @@ class MicControl:
             self.mic_file.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(self.mic_file, text)
             self.last_text, self.last_write = text, time.monotonic()
-            self.error = None
+            self.mic_error = None
         except Exception as e:  # noqa: BLE001 - surface any failure in the app instead of dying
-            self.error = f"Couldn't write the mic config: {e}"
-            log(self.error + "\n" + traceback.format_exc())
+            self.mic_error = f"Couldn't write the mic config: {e}"
+            log(self.mic_error + "\n" + traceback.format_exc())
 
     def write_sound(self):
         """Write sound.txt for the current Sound mode (identical writes skipped: each one reloads every plugin)."""
@@ -966,6 +1031,7 @@ class MicControl:
             while self.lib.failures:
                 log("plugin state failed, using its defaults: " + self.lib.failures.pop())
             if text == self.last_sound_text and self.sound_file.exists():
+                self.sound_error = None
                 return
             wait = self.last_write + RELOAD_GAP - time.monotonic()
             if wait > 0:
@@ -973,29 +1039,58 @@ class MicControl:
             self.sound_file.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(self.sound_file, text)
             self.last_sound_text, self.last_write = text, time.monotonic()
+            self.sound_error = None
         except Exception as e:  # noqa: BLE001 - surface any failure in the app instead of dying
-            self.error = f"Couldn't write the sound mode: {e}"
-            log(self.error + "\n" + traceback.format_exc())
+            self.sound_error = f"Couldn't write the sound mode: {e}"
+            log(self.sound_error + "\n" + traceback.format_exc())
 
-    def hold_sound(self, on):
+    @property
+    def held(self):
+        return bool(self.player_holds)
+
+    def hold_sound(self, on, session="legacy"):
         """While the player plays, the live sound mode pauses: the player's versions are already processed."""
-        self.hold_until = time.monotonic() + PLAYER_HOLD if on else 0.0
-        if bool(on) != self.held:
-            self.held = bool(on)
+        if not isinstance(session, str) or not 1 <= len(session) <= 100:
+            raise ValueError("Invalid player session.")
+        was_held = self.held
+        if on:
+            self.player_holds[session] = time.monotonic() + PLAYER_HOLD
+        else:
+            self.player_holds.pop(session, None)
+        if was_held != self.held or self.sound_error:
             self.write_sound()
+            if self.sound_error:
+                if on:
+                    self.player_holds.pop(session, None)
+                raise ValueError(self.sound_error)
 
     def check_hold(self):
-        if self.held and time.monotonic() > self.hold_until:
-            self.held = False
-            self.write_sound()
+        now = time.monotonic()
+        if self.held:
+            self.player_holds = {k: t for k, t in self.player_holds.items() if t > now}
+            if not self.held:
+                self.write_sound()
+        if self.level_hold and now >= self.level_hold[0]:
+            self.bypass, self.level_hold = self.level_hold[1], None
+            self.write_mic(now=True)
 
-    def set_sound(self, mode):
+    def set_sound(self, mode, *, crash=False):
         mode = chain.sound_mode(mode)
-        if mode != self.sound:
-            log(f"sound mode {self.sound} -> {mode}")
+        previous = self.sound
         self.sound = mode
         self.write_sound()
-        self.save()
+        if self.sound_error and not crash:
+            self.sound = previous
+            raise ValueError(self.sound_error)
+        try:
+            self.save()
+        except OSError:
+            if not crash:  # never re-enable a plugin that crashed the audio service
+                self.sound = previous
+                self.write_sound()
+            raise
+        if mode != previous:
+            log(f"sound mode {previous} -> {mode}")
 
     def find_crashes(self):
         """New crashes of the Windows audio service. Reading the Windows log can take a moment, so this runs
@@ -1020,7 +1115,7 @@ class MicControl:
             if module.lower() in {f.lower() for f in chain.SOUND_FILES.values()}:
                 log(f"Windows audio crashed in {module} (Sound modes); switching the sound mode off")
                 self.sound_crash = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
-                self.set_sound("off")
+                self.set_sound("off", crash=True)
                 continue
             pid = self.lib.pid_for_file(module)
             log(f"Windows audio crashed in {module} at {time.strftime('%H:%M:%S', time.localtime(when))}"
@@ -1056,15 +1151,16 @@ class MicControl:
                 self.last_sound_text = None
             if not self.sound_file.exists():
                 self.last_sound_text = None
-            if self.last_sound_text is None:
+            if self.last_sound_text is None or self.sound_error:
                 self.write_sound()
             if not self.mic_file.exists():
                 self.last_text = None
-            if self.last_text is None:
+            if self.last_text is None or self.mic_error:
                 self.write_mic(now=True)
+            self.config_error = None
         except OSError as e:
-            self.error = f"Couldn't repair Equalizer APO's config: {e}"
-            log(self.error)
+            self.config_error = f"Couldn't repair Equalizer APO's config: {e}"
+            log(self.config_error)
 
     def save(self):
         data = {"applied": self.applied, "presets": self.presets, "guitarPresets": self.guitar_presets,
@@ -1072,7 +1168,21 @@ class MicControl:
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
                 "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached}
         keep_history()
-        write_atomic(STATE_FILE, json.dumps(data, indent=1), durable=True)
+        text = json.dumps(data, indent=1)
+        write_atomic(STATE_FILE, text, durable=True)
+        keep_backup(text)
+
+    def save_changes(self, **changes):
+        """Commit settings together. A refused change must not sneak into a later unrelated save."""
+        previous = {name: getattr(self, name) for name in changes}
+        for name, value in changes.items():
+            setattr(self, name, value)
+        try:
+            self.save()
+        except OSError:
+            for name, value in previous.items():
+                setattr(self, name, value)
+            raise
 
     def export(self):
         """Everything worth keeping, as one file the user can save and restore (also on another PC)."""
@@ -1098,7 +1208,7 @@ class MicControl:
                 stores[key][name] = (chain.sanitize({"route": "guitar", "guitar": settings}, self.lib)["guitar"] if key == "guitarPresets"
                                      else chain.sanitize(settings, self.lib))
                 count += 1
-        self.presets, self.guitar_presets = stores["presets"], stores["guitarPresets"]
+        previous = self.current, self.bypass, self.level_hold
         if isinstance(data.get("applied"), dict):
             new = chain.sanitize(data["applied"], self.lib)
             # the switches that act like hardware stay as they are (see /api/mixer)
@@ -1106,9 +1216,18 @@ class MicControl:
             new["guitar"]["mute"], new["guitar"]["on"] = self.current["guitar"]["mute"], self.current["route"] == "guitar"
             if new["route"] != "guitar" and data["applied"].get("route") in ("in1", "in2", "mix", "stereo"):
                 new["route"] = data["applied"]["route"]
-            self.current, self.bypass = new, False
+            self.current, self.bypass, self.level_hold = new, False, None
             self.write_mic(now=True)
-        self.save()
+            if self.config_dir and self.mic_error:  # restoring saved presets also works before APO is installed
+                self.current, self.bypass, self.level_hold = previous
+                raise ValueError(self.mic_error)
+        try:
+            self.save_changes(presets=stores["presets"], guitar_presets=stores["guitarPresets"])
+        except OSError:
+            if self.current is not previous[0]:
+                self.current, self.bypass, self.level_hold = previous
+                self.write_mic(now=True)
+            raise
         return count
 
     def sweep_temp_files(self):
@@ -1117,7 +1236,7 @@ class MicControl:
         for folder in folders:
             try:
                 for f in folder.glob("*.tmp"):
-                    if re.fullmatch(r"(settings\.json|mic\.txt|sound\.txt|config\.txt)(\.\d+)?\.tmp", f.name) \
+                    if re.fullmatch(r"(settings(?:\.backup)?\.json|mic\.txt|sound\.txt|config\.txt)(\.\d+)?\.tmp", f.name) \
                             and time.time() - f.stat().st_mtime > 60:
                         f.unlink()
             except OSError:
@@ -1134,8 +1253,8 @@ class MicControl:
                     self.install_sound_plugins()
                     self.unhook() if self.detached else self.hook()
                 except OSError as e:
-                    self.error = f"Couldn't update Equalizer APO's config folder: {e}"
-                    log(self.error)
+                    self.config_error = f"Couldn't update Equalizer APO's config folder: {e}"
+                    log(self.config_error)
             self.adopt_existing()
             self.write_mic(now=True)
             self.write_sound()
@@ -1144,11 +1263,17 @@ class MicControl:
     def finalize(self):
         """Drop any preview that was never applied."""
         with self.lock:
-            if self.current != self.applied or self.bypass:
+            if self.flush_timer:
+                self.flush_timer.cancel()
+                self.flush_timer = None
+            if self.current != self.applied or self.bypass or self.mic_error:
                 self.current = copy.deepcopy(self.applied)
-                self.bypass = False
+                self.bypass, self.level_hold = False, None
                 self.write_mic(now=True)
                 log("reverted unapplied preview on exit")
+            if self.held or self.sound_error:
+                self.player_holds.clear()
+                self.write_sound()
 
     # ----- API -------------------------------------------------------------
     def snapshot(self, refresh=False):
@@ -1185,7 +1310,7 @@ class MicControl:
             "dirty": self.current != self.applied,
             "bypass": self.bypass,
             "latency": 0 if self.bypass else chain.chain_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
-            "guitarLatency": 0 if self.bypass else chain.guitar_latency_ms(self.current, self.lib),
+            "guitarLatency": 0 if self.bypass else chain.guitar_latency_ms(self.current, self.lib, (dev or {}).get("rate") or 48000),
             "monitor": self.monitor.public(),
             "autostart": autostart_enabled(),
             "crashGuard": [{"id": pid, "name": self.lib.plugins[pid]["name"], "when": when} for pid, when in self.crashed.items()],
@@ -1227,35 +1352,45 @@ class MicControl:
                     new["route"] = self.current["route"]
                 new["guitar"]["on"] = new["route"] == "guitar"
                 self.current = new
-                self.bypass = False
+                self.bypass, self.level_hold = False, None
                 self.write_mic()
-                return {"dirty": self.current != self.applied, "error": self.error,
+                return {"dirty": self.current != self.applied, "error": self.mic_error or self.config_error,
                         "latency": chain.chain_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000),
-                        "guitarLatency": chain.guitar_latency_ms(self.current, self.lib)}
+                        "guitarLatency": chain.guitar_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000)}
             if path == "/api/apply":
-                self.bypass = False
+                self.bypass, self.level_hold = False, None
                 self.write_mic(now=True)
-                if self.error:
-                    raise ValueError(self.error)
-                previous = self.applied
-                self.applied = copy.deepcopy(self.current)
-                try:
-                    self.save()
-                except OSError:
-                    self.applied = previous
-                    raise
-            elif path == "/api/revert":
-                self.current = copy.deepcopy(self.applied)
-                self.bypass = False
-                self.write_mic()
-            elif path == "/api/bypass":
-                self.bypass = bool(body.get("on"))
-                self.write_mic()
+                if self.mic_error or self.config_error:
+                    raise ValueError(self.mic_error or self.config_error)
+                self.save_changes(applied=copy.deepcopy(self.current))
+            elif path in ("/api/revert", "/api/bypass"):
+                before = self.current, self.bypass, self.level_hold
+                if path == "/api/revert":
+                    self.current = copy.deepcopy(self.applied)
+                    self.bypass, self.level_hold = False, None
+                else:
+                    if not isinstance(body.get("on"), bool):
+                        raise ValueError("Choose whether to bypass the effects.")
+                    if body["on"] and body.get("autoLevel") is True:
+                        previous = self.level_hold[1] if self.level_hold else self.bypass
+                        self.level_hold = time.monotonic() + LEVEL_HOLD, previous
+                    else:
+                        self.level_hold = None
+                    self.bypass = body["on"]
+                self.write_mic(now=True)
+                if self.mic_error:
+                    self.current, self.bypass, self.level_hold = before
+                    raise ValueError(self.mic_error)
             elif path == "/api/mixer":
                 # Mute buttons and the guitar switch act like hardware switches: live and saved at once,
                 # in both the previewed and the applied sound, without touching other unapplied edits.
                 if body.get("micMute") == "toggle":  # the global shortcut: flips whatever it is right now
                     body = dict(body, micMute=not self.current["mute"])
+                switches = {"micMute", "guitarMute", "guitarOn"}.intersection(body)
+                if not switches or not all(isinstance(body[k], bool) for k in switches):
+                    raise ValueError("Choose a mute or guitar switch and set it on or off.")
+                previous = self.current, self.applied
+                self.current, self.applied = copy.deepcopy(previous)
                 for s in (self.current, self.applied):
                     if "micMute" in body:
                         s["mute"] = bool(body["micMute"])
@@ -1266,73 +1401,102 @@ class MicControl:
                         s["guitar"]["on"] = on
                         s["route"] = "guitar" if on else "in1"
                 self.write_mic(now=True)
-                self.save()
+                if self.mic_error:
+                    self.current, self.applied = previous
+                    raise ValueError(self.mic_error)
+                try:
+                    self.save()
+                except OSError as e:
+                    # Never unmute a successfully muted channel because saving failed. Roll
+                    # everything else (including an attempted unmute) back to the prior route.
+                    live = self.current, self.applied
+                    self.current, self.applied = copy.deepcopy(previous)
+                    for state in (self.current, self.applied):
+                        if body.get("micMute"):
+                            state["mute"] = True
+                        if body.get("guitarMute"):
+                            state["guitar"]["mute"] = True
+                    self.write_mic(now=True)
+                    if self.mic_error:
+                        self.current, self.applied = live
+                        raise ValueError(f"Check your mic. The live switch couldn't be saved or reversed: {e}") from e
+                    if body.get("micMute") or body.get("guitarMute"):
+                        raise ValueError(f"Muted live but couldn't save the change: {e}") from e
+                    raise
             elif path == "/api/device":
                 self.refresh_devices()
                 if any(d["id"] == body.get("id") for d in self.devices):
+                    previous = self.device_id, self.device_info
                     self.device_id = body["id"]
-                    self.write_mic()
-                    self.save()
+                    self.write_mic(now=True)
+                    if self.mic_error:
+                        self.device_id, self.device_info = previous
+                        raise ValueError(self.mic_error)
+                    try:
+                        self.save()
+                    except OSError:
+                        self.device_id, self.device_info = previous
+                        self.write_mic(now=True)
+                        raise
                     self.monitor.sync(self.device_id)
                 else:
                     raise ValueError("That microphone is no longer connected. Choose another input.")
             elif path == "/api/monitor":
                 m = self.monitor
-                if "output" in body:
-                    m.output = str(body["output"] or "default")[:200]
-                if body.get("mode") in MONITOR_MODES:
-                    m.mode = body["mode"]
-                if "volume" in body:
-                    m.set_volume(body["volume"])
+                # The watchdog can also call sync(). Keep the old live route until the save succeeds.
+                with m.lock:
+                    previous = m.settings()
+                    if "output" in body:
+                        m.output = str(body["output"] or "default")[:200]
+                    if body.get("mode") in MONITOR_MODES:
+                        m.mode = body["mode"]
+                    if "volume" in body:
+                        m.volume = clamp_volume(body["volume"], m.volume)
+                    if m.settings() != previous:
+                        try:
+                            self.save()
+                        except OSError:
+                            m.output, m.mode, m.volume = previous["output"], previous["mode"], previous["volume"]
+                            raise
+                if m.volume != previous["volume"]:
+                    m.set_volume(m.volume)
                 if "on" in body:
                     m.on = bool(body["on"])
                     m.failures, m.retry_at, m.error = 0, 0, None
                 m.sync(self.device_id)
-                if any(k in body for k in ("output", "mode", "volume")):
-                    self.save()
                 return {"monitor": m.public()}
-            elif path == "/api/presets/save":
-                if not isinstance(body.get("settings"), dict):
-                    raise ValueError("Settings must be an object.")
-                name = str(body.get("name", "")).strip()[:40]
+            elif path in ("/api/presets/save", "/api/presets/delete", "/api/presets/rename"):
                 guitar = body.get("kind") == "guitar"
-                if not name or name in (self.builtin_guitar if guitar else self.builtin):
+                store = dict(self.guitar_presets if guitar else self.presets)
+                builtin = self.builtin_guitar if guitar else self.builtin
+                name = body.get("name")
+                if not isinstance(name, str) or not name.strip():
                     raise ValueError("Pick a different preset name.")
-                store = self.guitar_presets if guitar else self.presets
-                if name not in store and len(store) >= MAX_PRESETS:
-                    raise ValueError("That's a lot of presets. Delete a few first.")
-                settings = chain.sanitize(body.get("settings"), self.lib)
-                store[name] = settings["guitar"] if guitar else settings
-                self.save()
-            elif path == "/api/presets/delete":
-                (self.guitar_presets if body.get("kind") == "guitar" else self.presets).pop(str(body.get("name", "")), None)
-                self.save()
-            elif path == "/api/presets/rename":
-                guitar = body.get("kind") == "guitar"
-                store = self.guitar_presets if guitar else self.presets
-                old, new = str(body.get("name", "")), str(body.get("to", "")).strip()[:40]
-                if old not in store:
-                    raise ValueError("That preset is gone.")
-                if not new or (new != old and (new in store or new in (self.builtin_guitar if guitar else self.builtin))):
-                    raise ValueError("Pick a different preset name.")
-                if new != old:
-                    renamed = {(new if k == old else k): v for k, v in store.items()}
-                    previous = store.copy()
-                    store.clear()
-                    store.update(renamed)
-                    try:
-                        self.save()
-                    except OSError:
-                        store.clear()
-                        store.update(previous)
-                        raise
+                if path == "/api/presets/save":
+                    if not isinstance(body.get("settings"), dict):
+                        raise ValueError("Settings must be an object.")
+                    name = name.strip()[:40]
+                    if name in builtin:
+                        raise ValueError("Pick a different preset name.")
+                    if name not in store and len(store) >= MAX_PRESETS:
+                        raise ValueError("That's a lot of presets. Delete a few first.")
+                    settings = chain.sanitize(body["settings"], self.lib)
+                    store[name] = settings["guitar"] if guitar else settings
+                elif path == "/api/presets/delete":
+                    store.pop(name, None)
+                else:
+                    new = body["to"].strip()[:40] if isinstance(body.get("to"), str) else ""
+                    if name not in store:
+                        raise ValueError("That preset is gone.")
+                    if not new or (new != name and (new in store or new in builtin)):
+                        raise ValueError("Pick a different preset name.")
+                    store = {(new if k == name else k): v for k, v in store.items()}
+                if guitar:
+                    self.save_changes(guitar_presets=store)
+                else:
+                    self.save_changes(presets=store)
             elif path == "/api/restore":
-                previous = (self.presets, self.guitar_presets, self.current, self.bypass)
-                try:
-                    count = self.restore(body.get("data"))
-                except (OSError, ValueError):
-                    self.presets, self.guitar_presets, self.current, self.bypass = previous
-                    raise
+                count = self.restore(body.get("data"))
                 return dict(self.snapshot(), restored=count)
             elif path == "/api/hotkey":
                 raw = body.get("mute")
@@ -1342,8 +1506,7 @@ class MicControl:
                 if combo and re.fullmatch(r"ctrl\+alt\+[0-9]", combo):
                     raise ValueError("Ctrl + Alt + 0-9 belong to the soundboard. Pick another shortcut.")
                 if combo != self.mute_hotkey:
-                    self.mute_hotkey, self.hotkey_ok = combo, None
-                    self.save()
+                    self.save_changes(mute_hotkey=combo, hotkey_ok=None)
             elif path == "/api/hotkey/status":  # the tray icon reports whether Windows gave it the shortcut
                 if body.get("combo") == self.mute_hotkey and isinstance(body.get("ok"), bool):
                     self.hotkey_ok = body["ok"]
@@ -1352,24 +1515,11 @@ class MicControl:
                 level = clean_level(body)
                 if level is None:
                     raise ValueError("Incomplete level measurement.")
-                self.level = level
-                self.save()
+                self.save_changes(level=level)
             elif path == "/api/notice/clear":
                 self.notice = None
-            elif path == "/api/hook":
-                self.detached = False
-                self.hook()
-                self.install_plugins()
-                self.install_sound_plugins()
-                self.write_mic(now=True)
-                self.last_sound_text = None
-                self.write_sound()
-                self.save()
-            elif path == "/api/detach":
-                self.detached = True
-                self.unhook()
-                self.save()
-                log("disconnected on request; Reconnect in Settings switches everything back on")
+            elif path in ("/api/hook", "/api/detach"):
+                self.set_detached(path == "/api/detach")
             elif path == "/api/open-backups":
                 history_dir().mkdir(exist_ok=True)
                 os.startfile(str(history_dir()))
@@ -1382,7 +1532,7 @@ class MicControl:
             elif path == "/api/open-sound-settings":
                 subprocess.Popen(["control.exe", "mmsys.cpl,,1"])  # Sound panel, Recording tab
             elif path == "/api/closing":
-                self.closing_at = time.time()
+                self.closing_at = time.monotonic()
                 return {"ok": True}
             elif path == "/api/restart":
                 self.restart_requested = True
@@ -1396,20 +1546,19 @@ class MicControl:
                     self.save()
                     log(f"{pid} turned back on")
             elif path == "/api/sound":
-                if body.get("mode") not in chain.SOUND_MODES:
+                if not isinstance(body.get("mode"), str) or body["mode"] not in chain.SOUND_MODES:
                     raise ValueError("Unknown sound mode.")
                 self.set_sound(body["mode"])
-                if self.error:
-                    raise ValueError(self.error)
             elif path == "/api/player/listen":
-                self.hold_sound(bool(body.get("on")))
+                if not isinstance(body.get("on"), bool):
+                    raise ValueError("Choose whether to pause live sound modes.")
+                self.hold_sound(body["on"], body.get("session", "legacy"))
                 return {"held": self.held, "mode": self.sound}
             elif path == "/api/open-player":
                 threading.Thread(target=lambda: show_existing_window(PLAYER_TITLE) or open_window("player"), daemon=True).start()
                 return {"ok": True}
             elif path == "/api/sound/clear-crash":
-                self.sound_crash = None
-                self.save()
+                self.save_changes(sound_crash=None)
             elif path == "/api/quit":
                 self.quit_requested = True
                 return {"ok": True}
@@ -1469,11 +1618,12 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype = PAGES[path]
             return self._send(200, (APP_DIR / name).read_bytes(), ctype)
         if path == "/api/ping":
-            app.last_ping = time.time()
+            app.last_ping = time.monotonic()
             # the window reloads itself when either version changes
             m = app.monitor.public()
             return self._send(200, {"ok": True, "engine": app.engine_version, "page": page_version(),
                                     "muted": bool(app.current["mute"]), "tray": tray.alive(), "soundMode": app.sound, "soundHeld": app.held,
+                                    "apoError": app.error, "bypass": app.bypass,
                                     "muteHotkey": app.mute_hotkey, "hotkeyOk": app.hotkey_ok,
                                     "monitor": {k: m[k] for k in ("on", "running", "status", "error")}})
         if path == "/api/state":
@@ -1636,11 +1786,11 @@ def watchdog():
     code when it has been updated - once its files have settled and it has shown that it starts, right away
     if nothing is unapplied, otherwise when asked."""
     global restart_after_shutdown
-    last_tick, ticks, problems = time.time(), 0, 0
+    last_tick, ticks, problems = time.monotonic(), 0, 0
     updates = UpdateWatch(app.engine_version)
     while True:
         time.sleep(1)
-        now = time.time()
+        now = time.monotonic()
         ticks += 1
         if now - last_tick > 10 and app.last_ping:
             app.last_ping = now  # the PC slept: give the window time to wake up and ping again
@@ -1651,11 +1801,12 @@ def watchdog():
             return
         restart = False
         try:
-            # with the tray icon running, a closed window just means "in the tray": keep going
-            closed = app.closing_at and now - app.closing_at > 4 and (app.last_ping or 0) < app.closing_at and not tray.alive()
-            silent = app.last_ping and now - app.last_ping > 180 and not tray.alive()
             if use_tray:
                 tray.keep()
+            # Don't exit while a replacement tray icon is starting or a player window is listening.
+            background = tray.alive() or (use_tray and not tray.problem() and tray.failures > 0) or app.held
+            closed = app.closing_at and now - app.closing_at > 4 and (app.last_ping or 0) < app.closing_at and not background
+            silent = app.last_ping and now - app.last_ping > 180 and not background
             app.monitor.sync(app.device_id)
             # reading the Windows crash log can take a moment: do it before taking the settings lock
             crashes = app.find_crashes() if ticks % CRASH_CHECK_EVERY == 0 else []
@@ -1668,18 +1819,23 @@ def watchdog():
                     if crashes:
                         app.check_crashes(crashes)
                     app.check_hold()
-                    candidate = updates.ready(current_engine_version(), time.monotonic())
-                    restart = app.restart_requested or bool(candidate and app.current == app.applied and not app.bypass)
+                    version = current_engine_version()
+                    candidate = updates.ready(version, time.monotonic())
+                    restart = app.restart_requested or bool(candidate and app.current == app.applied and not app.bypass and not app.held)
                 finally:
                     app.lock.release()
             if restart:  # outside the lock: the check takes a few seconds
                 problem = preflight()
                 if problem:
                     log(f"the updated code on disk doesn't start, so the running engine stays: {problem}")
-                    updates.reject(current_engine_version())
+                    updates.reject(version)
                     app.update_problem, app.restart_requested, restart = problem, False, False
                 else:
                     app.update_problem = None
+                    # During preflight another app window can start editing, or the update can change again.
+                    with app.lock:
+                        restart = (not app.quit_requested and current_engine_version() == version
+                                   and (app.restart_requested or (app.current == app.applied and not app.bypass and not app.held)))
         except Exception:  # noqa: BLE001 - the watchdog must outlive anything: it repairs, restarts and quits
             problems += 1
             if problems <= 5 or problems % 300 == 0:  # the same failure every second must not flood the log

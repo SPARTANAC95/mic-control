@@ -210,6 +210,82 @@ class LibraryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.board.handle('update', {'id':clip['id'], **patch_data})
 
+    def test_pending_recording_reserves_a_slot_through_save_and_reload(self):
+        board = self.board
+        # Generate unique metadata using one short fixture instead of 99 live imports.
+        clip = self.add()
+        board.clips = [dict(clip, id=str(n)) for n in range(soundboard.MAX_CLIPS - 1)]
+        board.record_id = 'pending'
+        (board.root / 'pending.wav').write_bytes(tone())
+        with self.assertRaisesRegex(ValueError, 'limit'):
+            board.add_file('extra.wav', tone())
+        with self.assertRaisesRegex(ValueError, 'limit'):
+            board.handle('starter-pack', {})
+        result = board.handle('record-stop', {})
+        self.assertEqual(len(result['clips']), soundboard.MAX_CLIPS)
+        self.assertFalse(result['pendingRecording'])
+        reopened = soundboard.Soundboard(APP, self.tmp.name)
+        self.assertEqual(len(reopened.clips), soundboard.MAX_CLIPS)
+        self.assertEqual(reopened.clips[-1]['id'], 'pending')
+        with self.assertRaisesRegex(ValueError, 'limit'):
+            reopened.add_file('extra.wav', tone())
+        # Also recover a file produced before this fix, with one extra capture.
+        board.clips.append(dict(clip, id='overflow'))
+        board.save()
+        legacy = soundboard.Soundboard(APP, self.tmp.name)
+        self.assertEqual(len(legacy.clips), soundboard.MAX_CLIPS + 1)
+        with self.assertRaisesRegex(ValueError, 'limit'):
+            legacy.add_file('extra.wav', tone())
+
+    def test_pack_import_preflights_capacity_and_rolls_back_all_files(self):
+        board = self.board
+        with patch.object(soundboard, 'MAX_CLIPS', 5):
+            with self.assertRaisesRegex(ValueError, 'limit'):
+                board.handle('starter-pack', {})
+        self.assertEqual(list(board.root.iterdir()), [])
+        with patch.object(soundboard, 'starter_audio', return_value=tone()), \
+                patch.object(board, 'save', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                board.handle('starter-pack', {})
+        self.assertEqual(board.clips, [])
+        self.assertEqual(list(board.root.iterdir()), [])
+
+    def test_minimum_trim_and_blank_name_have_stable_values(self):
+        clip = self.add()
+        self.board.handle('update', dict(id=clip['id'], name='   ', start=.28, end=.29))
+        restored = soundboard.Soundboard(APP, self.tmp.name)
+        self.assertEqual(len(restored.clips), 1)
+        self.assertEqual(restored.clips[0]['name'], 'Clip')
+        self.assertEqual(restored.clips[0]['end'], .29)
+        with self.assertRaisesRegex(ValueError, '0.01 seconds'):
+            self.board.handle('update', dict(id=clip['id'], start=.28, end=.289))
+
+    def test_mic_effects_follow_clip_and_reset_on_removal_or_disconnect(self):
+        board = self.board
+        clip = self.add()
+        live = dict(route=True, mic=True)
+        with patch.object(board, 'call', return_value=live) as call:
+            result = board.handle('micfx', {'id': clip['id']})
+            self.assertEqual(result['micFxId'], clip['id'])
+            self.assertEqual(board.snapshot()['micFxId'], clip['id'])
+            board.handle('update', {'id': clip['id'], 'fx': {'pitch': -5}})
+            call.assert_any_call('micfx', fx=soundboard.effects({'pitch': -5}))
+            live['route'] = False
+            self.assertIsNone(board.snapshot()['micFxId'])
+            with self.assertRaisesRegex(ValueError, 'microphone'):
+                board.handle('micfx', {'id': clip['id']})
+            live['route'] = True
+            board.handle('micfx', {'id': clip['id']})
+            removed = board.handle('remove', {'id': clip['id']})
+            call.assert_any_call('micfx', fx=soundboard.effects({'volume': 1}))
+            self.assertIsNone(removed['micFxId'])
+
+    def test_invalid_preview_flag_never_sends_to_chat(self):
+        with patch.object(self.board, 'call') as call:
+            with self.assertRaisesRegex(ValueError, 'preview'):
+                self.board.handle('play', {'id': 'a', 'preview': 'true'})
+            call.assert_not_called()
+
     def test_hung_window_reveal_cannot_block_audio_settings(self):
         entered,release=threading.Event(),threading.Event()
         fake=SimpleNamespace(lock=threading.Lock())

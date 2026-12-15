@@ -14,6 +14,7 @@ import wave
 from array import array
 
 MAX_UPLOAD = 25 * 1024 * 1024
+MAX_CLIPS = 100
 EXTENSIONS = {'.wav', '.mp3', '.m4a', '.aac', '.flac', '.aiff', '.aif', '.wma'}
 DEFAULT_FX = dict(volume=.7, pitch=0, robot=0, echo=0, reverb=0, drive=0, telephone=False)
 
@@ -94,6 +95,7 @@ class Soundboard:
         self.listen = False
         self.listen_output = ''
         self.record_id = None
+        self.mic_fx_id = None  # Only live while the native microphone route is active.
         self.devices = dict(inputs=[], outputs=[])
         self.devices_at = 0
         self.notice = None  # shown once in the window after a recovery
@@ -101,7 +103,9 @@ class Soundboard:
 
     def parse(self, data):
         """(clips, hotkeys, listen, listen output) from library metadata, or an exception when it isn't valid."""
-        if not isinstance(data, dict) or not isinstance(data.get('clips'), list) or len(data['clips']) > 100:
+        # Older versions could add one pending capture to an already full board.
+        # Keep it accessible so the user can remove a pad without losing the rest.
+        if not isinstance(data, dict) or not isinstance(data.get('clips'), list) or len(data['clips']) > MAX_CLIPS + 1:
             raise ValueError('Invalid library metadata')
         listen_output = data.get('listenOutput', '')
         clips = []
@@ -109,8 +113,10 @@ class Soundboard:
             if not isinstance(clip, dict):
                 raise ValueError('Invalid clip metadata')
             name = clip['file']
-            if not isinstance(name, str) or not isinstance(clip.get('id'), str):
+            if not isinstance(name, str) or not isinstance(clip.get('id'), str) or not clip['id']:
                 raise ValueError('Invalid clip identity')
+            if any(c['id'] == clip['id'] for c in clips):
+                raise ValueError('Duplicate clip identity')
             if number(clip['duration'], .01, 120) != clip['duration']:
                 raise ValueError('Invalid clip duration')
             if Path(name).name != name or '/' in name or '\\' in name:
@@ -129,9 +135,9 @@ class Soundboard:
                 continue
             try:
                 self.clips, self.hotkeys, self.listen, self.listen_output = self.parse(json.loads(path.read_text('utf-8-sig')))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
                 if path == self.meta:
-                    broken = self.meta.with_name(f"library.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
+                    broken = self.meta.with_name(f"library.broken-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.json")
                     try:
                         os.replace(self.meta, broken)  # out of the way, so the next save can't overwrite it
                     except OSError:
@@ -163,6 +169,7 @@ class Soundboard:
             return
         if not self.exe.exists():
             raise ValueError('Soundboard helper is missing. Build soundboard/Soundboard.csproj first.')
+        self.mic_fx_id = None
         self.responses = queue.Queue()
         self.proc = subprocess.Popen([str(self.exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding='utf-8', bufsize=1, creationflags=0x08000000)
@@ -207,19 +214,21 @@ class Soundboard:
     def snapshot(self, refresh=False):
         with self.lock:
             status = self.call('status')
+            if not status.get('route') or not status.get('mic'):
+                self.mic_fx_id = None
             if refresh or time.monotonic() - self.devices_at > 15:
                 self.devices = self.call('devices')
                 self.devices_at = time.monotonic()
             notice, self.notice = self.notice, None  # said once; it stays on screen until the next action
             return dict(clips=copy.deepcopy(self.clips), hotkeys=self.hotkeys, devices=self.devices, status=status,
                         listen=self.listen, listenOutput=self.listen_output,
-                        pendingRecording=bool(self.record_id), error=notice)
+                        pendingRecording=bool(self.record_id), micFxId=self.mic_fx_id, error=notice)
 
     def clean(self, data, clip):
         name = str(data.get('name', clip.get('name', 'Clip'))).strip()[:80] or 'Clip'
         start = number(data.get('start', clip.get('start', 0)), 0, clip['duration'])
         end = number(data.get('end', clip.get('end', clip['duration'])), 0, clip['duration'])
-        if end - start < .01:
+        if end - start < .01 - 1e-12:  # e.g. 0.29 - 0.28 is just below .01 in binary
             raise ValueError('End must be at least 0.01 seconds after start.')
         loop = data.get('loop', clip.get('loop', False))
         if not isinstance(loop, bool):
@@ -233,10 +242,14 @@ class Soundboard:
         return dict(name=name, start=start, end=end, loop=loop, hotkey=int(hotkey),
                     favorite=favorite, fx=effects(data.get('fx', clip.get('fx', DEFAULT_FX))))
 
+    def check_capacity(self, count=1):
+        # Reserve one slot from record-start through failed saves and retries.
+        if count and len(self.clips) + int(bool(self.record_id)) + count > MAX_CLIPS:
+            raise ValueError(f'Library limit is {MAX_CLIPS} clips. Remove a sound to make room.')
+
     def add_file(self, filename, blob):
         with self.lock:
-            if len(self.clips) >= 100:
-                raise ValueError('Library limit is 100 clips.')
+            self.check_capacity()
             ext = Path(filename).suffix.lower()
             if ext not in EXTENSIONS:
                 raise ValueError('Use WAV, MP3, M4A, AAC, FLAC, AIFF or WMA.')
@@ -244,21 +257,25 @@ class Soundboard:
                 raise ValueError('Choose an audio file under 25 MB.')
             ident = uuid.uuid4().hex
             path = self.root / (ident + ext)
-            path.write_bytes(blob)
             try:
-                return self.finish_file(ident, path, Path(filename).stem)
+                path.write_bytes(blob)
+                self.finish_file(ident, path, Path(filename).stem)
+                return self.snapshot()
             except Exception:
                 # A failed helper refresh after save must not delete committed audio.
                 if not any(c['id'] == ident for c in self.clips):
                     path.unlink(missing_ok=True)
                 raise
 
-    def finish_file(self, ident, path, name, builtin=None):
+    def probe_clip(self, ident, path, name):
         duration = self.call('probe', path=str(path))['duration']
-        clip = dict(id=ident, file=path.name, duration=duration, name=name[:80], start=0, end=duration,
-                    loop=False, hotkey=0, favorite=False, fx=DEFAULT_FX.copy())
-        if builtin:
-            clip['builtin'] = builtin
+        if number(duration, .01, 120) != duration:
+            raise ValueError('Clip duration must be between 0.01 and 120 seconds.')
+        return dict(id=ident, file=path.name, duration=duration, name=name.strip()[:80] or 'Clip', start=0,
+                    end=duration, loop=False, hotkey=0, favorite=False, fx=DEFAULT_FX.copy())
+
+    def finish_file(self, ident, path, name):
+        clip = self.probe_clip(ident, path, name)
         self.clips.append(clip)
         try:
             self.save()
@@ -266,20 +283,35 @@ class Soundboard:
             self.clips.remove(clip)
             raise
         self.configure()
-        return self.snapshot()
+
+    def add_pack(self):
+        missing = [name for name in STARTER_SOUNDS if not any(c.get('builtin') == name for c in self.clips)]
+        if not missing:
+            return
+        self.check_capacity(len(missing))
+        # Commit the whole pack together. A failed probe or write should not leave
+        # orphan files, half a pack, or a running helper with uncommitted clips.
+        previous = len(self.clips)
+        paths = []
+        try:
+            for name in missing:
+                ident = uuid.uuid4().hex
+                path = self.root / (ident + '.wav')
+                paths.append(path)
+                path.write_bytes(starter_audio(name))
+                self.clips.append(dict(self.probe_clip(ident, path, name), builtin=name))
+            self.save()
+        except Exception:
+            del self.clips[previous:]
+            for path in paths:
+                path.unlink(missing_ok=True)
+            raise
+        self.configure()
 
     def handle(self, action, data):
         with self.lock:
             if action == 'starter-pack':
-                for name in STARTER_SOUNDS:
-                    if not any(c.get('builtin') == name for c in self.clips):
-                        # Save the marker with the clip so retrying never duplicates it.
-                        ident = uuid.uuid4().hex
-                        if len(self.clips) >= 100:
-                            raise ValueError('Library limit is 100 clips.')
-                        path = self.root / (ident + '.wav')
-                        path.write_bytes(starter_audio(name))
-                        self.finish_file(ident, path, name, builtin=name)
+                self.add_pack()
             elif action == 'update':
                 clip = next((c for c in self.clips if c['id'] == data.get('id')), None)
                 if not clip:
@@ -295,6 +327,8 @@ class Soundboard:
                     clip.update(old)
                     raise
                 self.configure()
+                if self.mic_fx_id == clip['id'] and 'fx' in data:
+                    self.call('micfx', fx=clip['fx'])
             elif action == 'remove':
                 clip = next((c for c in self.clips if c['id'] == data.get('id')), None)
                 if not clip:
@@ -307,6 +341,9 @@ class Soundboard:
                 except Exception:
                     self.clips = previous
                     raise
+                if self.mic_fx_id == clip['id']:
+                    self.call('micfx', fx=effects({'volume': 1}))
+                    self.mic_fx_id = None
                 self.configure()
                 # Keep original audio on disk. Only remove it from the board.
             elif action == 'hotkeys':
@@ -338,6 +375,8 @@ class Soundboard:
                     raise
                 self.configure()
             elif action == 'route':
+                if not isinstance(data.get('on'), bool) or not isinstance(data.get('mic', False), bool):
+                    raise ValueError('Choose whether to enable chat output and the microphone.')
                 if data.get('on') is True:
                     if self.record_id:
                         raise ValueError('Save your recording before sending to voice chat.')
@@ -352,16 +391,30 @@ class Soundboard:
                         raise ValueError('Choose a physical microphone to avoid a feedback loop.')
                 self.call('route', on=data.get('on') is True, output=str(data.get('output', '')),
                           input=str(data.get('input', '')), mic=data.get('mic') is True)
+                self.mic_fx_id = None
             elif action == 'micfx':
-                self.call('micfx', fx=effects(data.get('fx', {})))
+                # The native route outlives the window. Return its live source on
+                # every poll, so a reopened editor can see and turn off mic FX.
+                ident = data.get('id')
+                if ident is not None:
+                    clip = next((c for c in self.clips if c['id'] == ident), None)
+                    if not clip:
+                        raise ValueError('Clip not found.')
+                    state = self.call('micfx', fx=clip['fx'])
+                    if not state.get('route') or not state.get('mic'):
+                        raise ValueError('Enable voice-chat output with a microphone first.')
+                else:
+                    self.call('micfx', fx=effects(data.get('fx', {'volume': 1})))
+                self.mic_fx_id = ident
             elif action in ('play', 'stop'):
+                if action == 'play' and not isinstance(data.get('preview', False), bool):
+                    raise ValueError('Choose whether to preview or send this clip.')
                 self.call(action, id=str(data.get('id', '')), preview=data.get('preview') is True,
                           output=str(data.get('output', 'default')))
             elif action == 'record-start':
                 if self.record_id:
                     raise ValueError('Save the current recording first.')
-                if len(self.clips) >= 100:
-                    raise ValueError('Library limit is 100 clips.')
+                self.check_capacity()
                 ident = uuid.uuid4().hex
                 self.call('record-start', output=str(data.get('output', 'default')), path=str(self.root / (ident + '.wav')))
                 self.record_id = ident

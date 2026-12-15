@@ -105,6 +105,8 @@ class EngineTests(unittest.TestCase):
             patch.object(server, 'LOG_FILE', self.root / 'test.log'),
             patch.object(server, 'apo_paths', return_value=(None, self.cfg)),
             patch.object(server, 'capture_devices', return_value=[]),
+            patch.object(server, 'playback_devices', return_value=[]),
+            patch.object(server.Monitor, 'list_outputs', return_value=[]),
             patch.object(server, 'autostart_enabled', return_value=False)]
         for p in self.patches:
             p.start()
@@ -148,6 +150,196 @@ class EngineTests(unittest.TestCase):
                 engine.handle('/api/apply', {})
         self.assertEqual(engine.applied, previous)
         self.assertEqual(engine.current['gain'], 5)
+
+    def test_failed_presets_do_not_leak_into_the_next_save(self):
+        engine = self.make_engine({'presets': {'Voice': {'gain': 2}}, 'guitarPresets': {'Lead': {'bass': 2}}})
+        before = copy.deepcopy(engine.export())
+        with patch.object(engine, 'save', side_effect=OSError('disk full')):
+            for kind, name in [('mic', 'Voice'), ('guitar', 'Lead')]:
+                for action, args in [('save', {'settings': {'gain': 7}}), ('save', {'name': 'New', 'settings': {}}),
+                                     ('rename', {'to': 'New'}), ('delete', {})]:
+                    with self.subTest(kind=kind, action=action), self.assertRaises(OSError):
+                        engine.handle('/api/presets/' + action, {'kind': kind, 'name': name, **args})
+                    self.assertEqual(engine.presets, before['presets'])
+                    self.assertEqual(engine.guitar_presets, before['guitarPresets'])
+        engine.save()
+        self.assertEqual(json.loads(server.STATE_FILE.read_text())['presets'], before['presets'])
+
+    def test_failed_restore_leaves_the_previous_preview_on_disk(self):
+        engine = self.make_engine()
+        engine.current['gain'] = 4
+        engine.write_mic(now=True)
+        before = engine.mic_file.read_bytes()
+        data = {'applied': {'gain': 7}, 'presets': {'New': {'gain': 6}}}
+        with patch.object(engine, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            engine.handle('/api/restore', {'data': data})
+        self.assertEqual(engine.current['gain'], 4)
+        self.assertEqual(engine.presets, {})
+        self.assertEqual(engine.mic_file.read_bytes(), before)
+        with patch.object(server, 'write_atomic', side_effect=OSError('read only')), self.assertRaises(ValueError):
+            engine.handle('/api/restore', {'data': data})
+        self.assertEqual(engine.current['gain'], 4)
+        self.assertEqual(engine.presets, {})
+
+    def test_failed_mute_cannot_claim_the_microphone_is_muted(self):
+        engine = self.make_engine()
+        engine.write_mic(now=True)
+        with patch.object(server, 'write_atomic', side_effect=OSError('read only')), self.assertRaises(ValueError):
+            engine.handle('/api/mixer', {'micMute': True})
+        self.assertFalse(engine.current['mute'])
+        self.assertFalse(engine.applied['mute'])
+        self.assertNotIn('Copy: L=0.0', engine.mic_file.read_text())
+
+    def test_live_mutes_are_not_silently_reversed_by_a_disk_error(self):
+        engine = self.make_engine()
+        with patch.object(engine, 'save', side_effect=OSError('disk full')), self.assertRaisesRegex(ValueError, 'live'):
+            engine.handle('/api/mixer', {'micMute': True})
+        self.assertIn('Copy: L=0.0', engine.mic_file.read_text())
+        self.assertTrue(engine.current['mute'])
+        with self.assertRaises(ValueError):
+            engine.handle('/api/mixer', {'micMute': None})
+        self.assertTrue(engine.current['mute'])
+        engine.handle('/api/mixer', {'guitarOn': True, 'guitarMute': True})
+        before = engine.mic_file.read_bytes()
+        with patch.object(engine, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            engine.handle('/api/mixer', {'micMute': False, 'guitarMute': False})
+        self.assertTrue(engine.current['mute'])
+        self.assertTrue(engine.current['guitar']['mute'])
+        self.assertTrue(engine.applied['mute'])
+        self.assertTrue(engine.applied['guitar']['mute'])
+        self.assertEqual(engine.mic_file.read_bytes(), before)
+
+    def test_failed_monitor_save_does_not_start_or_reroute_monitoring(self):
+        engine = self.make_engine()
+        before = engine.monitor.settings()
+        with patch.object(engine, 'save', side_effect=OSError('full')), patch.object(engine.monitor, 'sync') as sync:
+            with self.assertRaises(OSError):
+                engine.handle('/api/monitor', {'output': 'other', 'volume': 0.3, 'mode': 'exclusive', 'on': True})
+            self.assertEqual(engine.monitor.settings(), before)
+            self.assertFalse(engine.monitor.on)
+            sync.assert_not_called()
+
+    def test_guitar_latency_uses_the_selected_mic_rate_on_preview_and_snapshot(self):
+        device = {'id': 'a', 'name': 'Desk', 'adapter': 'USB', 'rate': 96000, 'channels': 2, 'apo': False}
+        with patch.object(server, 'capture_devices', return_value=[device]):
+            engine = self.make_engine()
+        with patch.object(chain, 'guitar_latency_ms', return_value=3.2) as latency:
+            engine.snapshot()
+            engine.handle('/api/preview', {'settings': engine.current})
+            self.assertEqual([args[0][2] for args in latency.call_args_list], [96000, 96000])
+
+    def test_failed_hotkey_and_level_saves_keep_old_values(self):
+        engine = self.make_engine({'muteHotkey': 'ctrl+m'})
+        engine.hotkey_ok = True
+        with patch.object(engine, 'save', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                engine.handle('/api/hotkey', {'mute': 'ctrl+alt+m'})
+            with self.assertRaises(OSError):
+                engine.handle('/api/level', {'speech': -20, 'noise': -60, 'peak': -5, 'gain': 4})
+        self.assertIsNone(engine.level)
+        self.assertEqual(engine.mute_hotkey, 'ctrl+m')
+        self.assertTrue(engine.hotkey_ok)
+
+    def test_failed_device_change_restores_the_old_route(self):
+        first = {'id': 'a', 'name': 'Desk', 'adapter': 'USB', 'rate': 48000, 'channels': 2, 'apo': False}
+        second = dict(first, id='b', name='Headset')
+        with patch.object(server, 'capture_devices', return_value=[first, second]):
+            engine = self.make_engine()
+            engine.write_mic(now=True)
+            with patch.object(engine, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+                engine.handle('/api/device', {'id': 'b'})
+            self.assertEqual(engine.device_id, 'a')
+            self.assertEqual(engine.device_info['name'], 'Desk')
+            self.assertIn('Device: USB Desk', engine.mic_file.read_text())
+
+    def test_failed_disconnect_and_reconnect_keep_the_prior_link(self):
+        engine = self.make_engine()
+        engine.hook()
+        with patch.object(engine, 'unhook', side_effect=OSError('read only')), self.assertRaises(OSError):
+            engine.handle('/api/detach', {})
+        self.assertFalse(engine.detached)
+        self.assertTrue(engine.is_hooked())
+        with patch.object(engine, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            engine.handle('/api/detach', {})
+        self.assertFalse(engine.detached)
+        self.assertTrue(engine.is_hooked())
+        engine.handle('/api/detach', {})
+        with patch.object(engine, 'install_plugins', side_effect=OSError('read only')), self.assertRaises(OSError):
+            engine.handle('/api/hook', {})
+        self.assertTrue(engine.detached)
+        self.assertFalse(engine.is_hooked())
+
+    def test_unavailable_sound_config_cannot_claim_a_live_pause(self):
+        engine = self.make_engine({'soundMode': 'night'})
+        with patch.object(server, 'write_atomic', side_effect=OSError('locked')), self.assertRaises(ValueError):
+            engine.handle('/api/player/listen', {'on': True, 'session': 'a'})
+        self.assertFalse(engine.held)
+
+    def test_delayed_preview_error_recovers_without_another_slider_move(self):
+        engine = self.make_engine()
+        engine.hook()
+        engine.write_mic(now=True)
+        engine.write_sound()
+        engine.current['gain'] = 9
+        with patch.object(server, 'write_atomic', side_effect=OSError('busy')):
+            engine._flush()
+        self.assertIn('busy', engine.error)
+        engine.heal()
+        self.assertIsNone(engine.error)
+        self.assertIn('Preamp: 9', engine.mic_file.read_text())
+
+    def test_sound_failure_is_independent_of_mic_state(self):
+        engine = self.make_engine()
+        engine.write_sound()
+        before = engine.sound_file.read_bytes()
+        with patch.object(server, 'write_atomic', side_effect=OSError('locked')), self.assertRaises(ValueError):
+            engine.handle('/api/sound', {'mode': 'movie'})
+        self.assertEqual(engine.sound, 'off')
+        self.assertEqual(engine.sound_file.read_bytes(), before)
+        engine.handle('/api/apply', {})
+        self.assertIn('locked', engine.error)
+        engine.handle('/api/sound', {'mode': 'night'})
+        self.assertIsNone(engine.error)
+        self.assertIn('Mode: Night', engine.sound_file.read_text())
+        with patch.object(engine, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            engine.handle('/api/sound', {'mode': 'game'})
+        self.assertEqual(engine.sound, 'night')
+        self.assertIn('Mode: Night', engine.sound_file.read_text())
+
+    def test_quitting_with_a_player_open_restores_the_live_sound_mode(self):
+        engine = self.make_engine({'soundMode': 'music'})
+        engine.handle('/api/player/listen', {'on': True})
+        self.assertIn('Mode: Off', engine.sound_file.read_text())
+        engine.finalize()
+        self.assertFalse(engine.held)
+        self.assertIn('Mode: Music', engine.sound_file.read_text())
+
+    def test_each_player_holds_the_mode_until_it_stops_or_expires(self):
+        engine = self.make_engine({'soundMode': 'voice'})
+        path = '/api/player/listen'
+        with patch.object(server.time, 'monotonic', return_value=50) as now:
+            engine.handle(path, {'session': 'a', 'on': True})
+            engine.handle(path, {'session': 'b', 'on': True})
+            self.assertTrue(engine.handle(path, {'session': 'a', 'on': False})['held'])
+            now.return_value += server.PLAYER_HOLD + 1
+            engine.check_hold()
+            self.assertFalse(engine.held)
+            self.assertIn('Mode: Voice', engine.sound_file.read_text())
+
+    def test_auto_level_bypass_expires_and_respects_manual_switches(self):
+        for previous, manual in [(False, None), (True, None), (False, True)]:
+            engine = self.make_engine()
+            with patch.object(server.time, 'monotonic', return_value=50) as now:
+                engine.handle('/api/bypass', {'on': previous})
+                engine.handle('/api/bypass', {'on': True, 'autoLevel': True})
+                self.assertTrue(engine.bypass)
+                if manual is not None:
+                    engine.handle('/api/bypass', {'on': manual})
+                now.return_value += 21
+                engine.check_hold()
+                self.assertEqual(engine.bypass, previous if manual is None else manual)
+                self.assertEqual(engine.mic_file.read_text(), chain.render(engine.current, engine.lib,
+                                 server.device_pattern(None), engine.plugin_dir, engine.bypass))
 
     def test_config_failure_prevents_apply(self):
         engine = self.make_engine()
@@ -243,6 +435,52 @@ class HardeningTests(unittest.TestCase):
     def test_settings_with_a_byte_order_mark_still_load(self):
         server.STATE_FILE.write_text(json.dumps({'applied': {'gain': 7}}), encoding='utf-8-sig')  # saved by Notepad
         self.assertEqual(self.make_engine().applied['gain'], 7)
+
+    def test_latest_saved_sound_survives_damage_even_before_a_restart(self):
+        engine = self.make_engine({'applied': {'gain': 1}})
+        engine.current['gain'] = 8
+        engine.handle('/api/apply', {})
+        server.STATE_FILE.write_text('[' * 1200 + ']' * 1200)
+        recovered = self.make_engine()
+        self.assertEqual(recovered.applied['gain'], 8)
+        self.assertIn('restored', recovered.notice)
+        recovered.save()
+        server.STATE_FILE.write_text('{}')
+        self.assertEqual(self.make_engine().applied['gain'], 8)
+
+    def test_invalid_mode_containers_cannot_stop_startup(self):
+        for value in ([], {}, False, 5):
+            self.assertEqual(self.make_engine({'soundMode': value}).sound, 'off')
+
+    def test_an_unfinished_block_does_not_swallow_the_users_eq(self):
+        engine = self.make_engine()
+        path = self.cfg / 'config.txt'
+        user = 'Device: all\nPreamp: -6 dB\n'
+        path.write_text(f'{server.MARK_BEGIN}: mic chain >>>\n{user}')
+        engine.hook()
+        self.assertIn(user, path.read_text())
+        engine.unhook()
+        self.assertIn(user, path.read_text())
+        path.write_text(f'# {server.INCLUDE_LINE}\n# {server.SOUND_INCLUDE_LINE}\n')
+        self.assertFalse(engine.is_hooked())
+        path.write_text(f'{server.MARK_BEGIN}: mic chain >>>\n{server.INCLUDE_LINE}\n{user}')
+        engine.unhook()
+        self.assertEqual(path.read_text(), user)
+
+    def test_connect_and_disconnect_preserve_other_config_bytes(self):
+        engine = self.make_engine()
+        path = self.cfg / 'config.txt'
+        original = b'\xef\xbb\xbf# Studio \x96 EQ\r\nInclude: Caf\xe9.txt\r\n'
+        path.write_bytes(original)
+        engine.hook()
+        self.assertEqual((self.cfg / 'config.txt.before-mic-control').read_bytes(), original)
+        engine.unhook()
+        self.assertEqual(path.read_bytes(), original)
+        unsupported = 'Preamp: -5 dB\n'.encode('utf-16')
+        path.write_bytes(unsupported)
+        with self.assertRaises(OSError):
+            engine.hook()
+        self.assertEqual(path.read_bytes(), unsupported)
 
     def test_write_atomic_leaves_no_temp_file_behind(self):
         target = self.root / 'file.txt'
@@ -361,7 +599,7 @@ class HardeningTests(unittest.TestCase):
                 fake.quit_requested = True
             raise RuntimeError('monitor exploded')
 
-        fake = SimpleNamespace(last_ping=None, closing_at=None, quit_requested=False, device_id=None, engine_version='v1',
+        fake = SimpleNamespace(last_ping=None, closing_at=None, quit_requested=False, device_id=None, engine_version='v1', held=False,
                                monitor=SimpleNamespace(sync=failing_sync))
         real_sleep = server.time.sleep
         with patch.object(server, 'app', fake), patch.object(server, 'server', SimpleNamespace(shutdown=stopped.set)), \
@@ -475,6 +713,20 @@ class HardeningTests(unittest.TestCase):
                 clock[0] += 3600
             self.assertFalse(healthy.gave_up)
 
+    def test_tray_does_not_relaunch_during_sign_out(self):
+        icon = server.TrayIcon()
+        icon.proc = SimpleNamespace(poll=lambda: 0)
+        with patch.object(server, 'TRAY_EXE', Path(sys.executable)), \
+                patch.object(server.ctypes.windll.user32, 'GetSystemMetrics', return_value=1) as ending, \
+                patch.object(server.subprocess, 'Popen') as start:
+            icon.keep()
+            self.assertEqual(icon.failures, 0)
+            self.assertFalse(start.called)
+            ending.return_value = 0  # sign-out cancelled
+            icon.keep()
+            self.assertEqual(icon.failures, 1)
+            self.assertIn('exit code 0', server.LOG_FILE.read_text())
+
     def test_autostart_entry_is_repaired_only_when_it_points_elsewhere(self):
         for value, repaired in (('"old\\pythonw.exe" "D:\\old\\server.py" --no-window', True), (None, False), (server.autostart_command(), False)):
             with patch.object(server, 'autostart_value', return_value=value), patch.object(server, 'set_autostart') as write:
@@ -567,6 +819,28 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(engine.update_problem, 'SyntaxError: half a file')
         self.assertIn("doesn't start, so the running engine stays", server.LOG_FILE.read_text(encoding='utf-8'))
 
+    def test_automatic_restart_waits_for_edits_started_during_preflight(self):
+        engine = self.make_engine()
+        engine.engine_version = 'old'
+        stopped, clock = threading.Event(), [0]
+
+        def tick(_):
+            clock[0] += 1
+            if clock[0] > 10:
+                engine.quit_requested = True
+
+        def edit():
+            engine.current['gain'] = 12
+
+        with patch.object(server, 'app', engine), patch.object(server, 'server', SimpleNamespace(shutdown=stopped.set)), \
+                patch.object(server, 'use_tray', False), patch.object(server.time, 'sleep', tick), \
+                patch.object(server.time, 'monotonic', lambda: clock[0]), patch.object(server, 'restart_after_shutdown', False), \
+                patch.object(server, 'current_engine_version', return_value='new'), patch.object(server, 'preflight', side_effect=edit):
+            server.watchdog()
+            self.assertTrue(stopped.is_set())
+            self.assertEqual(engine.current['gain'], 12)
+            self.assertFalse(server.restart_after_shutdown)
+
     def test_a_replugged_mic_with_a_new_windows_id_is_followed(self):
         old = {'id': 'old-guid', 'name': 'Analogue 1 + 2', 'adapter': 'Focusrite USB Audio', 'rate': 48000}
         new = dict(old, id='new-guid', apo=True, apoKey='x', channels=2)
@@ -578,6 +852,19 @@ class HardeningTests(unittest.TestCase):
         with patch.object(server, 'capture_devices', return_value=[new, dict(new, id='twin')]):
             engine = self.make_engine({'device': 'old-guid', 'deviceInfo': old})  # two mics with that name: don't guess
             self.assertEqual(engine.device_id, 'old-guid')
+
+    def test_first_mic_plugged_in_after_startup_is_actually_used(self):
+        engine = self.make_engine()
+        engine.write_mic(now=True)
+        self.assertIn('no-device-selected', engine.mic_file.read_text())
+        dev = {'id': 'usb', 'name': 'Mic', 'adapter': 'USB Audio', 'rate': 48000, 'channels': 2, 'apo': False}
+        with patch.object(server, 'capture_devices', return_value=[dev]):
+            engine.refresh_devices()
+        self.assertIn('Device: USB Audio Mic', engine.mic_file.read_text())
+        self.assertEqual(json.loads(server.STATE_FILE.read_text())['device'], 'usb')
+        with patch.object(server, 'capture_devices', return_value=[dict(dev, name='Renamed')]):
+            engine.refresh_devices()
+        self.assertIn('Device: USB Audio Renamed', engine.mic_file.read_text())
 
     def test_player_finds_its_clips_again_when_the_list_is_damaged(self):
         import player
@@ -609,6 +896,8 @@ class HardeningTests(unittest.TestCase):
                     client.close()
                     return response, body
                 self.assertEqual(get('/api/state?x=1')[0].status, 200)           # a query string is fine
+                ping = json.loads(get('/api/ping')[1])
+                self.assertEqual((ping['apoError'], ping['soundHeld'], ping['bypass']), (None, False, False))
                 self.assertEqual(get('/api/player/state')[0].status, 500)        # an answer, not a dropped connection
                 self.assertEqual(get('/nope')[0].status, 404)
                 self.assertEqual(get('/fonts/../server.py')[0].status, 404)      # no way out of the fonts folder

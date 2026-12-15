@@ -13,6 +13,7 @@ take the engine down. Needs ffmpeg on PATH.
 import array
 import ctypes
 import json
+import math
 import queue
 import re
 import shutil
@@ -34,22 +35,38 @@ NO_WINDOW = 0x08000000
 CLIP_ID = re.compile(r"^[0-9a-f]{12}$")
 
 
+def number(value):
+    """Validate time fields before they reach the job queue or the JSON API."""
+    try:
+        if not isinstance(value, bool):
+            n = float(value)
+            if math.isfinite(n):
+                return n
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError("Start and length must be numbers.")
+
+
 def ffmpeg():
     return shutil.which("ffmpeg"), shutil.which("ffprobe")
 
 
 def probe(path):
     """Duration and first audio codec of a media file, or raise ValueError in plain words."""
-    _, ffprobe = ffmpeg()
-    if not ffprobe:
+    ff, ffprobe = ffmpeg()
+    if not ff or not ffprobe:
         raise ValueError("ffmpeg isn't installed, so clips can't be imported. Install it (winget install Gyan.FFmpeg) and reopen.")
-    r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type",
-                        "-of", "json", str(path)], capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
     try:
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type",
+                            "-of", "json", str(path)], capture_output=True, timeout=30, creationflags=NO_WINDOW)
         info = json.loads(r.stdout or "{}")
         audio = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
-        duration = float(info["format"]["duration"])
-    except (ValueError, KeyError):
+        duration = number(info["format"]["duration"])
+        if duration <= 0:
+            raise ValueError
+    except subprocess.TimeoutExpired:
+        raise ValueError("Reading this file took too long. Try a local copy.") from None
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError("That file can't be read.") from None
     if not audio:
         raise ValueError("That file has no sound.")
@@ -68,17 +85,30 @@ class Player:
         self.picking = False
         # one render at a time: several at once would load the PC (maybe in the middle of a game)
         self.queue = queue.Queue()
-        threading.Thread(target=self._worker, daemon=True, name="player-render").start()
         try:
-            self.clips = json.loads(self.index_file.read_text(encoding="utf-8-sig"))
-            if not isinstance(self.clips, list):
+            entries = json.loads(self.index_file.read_text(encoding="utf-8-sig"))
+            if not isinstance(entries, list):
                 raise ValueError
-        except (OSError, ValueError):
-            self.clips = self._recover()
-        # a clip whose render never finished (PC off mid-render) is dropped, and so is an entry that lost a field
-        self.clips = [c for c in self.clips if isinstance(c, dict) and CLIP_ID.match(str(c.get("id")))
-                      and all(k in c for k in ("name", "source", "start", "length"))
-                      and (self.dir / c["id"] / "info.json").exists()]
+        except (OSError, ValueError, RecursionError):
+            entries = self._recover()
+        self.clips = []
+        seen = set()
+        for c in entries:
+            try:
+                cid = c["id"]
+                start, length = number(c["start"]), number(c["length"])
+                if (not isinstance(cid, str) or not CLIP_ID.fullmatch(cid) or cid in seen
+                        or start < 0 or not 0 < length <= MAX_LEN or not (self.dir / cid / "info.json").is_file()
+                        or not all(isinstance(c[k], str) for k in ("name", "source"))):
+                    continue
+                entry = {"id": cid, "name": c["name"][:80], "source": c["source"], "start": start, "length": length}
+                if "added" in c:
+                    entry["added"] = str(c["added"])
+                self.clips.append(entry)
+                seen.add(cid)
+            except (KeyError, ValueError, TypeError, OSError):
+                continue
+        threading.Thread(target=self._worker, daemon=True, name="player-render").start()
         # Sound mode recipes changed since a clip was rendered: render it again (in the background), so what the
         # player plays is always exactly what the live modes do.
         stale = [c for c in self.clips if self.info(c["id"]).get("recipes") != chain.SOUND_VERSION
@@ -101,10 +131,10 @@ class Player:
                     continue
                 job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
                 source = Path(str(job["path"]))
-                found.append({"id": folder.name, "name": source.stem[:80], "source": source.name, "start": float(job["start"]),
-                              "length": round(float(job["length"]), 2),
+                found.append({"id": folder.name, "name": source.stem[:80], "source": source.name, "start": number(job["start"]),
+                              "length": round(number(job["length"]), 2),
                               "added": time.strftime("%Y-%m-%d %H:%M", time.localtime(folder.stat().st_mtime))})
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
                 continue
         found = found[-MAX_CLIPS:]
         if found:
@@ -129,27 +159,68 @@ class Player:
         tmp.write_text(json.dumps(self.clips, indent=1), encoding="utf-8")
         tmp.replace(self.index_file)
 
+    def _replace_clips(self, clips):
+        previous, self.clips = self.clips, clips
+        try:
+            self._save()
+        except OSError:
+            self.clips = previous
+            raise
+
     def state(self):
         with self.lock:
             clips = []
             for c in self.clips:
                 info = self.info(c["id"])
-                clips.append({**c, "versions": info.get("versions", {}), "curve": info.get("curve"), "ready": bool(info)})
+                clips.append({**c, "versions": info.get("versions", {}), "curve": info.get("curve"),
+                              "revision": info.get("revision", ""), "ready": bool(info)})
             names = {m: chain.SOUND_MODES[m]["name"] for m in VERSIONS if m in chain.SOUND_MODES}
             names["original"] = "Original"
-            return {"ffmpeg": bool(ffmpeg()[0]), "clips": clips, "jobs": dict(self.jobs), "versions": list(VERSIONS), "names": names,
+            return {"ffmpeg": all(ffmpeg()), "clips": clips, "jobs": {k: dict(v) for k, v in self.jobs.items()},
+                    "versions": list(VERSIONS), "names": names,
                     "effects": {m: chain.SOUND_MODES[m]["effect"] for m in VERSIONS if m in chain.SOUND_MODES}}
 
     def info(self, cid):
         try:
-            return json.loads((self.dir / cid / "info.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads((self.dir / cid / "info.json").read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return {}
+        except (OSError, ValueError, RecursionError):
             return {}
+        # Keep the audio pointer even if a power loss damaged a measurement. Never use
+        # malformed loudness values to compute playback gain or draw the graph.
+        info = {"recipes": data.get("recipes"), "versions": {}}
+        revision = data.get("revision")
+        if isinstance(revision, str) and CLIP_ID.fullmatch(revision):
+            info["revision"] = revision
+        for version in VERSIONS:
+            try:
+                values = data["versions"][version]
+                levels = {key: number(values[key]) for key in ("lufs", "lra", "peak")}
+                if -100 <= levels["lufs"] <= 10 and 0 <= levels["lra"] <= 120:
+                    info["versions"][version] = levels
+            except (KeyError, ValueError, TypeError):
+                continue
+        try:
+            curve = data["curve"]
+            lines = {k: values for k, values in curve["values"].items() if k in VERSIONS
+                     and isinstance(values, list) and len(values) <= MAX_LEN * 2 + 1
+                     and all(type(x) in (int, float) and -120 <= x <= 20 for x in values)}
+            if curve["step"] == 0.5:
+                info["curve"] = {"step": 0.5, "values": lines}
+        except (KeyError, AttributeError, TypeError):
+            pass
+        return info
+
+    def _audio_dir(self, cid):
+        folder = self.dir / cid
+        revision = self.info(cid).get("revision")
+        return folder / ("render-" + revision) if revision else folder
 
     def file(self, cid, version):
-        if not CLIP_ID.match(cid) or version not in VERSIONS:
+        if not CLIP_ID.fullmatch(cid) or version not in VERSIONS:
             return None
-        f = self.dir / cid / f"{version}.flac"
+        f = self._audio_dir(cid) / f"{version}.flac"
         return f if f.is_file() else None
 
     PICK_TIMEOUT = 300
@@ -182,7 +253,9 @@ class Player:
         finally:
             with self.lock:
                 self.picking = False
-        path = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode:
+            raise ValueError("Windows couldn't open the file picker. Try again.")
+        path = r.stdout.decode("utf-8-sig", "replace").strip()
         if not path:
             return {"path": None}
         duration, codec = probe(path)
@@ -192,86 +265,126 @@ class Player:
         path = Path(str(body.get("path") or ""))
         if not path.is_file():
             raise ValueError("That file is gone. Choose it again.")
+        start, length = number(body.get("start", 0)), number(body.get("length", 60))
+        if start < 0 or not MIN_LEN <= length <= MAX_LEN:
+            raise ValueError(f"Start at zero or later and choose a length from {MIN_LEN} to {MAX_LEN} seconds.")
         duration, _ = probe(path)
-        try:
-            start = max(0.0, float(body.get("start", 0)))
-            length = min(MAX_LEN, max(MIN_LEN, float(body.get("length", 60))))
-        except (TypeError, ValueError):
-            raise ValueError("Start and length must be numbers.") from None
-        if start >= duration - 1:
+        if start > duration - 1:
             raise ValueError(f"The file is only {int(duration // 60)}:{int(duration % 60):02d} long.")
         length = min(length, duration - start)
         with self.lock:
-            if len(self.clips) >= MAX_CLIPS:
+            ids = {c["id"] for c in self.clips}
+            ids.update(cid for cid, job in self.jobs.items() if not job.get("error"))
+            if len(ids) >= MAX_CLIPS:
                 raise ValueError("That's a lot of clips. Delete a few first.")
             cid = uuid.uuid4().hex[:12]
-            name = str(body.get("name") or path.stem)[:80]
+            name = (str(body.get("name") or "").strip() or path.stem)[:80]
+            folder = self.dir / cid
+            folder.mkdir()
+            try:
+                job = {"path": str(path), "start": start, "length": length}
+                (folder / "job.json").write_text(json.dumps(job), encoding="utf-8")
+            except OSError:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
             self.jobs[cid] = {"progress": 0.0, "step": "Waiting", "error": None, "name": name}
-        folder = self.dir / cid
-        folder.mkdir(parents=True)
-        (folder / "job.json").write_text(json.dumps({"path": str(path), "start": start, "length": length}), encoding="utf-8")
         clip = {"id": cid, "name": name, "source": path.name, "start": start, "length": round(length, 2), "added": time.strftime("%Y-%m-%d %H:%M")}
         self.queue.put((clip, False))
         return self.state()
 
     def _render(self, clip, update=False):
         cid, folder = clip["id"], self.dir / clip["id"]
+        target = folder
         try:
-            proc = subprocess.Popen([sys.executable, str(self.app_dir / "player.py"), "--render", str(folder)],
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, creationflags=NO_WINDOW)
             with self.lock:
+                if cid not in self.jobs:
+                    return
+                if update:
+                    # Never overwrite a playable set of files while rendering its replacement.
+                    revision = uuid.uuid4().hex[:12]
+                    target = folder / ("render-" + revision)
+                    target.mkdir()
+                    shutil.copyfile(folder / "job.json", target / "job.json")
+                proc = subprocess.Popen([sys.executable, str(self.app_dir / "player.py"), "--render", str(target)],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                        errors="replace", creationflags=NO_WINDOW)
                 self.procs[cid] = proc
             last = ""
-            for line in proc.stdout:
-                last = line.strip() or last
-                m = re.match(r"progress ([\d.]+) (.*)", line)
-                if m:
-                    with self.lock:
-                        if cid in self.jobs:
-                            self.jobs[cid].update(progress=float(m.group(1)), step=m.group(2).strip())
+            with proc.stdout:
+                for line in proc.stdout:
+                    last = line.strip() or last
+                    m = re.match(r"progress (\d+\.\d+) (.*)", line)
+                    if m:
+                        with self.lock:
+                            if cid in self.jobs:
+                                self.jobs[cid].update(progress=float(m.group(1)), step=m.group(2).strip())
             proc.wait()
             with self.lock:
                 self.procs.pop(cid, None)
                 if cid not in self.jobs:  # deleted while it rendered
                     return
-            if proc.returncode != 0 or not (folder / "info.json").exists():
-                raise RuntimeError(last[-200:] or f"render exited with {proc.returncode}")
-            with self.lock:
-                if not update:
-                    self.clips.append(clip)
-                self._save()
+                if proc.returncode or not (target / "info.json").is_file() or not all(
+                        (target / f"{v}.flac").is_file() for v in VERSIONS):
+                    raise RuntimeError(last[-200:] or f"render exited with {proc.returncode}")
+                if update:
+                    previous = self._audio_dir(cid)
+                    info = json.loads((target / "info.json").read_text(encoding="utf-8"))
+                    info["revision"] = revision
+                    tmp = target / "info.json"
+                    tmp.write_text(json.dumps(info, allow_nan=False), encoding="utf-8")
+                    tmp.replace(folder / "info.json")  # one atomic switch for all seven versions
+                else:
+                    self._replace_clips(self.clips + [clip])
                 self.jobs.pop(cid, None)
-            self.log(f"player: clip {clip['name']!r} ready")
         except Exception as e:  # noqa: BLE001 - show it in the page
             self.log(f"player: clip {clip['name']!r} failed: {e}")
-            if not update:  # a failed update keeps the old versions playable
-                shutil.rmtree(folder, ignore_errors=True)
+            if not update or target != folder:
+                shutil.rmtree(target, ignore_errors=True)
             with self.lock:
+                self.procs.pop(cid, None)
                 if cid in self.jobs:
                     self.jobs[cid].update(error=str(e)[:200], progress=1.0)
+            return
+        if update:
+            if previous != folder:
+                shutil.rmtree(previous, ignore_errors=True)
+            else:
+                for version in VERSIONS:
+                    try:
+                        (folder / f"{version}.flac").unlink(missing_ok=True)
+                    except OSError:
+                        pass  # the old clip is still being read
+        self.log(f"player: clip {clip['name']!r} ready")
 
-    def delete(self, cid):
+    def delete(self, cid, cancel=False):
         with self.lock:
-            self.clips = [c for c in self.clips if c["id"] != cid]
+            remaining = [c for c in self.clips if c["id"] != cid]
+            if len(remaining) != len(self.clips):
+                if cancel:
+                    raise ValueError("This clip has already finished importing.")
+                self._replace_clips(remaining)
+            elif cid not in self.jobs:
+                raise ValueError("That clip is no longer in the player.")
             self.jobs.pop(cid, None)
             proc = self.procs.pop(cid, None)
-            self._save()
         if proc and proc.poll() is None:  # stop its render first, it holds the files open
             proc.kill()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
-        if CLIP_ID.match(cid):
+        if CLIP_ID.fullmatch(cid):
             shutil.rmtree(self.dir / cid, ignore_errors=True)
         return self.state()
 
     def rename(self, cid, name):
         with self.lock:
-            for c in self.clips:
-                if c["id"] == cid:
-                    c["name"] = str(name or c["name"]).strip()[:80] or c["name"]
-            self._save()
+            name = str(name or "").strip()[:80]
+            if not name:
+                raise ValueError("Give the clip a name.")
+            if not any(c["id"] == cid for c in self.clips):
+                raise ValueError("That clip is no longer in the player.")
+            self._replace_clips([dict(c, name=name) if c["id"] == cid else c for c in self.clips])
         return self.state()
 
     def handle(self, action, body):
@@ -279,13 +392,15 @@ class Player:
             return self.pick_file()
         if action == "add":
             return self.add(body)
-        if action == "delete":
-            return self.delete(str(body.get("id", "")))
+        if action in ("delete", "cancel"):
+            return self.delete(str(body.get("id", "")), cancel=action == "cancel")
         if action == "rename":
             return self.rename(str(body.get("id", "")), body.get("name"))
         if action == "dismiss":
             with self.lock:
-                self.jobs.pop(str(body.get("id", "")), None)
+                cid = str(body.get("id", ""))
+                if self.jobs.get(cid, {}).get("error"):
+                    self.jobs.pop(cid)
             return self.state()
         return None
 
@@ -297,11 +412,17 @@ FP = ctypes.POINTER(ctypes.c_float)
 def _run_stage(lib, pid, values, left, right):
     """One plugin over the whole clip, block by block, latency removed so every version lines up."""
     from vsthost import Plugin
-    p = Plugin(str(APP_DIR / "plugins" / chain.sound_source(lib, pid)))
+    source = chain.sound_source(lib, pid)
+    if not source:
+        raise ValueError(f"The {pid} plugin is missing. Run setup.bat to restore it.")
+    p = Plugin(str(APP_DIR / "plugins" / source))
     for name, v in values.items():
         index = p.index(name) if pid == "reacomp" else lib.plugins[pid]["byname"][name]["index"]
         p.set(index, chain._sound_norm(lib, pid, name, v))
-    n, blk = len(left), p.block
+    # Feed the processor extra silence to flush its lookahead. Padding the *output*
+    # instead loses the last few milliseconds at every stage of the chain.
+    d = p.latency
+    n, blk = len(left) + d, p.block
     out_l, out_r = array.array("f", bytes(4 * n)), array.array("f", bytes(4 * n))
     nin, nout = max(p.ins, 2), max(p.outs, 2)
     spare_in = [(ctypes.c_float * blk)() for _ in range(nin - 2)]
@@ -310,16 +431,19 @@ def _run_stage(lib, pid, values, left, right):
     bl, br = out_l.buffer_info()[0], out_r.buffer_info()[0]
     spares_in = [ctypes.cast(b, FP) for b in spare_in]
     spares_out = [ctypes.cast(b, FP) for b in spare_out]
-    for s in range(0, n, blk):
-        m = min(blk, n - s)
-        pin = (FP * nin)(ctypes.cast(al + 4 * s, FP), ctypes.cast(ar + 4 * s, FP), *spares_in)
-        pout = (FP * nout)(ctypes.cast(bl + 4 * s, FP), ctypes.cast(br + 4 * s, FP), *spares_out)
-        p._proc(p.eff, pin, pout, m)
-    d = p.latency
+    silence = (ctypes.c_float * blk)()
+    for start, end in ((0, len(left)), (len(left), n)):
+        for s in range(start, end, blk):
+            m = min(blk, end - s)
+            if s < len(left):
+                pin = (FP * nin)(ctypes.cast(al + 4 * s, FP), ctypes.cast(ar + 4 * s, FP), *spares_in)
+            else:
+                pin = (FP * nin)(silence, silence, *spares_in)
+            pout = (FP * nout)(ctypes.cast(bl + 4 * s, FP), ctypes.cast(br + 4 * s, FP), *spares_out)
+            p._proc(p.eff, pin, pout, m)
     p.call(12, value=0)  # effMainsChanged off
     p.call(1)            # effClose
-    pad = array.array("f", bytes(4 * d))
-    return out_l[d:] + pad, out_r[d:] + pad
+    return (out_l[d:], out_r[d:]) if d else (out_l, out_r)
 
 
 def _measure(path):
@@ -340,6 +464,11 @@ def _measure(path):
 def render(folder):
     folder = Path(folder)
     job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+    if not Path(job["path"]).is_file():
+        raise SystemExit("The original file could not be found. Restore it to update this clip.")
+    job["start"], job["length"] = number(job["start"]), number(job["length"])
+    if job["start"] < 0 or not 0 < job["length"] <= MAX_LEN:
+        raise SystemExit("The saved clip timing is invalid. Add the clip again.")
     ff, _ = ffmpeg()
     _, codec = probe(job["path"])
     say = lambda p, step: print(f"progress {p:.3f} {step}", flush=True)
