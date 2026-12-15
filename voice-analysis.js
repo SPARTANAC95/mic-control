@@ -140,8 +140,17 @@
         gateOn && !clipCount);
     else if (!gateSafe && gateOn && clear)
       warnings.push('Quiet words overlap room noise. A higher gate threshold may cut off word endings.');
-    if (gateOn && s.gate.thresh - current > cap + 3)
-      warnings.push('The current gate may cut off quiet syllables. Listen to the ends of words.');
+    if (gateOn) {
+      // ReaGate runs with RMS size zero. A syllable can have a quiet average
+      // yet reliably open this peak detector. Check the peaks before warning.
+      const peaks = clear && snr >= 18
+        ? sorted(talk.filter(f => f.level > Math.max(noiseTop + 8, speech - 32))
+          .map(f => db(f.pk * f.pk)))
+        : [];
+      const safeOpening = peaks.length >= 60 ? at(peaks, .15) - 3 : cap + 3;
+      if (s.gate.thresh - current > safeOpening)
+        warnings.push('The current gate may cut off quiet syllables. Listen to the ends of words.');
+    }
 
     if (s.denoise?.on) {
       warnings.push('If Discord also removes noise, try one suppressor at a time. Stacking them can make speech sound robotic.');
@@ -202,6 +211,27 @@
     return offset;
   }
 
+  // Loud passages can push quieter words outside the loudness mask. Compare
+  // those separately against the typical gain, ignoring pauses and transients.
+  function quietDrops(raw, output, lag, input, before, after) {
+    const {noiseTop, unstable, talk} = identify(raw);
+    if (unstable || noiseTop < -85) return [];
+    const floor = Math.max(noiseTop + 8, input - 32, -75);
+    const gain = at(sorted(before.map((f, i) => after[i].level - f.level)), .5);
+    const times = [];
+    let start = -1, last = -1, count = 0;
+    for (const f of talk) {
+      const y = output[f.i + lag];
+      if (!y || f.level < floor || f.level > input - 5 || y.level - f.level > gain - 16) continue;
+      // Require 120 ms of evidence. Bridge one 20 ms dip between voiced frames.
+      if (last < 0 || f.i - last > 2) { start = f.i; count = 0; }
+      last = f.i;
+      if (++count === 6 && (!times.length || start - times.at(-1) > FPS / 2)) times.push(start);
+      if (times.length === 2) break;
+    }
+    return times.map(i => (i / FPS).toFixed(1) + ' s');
+  }
+
   function analyzeProcessed(samples, processed, settings = {}, rate = 48000, hasRoom = true) {
     const raw = measure(samples, rate), output = measure(processed, rate);
     if (!raw || !output || (hasRoom && (raw.length <= ROOM || output.length <= ROOM)))
@@ -232,7 +262,11 @@
 
     const lost = before.filter((f, i) => f.level >= input - 15 &&
       after[i].level - result < f.level - input - 18);
-    if (lost.length >= Math.max(6, .04 * before.length))
+    const times = hasRoom ? quietDrops(raw, output, lag, input, before, after) : [];
+    if (times.length)
+      warnings.push('Quiet audio drops sharply near ' + times.join(' and ') +
+        '. Compare Original and Current for missing syllables.');
+    else if (lost.length >= Math.max(6, .04 * before.length))
       warnings.push(settings?.denoise?.on || settings?.gate?.on
         ? 'Parts of speech drop sharply in level. Ease the gate or suppression and listen for missing syllables.'
         : 'Parts of speech drop sharply in level. Check for missing syllables in the processed take.');

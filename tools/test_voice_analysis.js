@@ -137,6 +137,22 @@ for (const other of [dry, louder, softer, delayed]) assert.deepEqual(analyzeProc
 includes(analyzeProcessed(dry, compressed, defaults), /compression/);
 includes(analyzeProcessed(dry, compressed.map(x => .2 * x), defaults), /compression/);
 includes(analyzeProcessed(dry, chopped, defaults), /syllables/);
+// A shout can exclude the quieter words from the main loudness estimate.
+// Still check those words for a closing gate, without flagging room tone.
+const varying = clip({room: () => -72, speech: i =>
+  i < 100 ? -43 : i < 130 ? -72 : i < 240 ? -56 : -25});
+const gateCheck = thresh => analyze(varying, {gain: 12, gate: {on: true, thresh}}).warnings;
+includes(gateCheck(-36), /cut off quiet/);
+assert.ok(!gateCheck(-45).some(w => /cut off quiet/.test(w)));
+function attenuate(from, to, dB) {
+  const y = varying.slice();
+  for (let i = from * rate; i < to * rate; i++) y[i] *= amp(-dB);
+  return y;
+}
+includes(analyzeProcessed(varying, attenuate(6, 6.3, 25), defaults), /6\.0 s/);
+assert.deepEqual(analyzeProcessed(varying, attenuate(5, 5.5, 25), defaults), []);
+assert.deepEqual(analyzeProcessed(varying, attenuate(6, 6.04, 25), defaults), []);
+assert.deepEqual(analyzeProcessed(varying, varying.map(x => x * .05), defaults), []);
 includes(analyzeProcessed(dry, bright, defaults), /high frequencies/);
 includes(analyzeProcessed(quiet, clipped), /full scale/);
 const flatTops = dry.map(x => Math.max(-.06, Math.min(.06, x)) / 2);
