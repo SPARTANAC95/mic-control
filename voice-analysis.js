@@ -158,7 +158,7 @@
 
     if (s.denoise?.on) {
       warnings.push('If Discord also removes noise, try one suppressor at a time. Stacking them can make speech sound robotic.');
-      const strength = s.denoise.strength;
+      const strength = s.denoise.model==='df3' ? null : s.denoise.strength;
       if (clear && ((strength === 'strong' && (snr >= 26 || gateOn)) || (strength === 'medium' && snr >= 38))) {
         suggest('denoise.strength', snr >= 35 ? 'light' : 'medium', 'Ease noise suppression',
           'Compare consonants and breaths with lighter suppression at the same playback level.');
@@ -168,8 +168,8 @@
       suggest('denoise.on', false, 'Try suppression off',
         'Your voice is well above the room noise. Listen for clearer consonants and a more natural tail.');
     if (clear && s.denoise && !s.denoise.on && snr >= 13 && snr < 19)
-      suggest('denoise.on', true, 'Try light noise suppression',
-        'The room is audible between words. Compare with light suppression before enabling a second filter in Discord.');
+      suggest('denoise.on', true, s.denoise.model==='df3' ? 'Try DeepFilterNet3' : 'Try light noise suppression',
+        'The room is audible between words. Compare with suppression before enabling a second filter in Discord.');
     if (s.route === 'guitar' && !s.guitar?.mute)
       warnings.push('Guitar is mixed with the voice. Mute Guitar for a voice-only measurement.');
 

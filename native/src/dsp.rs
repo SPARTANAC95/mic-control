@@ -11,10 +11,11 @@ use std::{f64::consts::TAU, path::Path};
 pub const BLOCK: usize = 480;
 pub const RATE: f64 = 48000.;
 pub type Frame = [f32; BLOCK];
-// Align graphs at a common point, including when a preset removes RNNoise.
+// Align graphs at a common point, including when a preset swaps suppressors.
 // Publish the block in the same callback that completes it. Packets shorter
 // than a block can leave 0..479 frames in the assembler (reported separately).
-pub const ALIGN: usize = 1536;
+// DeepFilterNet3 needs 30 ms plus downstream VST lookahead.
+pub const ALIGN: usize = 4 * BLOCK;
 pub const LATENCY: usize = ALIGN;
 // On an interruption allow for every unsubmitted partial block too.
 pub const FLUSH: usize = LATENCY + BLOCK;
@@ -29,6 +30,7 @@ pub struct Spec {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum StageSpec {
     Repair,
+    DeepFilter,
     Cleanup {
         #[serde(default)]
         focus: bool,
@@ -122,6 +124,7 @@ impl Filter {
 }
 enum Stage {
     Repair(Repair),
+    DeepFilter(Box<crate::deep::Deep>),
     Cleanup(Box<Cleanup>),
     Distance(Distance),
     Leveler(Leveler),
@@ -148,6 +151,10 @@ impl Spec {
         let mut delay = 0usize;
         for stage in self.stages {
             stages.push(match stage {
+                StageSpec::DeepFilter => {
+                    delay += 3 * BLOCK;
+                    Stage::DeepFilter(Box::new(crate::deep::Deep::new()))
+                }
                 StageSpec::Repair => {
                     delay += LOOK;
                     Stage::Repair(Repair::default())
@@ -237,6 +244,7 @@ impl Graph {
         for s in &mut self.stages {
             match s {
                 Stage::Repair(r) => r.process(block),
+                Stage::DeepFilter(net) => net.process(block),
                 Stage::Cleanup(c) => self.invalid += c.process(block),
                 Stage::Distance(d) => d.process(block),
                 Stage::Leveler(l) => l.process(block),

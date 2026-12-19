@@ -9,7 +9,7 @@ Discord, OBS, games, browsers. It runs inside Windows' own audio engine through
 [Equalizer APO](https://sourceforge.net/projects/equalizerapo/), so apps get the finished sound,
 even while this window is closed.
 
-- Noise gate, AI noise suppression (RNNoise), EQ with named bands, warmth (analog-style saturation),
+- Noise gate, AI noise suppression (DeepFilterNet3 or RNNoise), EQ with named bands, warmth (analog-style saturation),
   de-esser, compressor and a true-peak limiter
 - Effects rack: reverbs (Valhalla Supermassive, Dragonfly), voice FX (Graillon), drive (TSE 808)
 - Guitar on Input 2 with its own chain, mute and presets
@@ -73,11 +73,13 @@ Rust Live is an optional Windows x64 engine. It runs the selected mic through th
 4. In **Settings → Rust Live** select **Start Rust Live**. Wait for a running status. In Discord select **CABLE Output** as the input device and use Mic Test before unmuting. The cable playback endpoint must be the standard VB-Audio CABLE Input at 48 kHz, mono or stereo.
 5. **Mute cable** and the tray shortcut mute only this voice feed. The raw microphone and independent audio such as Soundboard clips stay available. Closing to the tray leaves the session running. **Stop Rust Live** or Quit ends it. To return to the original setup, mute the call, stop Rust Live, choose **Reconnect** and select the physical mic in Discord again.
 
+**Mic → Noise suppression** selects one filter at a time. **DeepFilterNet3** is the default model for new settings and the **Podcast Deep** preset. **Off** bypasses suppression. **RNNoise** exposes Light, Medium and Strong voice thresholds. Existing saved sounds using RNNoise retain it. Both filters require 48 kHz. The model is part of the voice preset and does not change your microphone gain or gate threshold.
+
 **Voice profile** in Settings applies only to Rust Live. **Standard** is the default and keeps your existing processing. **Adaptive** repairs short isolated clicks, softens sustained breath-like sounds and keeps your saved EQ. With noise suppression on, it adjusts filtering to the room. With Noise gate on, it uses Smart gate to keep quiet words audible. With compression on, it gently raises soft speech and trims loud callouts before the limiter. Bypassing effects bypasses all of this. Returning to Standard restores your previous gate choice. The profile is saved separately from presets. Protected mode locks profile changes during a live session.
 
 **Distance assist** is an optional Adaptive control for changes in speaking level when you lean away or move closer. It requires Compressor. Start by speaking at your normal distance. It learns a reference from the first 1.2 seconds of qualifying speech, adjusts up to 4.5 dB before compression and learns again after eight seconds without qualifying speech. It estimates voice level and cannot measure physical distance. New processing chains start with a fresh reference. Standard ignores the switch.
 
-**Neural Focus** is an optional switch under Adaptive. Turn on effects and noise suppression on the Mic page first. Focus works alongside RNNoise to reduce residual noise and preserve softer speech. It uses existing audio buffers and runs locally. Its model was trained on synthetic sounds. It may still soften quiet syllables or leave keyboard taps audible. The switch starts off and is remembered separately from presets. Standard ignores it. Switching off noise suppression pauses Focus.
+**Neural Focus** is an optional switch under Adaptive. Turn on effects and RNNoise on the Mic page first. DeepFilterNet3 runs independently and suspends Focus. Focus works alongside RNNoise to reduce residual noise and preserve softer speech. It uses existing audio buffers and runs locally. Its model was trained on synthetic sounds. It may still soften quiet syllables or leave keyboard taps audible. The switch starts off and is remembered separately from presets. Standard ignores it. Switching off noise suppression pauses Focus.
 
 Select **Compare** beside Neural Focus to try it without enabling it. Import a dry take with a few seconds of room noise, normal speech and a quiet line. **Blind test** selects Adaptive and Neural Focus when both are available. Listen for the ends of quiet words before deciding.
 
@@ -85,7 +87,7 @@ Use **Compare in Voice Lab** to audition Rust profiles on the same take without 
 
 **Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Leave it off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
 
-The DSP uses 480-sample blocks and aligns effects to 1,536 samples for smooth switching. The fixed processing delay is 32 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
+The DSP uses 480-sample blocks and aligns effects to 1,920 samples for smooth switching. The fixed processing delay is 40 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
 
 **Cable signal** indicates a recent write to CABLE Input containing a peak at or above −60 dBFS. **Cable quiet** means Windows accepted writes without a recent signal at that level. These confirm the local output only. A background noise can trigger the indicator, and Discord may use a different input or suppress the sound. A missing report clears confirmation after one second. Status updates every 400 ms while the window is visible. The local delay estimate combines DSP, partial block and queued frames, excluding microphone hardware, the network and Discord. Audio CPU shows one thread as a percentage of one core over a roughly two-second interval.
 
@@ -309,6 +311,7 @@ against the exact version Mic Control was tested with. Installers are never run:
 
 | Plugin | Maker | Used for |
 |---|---|---|
+| DeepFilterNet3 | Hendrik Schröter (MIT) | 48 kHz speech enhancement |
 | RNNoise 1.21 | werman (GPL-3) | AI noise suppression |
 | TDR Nova / Kotelnikov / VOS SlickEQ | Tokyo Dawn Labs | de-esser, compressor, warmth |
 | LoudMax 1.47 | Thomas Mundt | limiter |
@@ -364,6 +367,7 @@ The render check needs FFmpeg and installed plugins. Benchmarks exercise individ
 - Rebuild with `.\native\build.ps1` on a Windows x64 MSVC Rust toolchain with edition 2024 support. Add `-Offline` when Cargo dependencies are cached and `-WithPlugins` for all installed VST integration tests. Run `python tools/test_native_live.py` for the server, recovery and native process tests.
 
 - `voice-lab.js`, `voice-capture.js` and `voice-worker.js` manage the reference, audio-thread capture and worker-based analysis and Opus encoding. `voice-analysis.js` is dependency-free.
+- `native/build.ps1` builds both Rust Live and the mono VST2 adapter `plugins/MicDeepFilter3.dll`. The native stage takes 30 ms and the adapter buffers an additional 10 ms to support arbitrary packet sizes. They use identical weights and require no network or external inference runtime. For a model rebuild see `tools/pack_df3.py`, the [upstream DeepFilterNet project](https://github.com/Rikorose/DeepFilterNet) and `native/DeepFilterNet-LICENSE-MIT.txt`.
 - Rust Live embeds `native/src/focus.bin` at build time. Normal builds use the checked-in weights. For model development only, `python tools/train_focus.py` generates synthetic examples with NumPy and replaces the weights. Rebuild Rust Live and run the audio checks before using a new model.
 - `voice_render.py` runs the installed VSTs in an isolated, timeout-bounded child process. The standard system route uses Equalizer APO. Rust Live has its own VST host. The optional Windows x64 Rust library `voice/bin/VoiceCore.dll` accelerates gain and EQ in offline comparisons. Without it the renderer uses Python. Rebuild with `.\voice\build.ps1` using the x64 Windows MSVC Rust toolchain with edition 2024 support. No external crates are needed.
 

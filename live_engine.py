@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 EXE = ROOT / "native" / "bin" / "MicLive.exe"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LABEL = "CABLE Input (VB-Audio Virtual Cable)"
-LATENCY = 32.0  # 1536 frames. The partial input packet is measured separately.
+LATENCY = 40.0  # 1920 frames. The partial input packet is measured separately.
 
 
 def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=False):
@@ -47,7 +47,12 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
     if s["lowcut"]["on"]:
         for q in (.54, 1.31):
             eq("HPQ", s["lowcut"]["freq"], q)
-    if s["denoise"]["on"]:
+    deep = s["denoise"]["on"] and s["denoise"]["model"] == "df3"
+    if deep:
+        if "df3" in lib.disabled:
+            raise ValueError("DeepFilterNet3 is paused by crash protection. Choose RNNoise or turn suppression off.")
+        stages.append(dict(kind="deepfilter"))
+    elif s["denoise"]["on"]:
         grace = "VAD Grace Period (10ms per unit)"
         if not lib.usable("rnnoise"):
             raise ValueError("Noise suppression is missing or paused. Turn it off to use Rust Live.")
@@ -55,7 +60,7 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
                            grace: lib.norm("rnnoise", grace, 20)})
     if adaptive:
         # Use the same validated RNNoise controls, inside the aligned wet/dry stage.
-        params = stages.pop()["params"] if s["denoise"]["on"] else None
+        params = stages.pop()["params"] if s["denoise"]["on"] and not deep else None
         cleanup = dict(kind="cleanup", params=params)
         if focus and params is not None:
             cleanup["focus"] = True
@@ -90,9 +95,11 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
     if adaptive and s["comp"]["on"]:
         stages.append(dict(kind="leveler"))
     fixed("limiter", "loudmax", chain.limiter_values)
-    # The catalog lists RNNoise as zero-delay even though it buffers two frames.
-    # The host checks actual delay again after the plugin quality modes are set.
-    delay = chain.chain_latency_ms(s, lib) + (20 if s["denoise"]["on"] else 0)
+    # The standalone DLL buffers an extra 10 ms for arbitrary host packets.
+    # The engine calls the same model directly with an exact hop.
+    delay = chain.chain_latency_ms(s, lib)
+    if deep:
+        delay += 30 - (lib.latency_ms("df3") if lib.usable("df3") else 0)
     if delay + (16 / 48 if adaptive else 0) > LATENCY:
         raise ValueError("This rack exceeds the Rust Live delay budget. Remove a lookahead effect.")
     return {"gain": 10 ** (round(s["gain"], 1) / 20), "stages": stages}
@@ -678,6 +685,8 @@ class Engine:
                 raise ValueError("Neural Focus requires Adaptive voice.")
             if self.active and self.protected:
                 raise ValueError("Turn off protected mode before changing Neural Focus.")
+            if body["focus"] and app.applied["denoise"].get("model") == "df3":
+                raise ValueError("Neural Focus requires RNNoise noise suppression.")
             if body["focus"] and not (app.applied["enabled"] and app.applied["denoise"]["on"]):
                 raise ValueError("Enable effects and noise suppression before using Neural Focus.")
         if "distance" in body:

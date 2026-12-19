@@ -85,7 +85,7 @@ const VoiceLab=(()=>{
             <hr>
             <h4>What you'll hear</h4>
             <label class="vl-label" id="vlNativeRow"><input id="vlNative" type="checkbox">Compare Rust Live profiles</label>
-            <p>Compare your mic settings with Studio Classic, saved presets and a mono Opus simulation. Rust Live includes Neural Focus when noise suppression is on.</p>
+            <p>Compare your mic settings with Studio Classic, saved presets and a mono Opus simulation. Rust Live includes Neural Focus with RNNoise.</p>
             <p>Use headphones. The comparison cannot reproduce Discord filters, network loss or another listener’s setup.</p>
           </div>
           <div id="vlResults" hidden>
@@ -122,11 +122,11 @@ const VoiceLab=(()=>{
     const detached=!!state.apo.detached;
     hide('NativeRow',!state.live?.available);
     const adaptive=!!state.live?.adaptive, smartGate=adaptive || !!state.live?.smartGate;
-    const focusEnabled=adaptive && !!state.live?.focus;
+    const focusEnabled=adaptive && !!state.live?.focus && settings.denoise?.model==='rnnoise';
     const focusPair=compareProfiles==='focus' || (focusEnabled && compareProfiles!==true);
     el('Native').checked=!!state.live?.available && (compareProfiles===true || compareProfiles==='focus' || !!state.live?.active || adaptive);
     const compareBoth=()=>el('Native').checked && settings.enabled;
-    const compareFocus=()=>compareBoth() && settings.denoise?.on;
+    const compareFocus=()=>compareBoth() && settings.denoise?.on && settings.denoise.model==='rnnoise';
     const profileIds=['current','variant','focus'];
     // Keep the current slot tied to the actual profile for calibration and Opus.
     function renderer(id,profile=settings) {
@@ -134,7 +134,7 @@ const VoiceLab=(()=>{
       if(id==='variant')return adaptive?'standard':'adaptive';
       if(id==='focus')return focusEnabled?'adaptive':'focus';
       if(!adaptive)return 'standard';
-      return focusEnabled && profile.enabled && profile.denoise?.on?'focus':'adaptive';
+      return focusEnabled && profile.enabled && profile.denoise?.on && profile.denoise.model==='rnnoise'?'focus':'adaptive';
     }
     const titles={standard:'Standard',adaptive:'Adaptive',focus:'Neural Focus'};
     const soundLabel=id=>compareBoth() && profileIds.includes(id) ? titles[renderer(id)] : labels[id];

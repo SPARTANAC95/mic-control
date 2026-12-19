@@ -24,6 +24,7 @@ try {
     & $compiler build @flags
     if ($LASTEXITCODE) { throw 'Native build failed.' }
     New-Item -Path $bin -ItemType Directory -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $target 'release\mic_deep_filter.dll') -Destination (Join-Path $root 'plugins\MicDeepFilter3.dll') -Force
     Copy-Item -LiteralPath (Join-Path $target 'release\mic-live.exe') -Destination (Join-Path $bin 'MicLive.exe') -Force
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags

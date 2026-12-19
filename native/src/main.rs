@@ -1,6 +1,7 @@
 //! Audio endpoints open only for an explicit, pinned live session or silent
 //! clock check. EOF on the live control pipe ends the session.
 mod adaptive;
+mod deep;
 mod diagnostics;
 mod dsp;
 mod focus;
@@ -322,7 +323,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1.6");
+            println!("Mic Control Rust Live 1.7");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),

@@ -211,7 +211,7 @@ class EngineTests(unittest.TestCase):
             self.change(focus=True)
         self.assertNotIn("focus", self.e.live.settings())
         for s in (self.e.current, self.e.applied):
-            s["denoise"]["on"] = True
+            s["denoise"].update(on=True, model="rnnoise")
         with patch.object(self.e.lib, "usable", return_value=True):
             self.assertTrue(self.change(focus=True)["focus"])
             self.assertTrue(live.Engine(json.loads(server.STATE_FILE.read_bytes())["live"]).focus)
@@ -559,7 +559,7 @@ class NativeProcessTests(unittest.TestCase):
         worker.update(worker.desired[1], False)
         wait_for(lambda: not worker.status.get("muted"))
         self.assertEqual(worker.status["dspInvalid"], 0)
-        self.assertEqual(worker.status["latencyMs"], 32.0)
+        self.assertEqual(worker.status["latencyMs"], live.LATENCY)
         self.assertEqual(worker.status["assemblyMs"], 0)
         self.assertGreater(worker.status["blocks"], 0)
         self.assertGreaterEqual(worker.status["maxMs"], worker.status["meanMs"])

@@ -2292,6 +2292,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     adaptive = profile in ("adaptive", "focus")
                     focus = profile == "focus"
+                    if focus and settings["denoise"]["model"] == "df3":
+                        raise ValueError("Neural Focus requires RNNoise.")
                     if focus and not (settings["enabled"] and settings["denoise"]["on"]):
                         raise ValueError("Enable noise suppression to preview Neural Focus.")
             finally:

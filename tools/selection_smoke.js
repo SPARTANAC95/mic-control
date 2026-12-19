@@ -23,6 +23,21 @@ async page => {
   await page.click('[data-go=mic]');
   await page.click('#micBuiltins button:first-child');
   await current('Podcast Deep');
+  const model=page.locator('#noiseModel [aria-pressed=true]');
+  check(await model.getAttribute('data-v')==='df3','Wrong Podcast Deep suppressor');
+  check(!await page.isVisible('#denoiseSeg'),'RNNoise controls shown with DeepFilterNet3');
+  await page.locator('#cleanupPanel').screenshot({path:'output/df3.png'});
+  for(const width of [320,720,1320]){
+    await page.setViewportSize({width,height:900});
+    check(await page.locator('#noiseModel button').evaluateAll(btns=>btns.every(el=>el.scrollWidth<=el.clientWidth+1)),'Noise model text clipped at '+width);
+  }
+  await page.click('#noiseModel [data-v=rnnoise]');
+  check(await page.isVisible('#denoiseSeg'),'Missing RNNoise controls');
+  await page.click('#noiseModel [data-v=off]');
+  check(!await page.isVisible('#denoiseSeg'),'Options visible with suppression off');
+  await page.click('#micBuiltins button:first-child');
+  await current('Podcast Deep');
+  check(await model.getAttribute('data-v')==='df3','Podcast Deep recall did not restore DeepFilterNet3');
   const first='Podcast & gaming (30 cm)', second='Secondary "voice"';
   await save(first); await save(second);
   const a=page.locator('#micCustom .pitem').filter({hasText:first});
@@ -34,6 +49,7 @@ async page => {
   await page.waitForFunction(()=>!previewTimer && !previewPending);
   await page.screenshot({path:'output/preset-identity.png'});
   await page.reload(); await idle(); await current(second);
+  check(await model.getAttribute('data-v')==='df3','Filter lost on reload');
   const rename=page.getByRole('button',{name:'Rename preset '+second,exact:true});
   await rename.click(); await page.fill('#micCustom .rename','Discard me');
   await page.keyboard.press('Escape'); await current(second);
@@ -72,6 +88,7 @@ async page => {
   await page.locator('#gCustom .pitem').filter({hasText:'Clean 1'}).click();
   await current('Clean 1','g'); await erase('g');
   await page.click('[data-go=mic]');
+  await page.click('#noiseModel [data-v=rnnoise]');
   await page.click('#denoiseSeg [data-v=strong]');
   for(const width of [320,720,1080,1101,1320]){
     await page.setViewportSize({width,height:840});

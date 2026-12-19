@@ -598,7 +598,11 @@
             </section>
             <section id="cleanupPanel" class="card" style="--i:2">
               <div class="card-head"><div><h2>Noise suppression</h2><p class="desc">Reduce fans, keyboard taps and room noise.</p></div></div>
-              <div class="seg" id="denoiseSeg"></div>
+              <div class="seg" id="noiseModel" role="group" aria-label="Noise suppression model"></div>
+              <div id="noiseOptions" hidden>
+                <div class="seg" id="denoiseSeg" role="group" aria-label="RNNoise voice threshold"></div>
+                <p class="desc">Higher thresholds cut more quiet sounds and may mute soft words.</p>
+              </div>
               <div style="margin-top:18px">
                 <div class="row" data-dim="lowcut.on"><div class="txt"><b>Low cut</b><span>Removes rumble, desk bumps and pops below this.</span><div class="sub-ctls" id="lowcutCtl"></div></div><button class="tg" data-switch="lowcut.on" role="switch" aria-label="Low cut"></button></div>
                 <div class="row" data-dim="gate.on"><div class="txt"><b>Noise gate</b><span>Turns the room down whenever you stop talking.</span><div class="sub-ctls" id="gateCtl"></div></div><button class="tg" data-switch="gate.on" role="switch" aria-label="Noise gate"></button></div>
@@ -1116,8 +1120,14 @@ function buildMic() {
   switchFor($('[data-switch="enabled"]'), 'enabled');
   segmented($('#routeSeg'), ROUTES, () => (cur.route === 'guitar' ? 'in1' : cur.route), (v) => { cur.route = v; }, { vertical: false, disabled: () => cur.route === 'guitar' || !!state?.live?.active });
   syncers.push(() => { $('#routeHint').textContent = state.live?.active ? 'Stop Rust Live before changing the input.' : cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Select one input or mix both to centre your voice. Stereo keeps left and right separate.'; });
-  segmented($('#denoiseSeg'), [{ value: 'off', label: 'Off' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }],
-    () => (cur.denoise.on ? cur.denoise.strength : 'off'), (v) => { cur.denoise.on = v !== 'off'; if (v !== 'off') cur.denoise.strength = v; }, { vertical: false });
+  segmented($('#noiseModel'), [{value:'off',label:'Off'}, {value:'df3',label:'DeepFilterNet3'}, {value:'rnnoise',label:'RNNoise'}],
+    () => cur.denoise.on ? cur.denoise.model : 'off', (v) => {
+      cur.denoise.on = v !== 'off';
+      if (cur.denoise.on) cur.denoise.model = v;
+    }, {vertical:false});
+  segmented($('#denoiseSeg'), [{value:'light',label:'Light'}, {value:'medium',label:'Medium'}, {value:'strong',label:'Strong'}],
+    () => cur.denoise.strength, (v) => { cur.denoise.strength=v; }, {vertical:false});
+  addSync(() => { $('#noiseOptions').hidden = !(cur.denoise.on && cur.denoise.model==='rnnoise'); });
   switchFor($('[data-switch="lowcut.on"]'), 'lowcut.on');
   slider($('#lowcutCtl'), { path: 'lowcut.freq', min: 20, max: 300, log: true, fmt: fmtHz, label: 'Cut below', def: 80 });
   switchFor($('[data-switch="gate.on"]'), 'gate.on');
@@ -2547,7 +2557,7 @@ function autoLevel() {
     const gate = clamp(Math.round(noiseTop + gain + 6), -60, clamp(Math.round(speech + gain - 14), -60, -10));
     const snr = speech - noise, rank = { off: 0, light: 1, medium: 2, strong: 3 };
     const want = snr < 22 ? 'strong' : snr < 32 ? 'medium' : null, had = cur.denoise.on ? cur.denoise.strength : 'off';
-    const denoise = want && rank[want] > rank[had] && currentDevice()?.rate === 48000 && catalog.rnnoise?.installed !== false ? want : null;
+    const denoise = cur.denoise.model === 'rnnoise' && want && rank[want] > rank[had] && currentDevice()?.rate === 48000 && catalog.rnnoise?.installed !== false ? want : null;
     const room = snr >= 45 ? 'a very quiet room' : snr >= 35 ? 'a quiet room' : snr >= 25 ? 'some background noise' : 'a noisy room';
     const warn = peak >= -0.5 ? 'Your mic is clipping before it reaches Mic Control. Turn the gain knob on your audio interface down a little and measure again.'
       : requested > headroom ? 'The loudest part of this take limits the suggested boost. Measure again with normal speech if you bumped the mic.'

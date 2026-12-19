@@ -12,7 +12,7 @@ async page=>{
   await page.click('[data-go=settings]');
   await page.click('#profileAdaptive');await idle();
   if(!before.denoise.on)check(await page.isDisabled('#liveFocus'),'Enabled without noise suppression');
-  await apply({...before,enabled:true,denoise:{on:true,strength:'light'}});
+  await apply({...before,enabled:true,denoise:{on:true,model:'rnnoise',strength:'light'}});
   await page.click('#liveFocus');await idle();
   await page.waitForSelector('#liveFocus[aria-checked=true]');
   await page.reload();await idle();

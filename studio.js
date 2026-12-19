@@ -206,6 +206,7 @@ const Studio = (() => {
       settings.comp.makeup = 7;
       settings.deesser.thresh = -32;
       settings.denoise.on = suppress;
+      settings.denoise.model = "rnnoise";
       recipes.push({name,builtin:true,fixedLevel:true,settings,
         hint:'Classic voice · +4 dB gain · −39 dB gate · ' + (suppress?'light noise suppression':'noise suppression off')});
     }

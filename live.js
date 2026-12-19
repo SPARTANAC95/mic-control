@@ -571,7 +571,7 @@ const LiveEngine = (() => {
     const apo = micConnected();
     const sound = l.protected ? state.applied : cur;
     const raw = !sound.enabled || bypass || state.voiceMeasuring;
-    const focusActive=l.adaptive && l.focus && sound.denoise?.on && !raw && !l.error && !pending;
+    const focusActive=l.adaptive && l.focus && sound.denoise?.model==='rnnoise' && sound.denoise?.on && !raw && !l.error && !pending;
     const engine = active ? (focusActive ? 'Rust Live \u00b7 Neural Focus' : l.adaptive ? 'Rust Live \u00b7 Adaptive' : 'Rust Live') : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
     const detail = active && (!l.running || l.pulse?.link==='stale') ? ' · '+s.label : active && l.mutePending ? ' · '+s.label :
       (active || apo) ? cur.mute ? ' · Muted' : raw ? ' · Bypassed' : '' : '';
@@ -590,13 +590,13 @@ const LiveEngine = (() => {
       'Hold edits until Apply and pause automatic reloads on either engine.'));
     const profileLock = lock || (!l.available ? 'Rust Live is unavailable.' :
       active && l.protected ? 'Turn off protected mode to switch profiles while live.' : '');
-    $('#focusRow').hidden = !l.adaptive;
+    $('#focusRow').hidden = !l.adaptive || cur.denoise?.model==='df3';
     const focusReady = cur.enabled && cur.denoise?.on;
     $('#liveFocus').disabled = !!profileLock || (!focusReady && !l.focus);
     $('#focusCompare').disabled = pending || !focusReady || !l.available;
     $('#liveFocus').setAttribute('aria-checked', String(!!l.focus));
     set($('#focusHint'), profileLock || (!focusReady ?
-      (l.focus?'Paused. ':'')+'Enable effects and noise suppression on the Mic page to use Neural Focus.' :
+      (l.focus?'Paused. ':'')+'Enable effects and RNNoise on the Mic page to use Neural Focus.' :
       'Reduces leftover background noise and helps quiet speech. Compare it on your voice before using it in a call.'));
     $('#distanceRow').hidden = !l.adaptive;
     $('#liveDistance').disabled = !!profileLock || !cur.enabled || !cur.comp?.on;

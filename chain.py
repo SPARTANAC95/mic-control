@@ -1,7 +1,7 @@
 """Sound logic for Mic Control: settings, the plugin library, and the Equalizer APO config it writes.
 Also the Sound modes (Movie, Night, Game...) for what you hear; see the end of this file.
 
-Signal flow (mic):  boost -> rumble cut -> AI noise removal (RNNoise) -> gate (ReaGate)
+Signal flow (mic):  boost -> rumble cut -> AI noise removal (DeepFilterNet3 or RNNoise) -> gate (ReaGate)
                     -> tone EQ (Equalizer APO's own filters) -> warmth (TDR SlickEQ "Deep" stage)
                     -> de-esser (TDR Nova)
                     -> compressor (TDR Kotelnikov) -> effects rack -> limiter (LoudMax)
@@ -44,7 +44,7 @@ DEFAULTS = {
     "mute": False,
     "gain": 0.0,
     "lowcut": {"on": True, "freq": 80.0},
-    "denoise": {"on": False, "strength": "light"},
+    "denoise": {"on": False, "model": "df3", "strength": "light"},
     "gate": {"on": False, "thresh": -50.0, "range": 30.0, "attack": 1.0, "hold": 100.0, "release": 200.0},
     "bass": {"gain": 0.0, "freq": 120.0, "q": 0.7},
     "mud": {"gain": 0.0, "freq": 300.0, "q": 1.2},
@@ -102,6 +102,11 @@ class Library:
                 raise ValueError("not a catalog")
         except (OSError, ValueError) as e:
             self.plugins, self.load_error = {}, str(e)
+        # Our own mono VST is built alongside MicLive, outside the third-party catalog.
+        if not self.load_error:
+            self.plugins["df3"] = dict(id="df3", file="MicDeepFilter3.dll", name="DeepFilterNet3",
+                                       vendor="Mic Control", category="Noise", rack=False,
+                                       route="names", latency=1920, params=[])
         self.hosts = {}       # plugin id -> loaded VST instance, only for chunk-based plugins
         self.chunk_cache = {}  # (plugin id, values) -> base64 chunk
         self.failures = []     # plugins that couldn't produce their state (logged by the server)
@@ -203,7 +208,10 @@ class Library:
         return self.chunk_cache[key]
 
     def latency_ms(self, pid, rate=48000):
-        return self.plugins[pid]["latency"] / rate * 1000
+        frames = self.plugins[pid]["latency"]
+        if pid == "rnnoise" and not frames:
+            frames = 960  # Actual buffering in the bundled VST.
+        return frames / rate * 1000
 
 
 def _num(text):
@@ -321,8 +329,15 @@ def sanitize(raw, lib):
             target["on"] = bool(src["on"])
     g = raw.get("guitar") if isinstance(raw.get("guitar"), dict) else {}
     s["guitar"]["mute"] = bool(g.get("mute", False))
-    if isinstance(raw.get("denoise"), dict) and isinstance(raw["denoise"].get("strength"), str) and raw["denoise"]["strength"] in DENOISE:
-        s["denoise"]["strength"] = raw["denoise"]["strength"]
+    noise = raw.get("denoise")
+    if isinstance(noise, dict):
+        # Existing saved sounds without a model were built for RNNoise.
+        if noise.get("model") in ("df3", "rnnoise"):
+            s["denoise"]["model"] = noise["model"]
+        elif noise.get("on"):
+            s["denoise"]["model"] = "rnnoise"
+        if isinstance(noise.get("strength"), str) and noise["strength"] in DENOISE:
+            s["denoise"]["strength"] = noise["strength"]
     s["rack"] = sanitize_rack(raw.get("rack"), lib)
     s["guitar"]["rack"] = sanitize_rack(g.get("rack"), lib)
     # the guitar switch and the "Mic 1 + Guitar 2" route are the same thing
@@ -399,7 +414,10 @@ def voice_lines(s, lib, plugin_dir):
         f = s["lowcut"]["freq"]
         # two stacked high-passes = 24 dB/octave Butterworth
         lines += [f"Filter: ON HPQ Fc {f:g} Hz Q 0.54", f"Filter: ON HPQ Fc {f:g} Hz Q 1.31"]
-    if s["denoise"]["on"] and lib.usable("rnnoise"):
+    if s["denoise"]["on"] and s["denoise"].get("model") == "df3":
+        if lib.usable("df3"):
+            lines += ["If: sampleRate == 48000", lib.line("df3", {}, plugin_dir).rstrip(), "EndIf:"]
+    elif s["denoise"]["on"] and lib.usable("rnnoise"):
         # RNNoise's model only works at 48 kHz; at any other rate Windows might switch to, skip it
         lines += ["If: sampleRate == 48000",
                   lib.line("rnnoise", {"VAD Threshold": DENOISE[s["denoise"]["strength"]],
@@ -514,12 +532,12 @@ def render(s, lib, pattern, plugin_dir, bypass=False):
 
 
 def chain_latency_ms(s, lib, rate=48000):
-    """Delay the plugins add to the voice (shown in the app; Discord etc. never notice under ~30 ms)."""
+    """Plugin lookahead and internal buffering on the standard voice route."""
     if not s["enabled"]:
         return 0.0
     ids = []
     if s["denoise"]["on"] and rate == 48000:
-        ids.append("rnnoise")
+        ids.append(s["denoise"].get("model", "rnnoise"))
     if s["deesser"]["on"]:
         ids.append("nova")
     if s["comp"]["on"]:
@@ -533,6 +551,9 @@ def chain_latency_ms(s, lib, rate=48000):
 def builtin_presets(lib):
     def p(**over):
         s = sanitize({}, lib)
+        # Preserve other recipes that explicitly specify RNNoise thresholds.
+        if "denoise" in over and "model" not in over["denoise"]:
+            s["denoise"]["model"] = "rnnoise"
         for k, v in over.items():
             if isinstance(v, dict):
                 s[k].update(v)
@@ -546,7 +567,7 @@ def builtin_presets(lib):
     # gains are measured, not guessed: tools/balance.py runs speech through Equalizer APO's own engine and
     # every preset lands on the same loudness (-17 LUFS), so switching changes the sound, not the volume.
     return {
-        "Podcast Deep": p(lowcut={"on": True, "freq": 75}, denoise={"on": True, "strength": "light"},
+        "Podcast Deep": p(lowcut={"on": True, "freq": 75}, denoise={"on": True, "model": "df3", "strength": "light"},
                           gate={"on": True, "thresh": -48, "range": 25}, bass={"gain": 4, "freq": 140, "q": 0.8},
                           mud={"gain": -4, "freq": 380, "q": 1.2}, presence={"gain": 2.5, "freq": 3800, "q": 0.9},
                           deesser={"on": True, "freq": 6500, "thresh": -36, "q": 1.0},

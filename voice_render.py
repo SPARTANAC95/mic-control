@@ -1,7 +1,7 @@
 """Local, in-memory preview of the mic path. No device, live config or recording files.
 
 The caller supplies a mono dry take, already converted to 48 kHz. The original
-device rate only controls whether the live RNNoise condition would be true.
+device rate only controls whether the 48 kHz noise suppressor would be active.
 VSTs run in a disposable process, never inside the HTTP server.
 """
 import array
@@ -240,6 +240,8 @@ def _render_pcm(raw, settings, disabled, rate):
     if s["denoise"]["on"]:
         if rate != RATE:
             warnings.append("Noise removal is skipped because the microphone is not at 48 kHz.")
+        elif s["denoise"]["model"] == "df3":
+            samples = _insert(samples, lib, "df3", {}, warnings)
         else:
             grace = "VAD Grace Period (10ms per unit)"
             params = {"VAD Threshold": chain.DENOISE[s["denoise"]["strength"]],
