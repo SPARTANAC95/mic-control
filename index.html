@@ -719,6 +719,17 @@
               <div><small>Select in Discord</small><b id="liveDestination"></b></div>
             </div>
             <p id="liveRail" class="desc"></p>
+            <div id="voiceProfiles">
+              <div class="profile-row">
+                <b id="profileLabel">Voice profile</b>
+                <div class="seg h" role="group" aria-labelledby="profileLabel" aria-describedby="profileHint">
+                  <button id="profileStandard" aria-pressed="true">Standard</button>
+                  <button id="profileAdaptive" aria-pressed="false">Adaptive</button>
+                </div>
+                <button class="btn" id="compareProfiles">Compare in Voice Lab</button>
+              </div>
+              <p class="desc" id="profileHint"></p>
+            </div>
             <div id="liveHealth" hidden>
               <div class="perf-head"><b id="linkState"></b><span id="linkLevel"></span></div>
               <div id="linkTrack" aria-hidden="true"><i></i></div>

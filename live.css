@@ -29,6 +29,21 @@
 .live-path div+div::before, .live-path div+div::after {position:absolute; content:""; color:var(--accent); top:50%}
 .live-path div+div::before {width:18px; height:1px; background:currentColor; left:-31px}
 .live-path div+div::after {width:6px; height:6px; left:-21px; border:solid currentColor; border-width:1px 1px 0 0; transform:translateY(-44%) rotate(45deg)}
+#voiceProfiles {margin-top:16px; padding-top:16px; border-top:1px solid var(--line)}
+.profile-row {display:flex; align-items:center; gap:12px}
+.profile-row b {margin-right:auto; font-weight:500}
+.profile-row .seg {min-width:210px}
+#profileHint {line-height:1.5; font-size:13px; margin:9px 0 0}
+#voiceProfiles .seg button:disabled[aria-pressed=true] {opacity:.9}
+@container (max-width:565px) {
+  .profile-row {display:grid; grid-template-columns:1fr auto; gap:10px}
+  .profile-row .seg {grid-column:1/-1; grid-row:2; min-width:0}
+  #compareProfiles {white-space:normal; padding-inline:9px}
+}
+@container (max-width:310px) {
+  .profile-row {grid-template-columns:1fr}
+  #compareProfiles {grid-row:3}
+}
 .live-options {display:grid; grid-template-columns:1fr 1fr; column-gap:32px; margin-top:16px}
 .live-options .row, .live-options .row:first-child {border-top:1px solid var(--line); padding:14px 0 0; align-items:center}
 .live-options .txt span {display:block; line-height:1.5; margin-top:4px}

@@ -6,7 +6,7 @@ const VoiceLab=(()=>{
   let active=null;
   const waitText='Stay quiet for three seconds. Then speak at your usual distance, ending with a louder phrase.';
   const passage='Brate, je l’ me čuješ kako treba? Evo, pričam kao i svako veče kad smo na Discordu. Sad ću malo tiše, čisto da vidiš čuje li se svaka riječ. Čekaj, stani! S lijeve strane su, iza zida!';
-  const labels={original:'Original',current:'Current',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
+  const labels={original:'Original',current:'Current',variant:'Adaptive',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
   const names=Object.keys(labels);
   const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
   const db=x=>x>0?fmt(20*Math.log10(x))+' dBFS':'−∞ dBFS';
@@ -84,7 +84,7 @@ const VoiceLab=(()=>{
             <p>WAV recommended. The first 20 seconds are used. Without room tone, you can compare sounds but calibration stays off.</p>
             <hr>
             <h4>What you'll hear</h4>
-            <label class="vl-label" id="vlNativeRow"><input id="vlNative" type="checkbox">Preview with Rust Live</label>
+            <label class="vl-label" id="vlNativeRow"><input id="vlNative" type="checkbox">Compare Standard and Adaptive in Rust Live</label>
             <p>Original input, your current mic settings, Studio Classic, any saved preset and a mono Opus voice chat simulation.</p>
             <p>Use headphones. The comparison cannot reproduce Discord filters, network loss or another listener’s setup.</p>
           </div>
@@ -109,7 +109,7 @@ const VoiceLab=(()=>{
         <button id="vlReset" class="btn" hidden>New take</button></footer>
     </div>`;
   }
-  function open() {
+  function open(compareProfiles=false) {
     if(active || !state || actionBusy || $('.modal')) return;
     if(recorder || micOpening || !player.paused || $('#stTest').disabled) return toast('Finish your mic test first.');
     const prior=document.activeElement, modal=document.createElement('div');
@@ -121,7 +121,12 @@ const VoiceLab=(()=>{
     const settings=clone(cur), dev=currentDevice(), device=state.deviceId;
     const detached=!!state.apo.detached;
     hide('NativeRow',!state.live?.available);
-    el('Native').checked=!!state.live?.active;
+    const adaptive=!!state.live?.adaptive, smartGate=adaptive || !!state.live?.smartGate;
+    el('Native').checked=!!state.live?.available && (compareProfiles===true || !!state.live?.active || adaptive);
+    const compareBoth=()=>el('Native').checked && settings.enabled;
+    const isAdaptive=id=>id==='variant'?!adaptive:adaptive;
+    const soundLabel=id=>compareBoth() && (id==='current'||id==='variant') ?
+      (isAdaptive(id)?'Adaptive':'Standard') : labels[id];
     if(state.live?.protected) {
       el('Preview').textContent='Stage changes';
       el('PreviewHelp').textContent='Protected mode keeps your applied sound live until you choose Apply.';
@@ -460,12 +465,16 @@ const VoiceLab=(()=>{
       const visibleList=names.filter(id=>tracks.has(id));
       for (const id of names) {
         const btn=trackBtn(id), item=tracks.get(id);
+        btn.hidden=id==='variant' && !compareBoth();
+        $('b',btn).textContent=soundLabel(id);
         btn.disabled=!item;
         btn.setAttribute('aria-pressed',String(id===selected));
         const sub=jobs.has(id)?'Rendering…':errors.has(id)?'Unavailable':item?item.name:id==='tuned'?'Choose changes':'Waiting';
         $('small',btn).textContent=sub;btn.title=errors.get(id)||sub;
       }
-      el('Caption').textContent=blind?'Blind comparison':(track?.name||labels[selected]);
+      const isProfile=compareBoth() && (selected==='current'||selected==='variant');
+      el('Caption').textContent=blind?'Blind comparison':isProfile ?
+        soundLabel(selected)+' \u00b7 '+track.name : (track?.name||soundLabel(selected));
       hide('Normal',!!blind);hide('Hidden',!blind);
       hide('Results',!!blind);hide('BlindHelp',!blind);
       el('Blind').disabled=visibleList.length<2 || !!jobs.size;
@@ -476,7 +485,7 @@ const VoiceLab=(()=>{
       if(!el('BlindSetup').hidden) {
         for(const key of ['A','B']) {
           const sel=el(key), prior=sel.value;sel.replaceChildren();
-          for (const id of visibleList) sel.add(new Option(labels[id]+' · '+tracks.get(id).name,id));
+          for (const id of visibleList) sel.add(new Option(soundLabel(id)+' · '+tracks.get(id).name,id));
           sel.value=visibleList.includes(prior)?prior:key==='A'?selected:visibleList.find(id=>id!==el('A').value);
         }
       }
@@ -484,7 +493,7 @@ const VoiceLab=(()=>{
       el('Detail').textContent=[selected==='opus'?'Opus simulates voice compression only. Discord filters and the network can change the result.':'',
         ...(track?.warnings||[]), (el('Match').checked?'Playback trim ':'Peak protection ')+fmtDb(20*Math.log10(trim))+'.'].filter(Boolean).join(' ');
       hide('Retry',!errors.size);
-      if(errors.size)el('Retry').textContent='Retry '+[...errors.keys()].map(k=>labels[k]).join(', ');
+      if(errors.size)el('Retry').textContent='Retry '+[...errors.keys()].map(k=>soundLabel(k)).join(', ');
       if(!saving && !blind) say(errors.size ? [...errors.values()][0] : jobs.size ? 'Rendering locally. Ready tracks are available now.' :
         'Use headphones. Space plays or pauses. The take is cleared when you close.');
     }
@@ -494,6 +503,9 @@ const VoiceLab=(()=>{
       el('BlindSetup').hidden=!el('BlindSetup').hidden;
       if(!el('BlindSetup').hidden){el('A').replaceChildren();el('B').replaceChildren();}
       display();
+      if(!el('BlindSetup').hidden && tracks.has('current') && tracks.has('variant')) {
+        el('A').value='current';el('B').value='variant';
+      }
     };
     el('Shuffle').onclick=()=>{
       const ids=[el('A').value,el('B').value];
@@ -505,7 +517,7 @@ const VoiceLab=(()=>{
       $('[data-blind="0"]',modal).focus({preventScroll:true});
     };
     el('Reveal').onclick=()=>{
-      el('RevealText').textContent=blind.map((id,i)=>(i?'B':'A')+' — '+labels[id]+' · '+tracks.get(id).name).join('     ');
+      el('RevealText').textContent=blind.map((id,i)=>(i?'B':'A')+' — '+soundLabel(id)+' · '+tracks.get(id).name).join('     ');
       blind=null;display();el('Blind').focus({preventScroll:true});
     };
     async function rematch() {
@@ -529,10 +541,35 @@ const VoiceLab=(()=>{
       errors.delete(id);rematch();
     }
     const b64=obj=>btoa(Array.from(new TextEncoder().encode(JSON.stringify(obj)),c=>String.fromCharCode(c)).join(''));
-    async function render(profile, signal) {
-      const res=await fetch('/api/voice/render',{method:'POST',body:take,signal:AbortSignal.any([signal,AbortSignal.timeout(27000)]),
+    function backoff(delay,signal) {
+      return new Promise((resolve,reject)=>{
+        signal.throwIfAborted();
+        const cancel=()=>{clearTimeout(timer);reject(signal.reason);};
+        const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve();},delay);
+        signal.addEventListener('abort',cancel,{once:true});
+      });
+    }
+    async function render(profile, signal, id) {
+      const deadline=AbortSignal.any([signal,AbortSignal.timeout(27000)]);
+      const request={method:'POST',body:take,signal:deadline,
         headers:{'Content-Type':'application/octet-stream','X-Mic-Control':'1','X-Voice-Settings':b64(profile),
-          'X-Mic-Engine':el('Native').checked?'rust':'standard'}});
+          'X-Mic-Engine':el('Native').checked?'rust':'standard',
+          'X-Mic-Profile':!el('Native').checked?'current':isAdaptive(id)?'adaptive':'standard'}};
+      // After closing a take the previous renderers can still own both slots.
+      // A 429 before the upload finishes can also appear as a connection reset.
+      const delays=[200,450,900,1300,1500];
+      let res;
+      for(let attempt=0;;attempt++){
+        deadline.throwIfAborted();
+        try{
+          res=await fetch('/api/voice/render',request);
+          if(res.status!==429 || attempt===delays.length)break;
+          await res.body?.cancel();
+        }catch(e){
+          if(deadline.aborted || !(e instanceof TypeError) || attempt===delays.length)throw e;
+        }
+        await backoff(delays[attempt],deadline);
+      }
       if(!res.ok)throw Error((await res.json().catch(()=>({}))).error||'Effects could not be rendered.');
       const info=res.headers.get('X-Voice-Warnings');
       const warnings=info?JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(info),c=>c.charCodeAt(0)))):[];
@@ -562,17 +599,17 @@ const VoiceLab=(()=>{
       jobs.set(id,item);display();
       try{
         const result=id==='opus' ? {data:await rpc('opus',{samples:tracks.get('current').data})} :
-          await schedule(()=>render(profile,signal),signal);
+          await schedule(()=>render(profile,signal,id),signal);
         if(closed || jobs.get(id)!==item)return;
         putTrack(id,result.data,name,result.warnings);
         if(id==='current'){
-          build('opus',null,'Current · 32 kbps');
+          build('opus',null,soundLabel('current')+' \u00b7 32 kbps');
           rpc('quality',{samples:take,processed:result.data,settings,room}).then(w=>{
             if(tracks.get('current')?.data===result.data){quality=w;warn();}
           }).catch(()=>{});
         }
         if(listen && !blind)pick(id);
-      }catch(e){if(!closed && jobs.get(id)===item)errors.set(id,labels[id]+' — '+e.message);}
+      }catch(e){if(!closed && jobs.get(id)===item)errors.set(id,soundLabel(id)+' — '+e.message);}
       finally {if(jobs.get(id)===item){jobs.delete(id);display();}}
     }
     function custom(listen=false){
@@ -582,10 +619,10 @@ const VoiceLab=(()=>{
     el('Preset').onchange=()=>{hide('BlindSetup');custom(true);};
     el('Retry').onclick=()=>{
       for(const key of [...errors.keys()]) {
-        if(key==='current')build(key,settings,currentName);
+        if(key==='current'||key==='variant')build(key,settings,currentName);
         if(key==='classic' && classic)build(key,presetSound(classic),'Studio Classic');
         if(key==='custom')custom();
-        if(key==='opus')build(key,null,'Current · 32 kbps');
+        if(key==='opus')build(key,null,soundLabel('current')+' \u00b7 32 kbps');
         if(key==='tuned')audition();
       }
     };
@@ -691,11 +728,14 @@ const VoiceLab=(()=>{
       const mark=version;
       putTrack('original',samples,name);
       el('Advice').textContent='Measuring speech and room noise…';
-      if(room) rpc('analyze',{samples,settings:{...settings,levelTarget:state.levelTarget}}).then(a=>{
+      $('h4',el('Results')).textContent=compareBoth()?'Calibration \u00b7 '+soundLabel('current'):'Voice calibration';
+      const analysisSettings={...settings,levelTarget:state.levelTarget,smartGate:el('Native').checked && smartGate};
+      if(room) rpc('analyze',{samples,settings:analysisSettings}).then(a=>{
         if(!closed && version===mark)calibration(a);
       }).catch(e=>{if(!closed && version===mark)el('Advice').textContent=e.message;});
       else el('Advice').textContent='Comparison only. Record three quiet seconds before speaking to measure room noise and calibrate.';
       build('current',settings,settings.enabled?currentName:'Effects off');
+      if(compareBoth())build('variant',settings,currentName);
       if(classic)build('classic',presetSound(classic),'Studio Classic');
       else errors.set('classic','Studio Classic is unavailable.');
       custom();display();el('Play').focus({preventScroll:true});

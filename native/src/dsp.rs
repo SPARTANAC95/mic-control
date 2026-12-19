@@ -1,6 +1,10 @@
 //! The same streaming graph runs for hardware and offline comparisons.
 //! All plugin loading, parameter changes, and storage allocation happen before handoff.
-use crate::{gate::SmartGate, vst::Plugin};
+use crate::{
+    adaptive::{Cleanup, LOOK, Leveler, Repair},
+    gate::SmartGate,
+    vst::Plugin,
+};
 use serde::Deserialize;
 use std::{f64::consts::TAU, path::Path};
 
@@ -24,6 +28,11 @@ pub struct Spec {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum StageSpec {
+    Repair,
+    Cleanup {
+        params: Option<Vec<(usize, f32)>>,
+    },
+    Leveler,
     Filter {
         design: String,
         hz: f64,
@@ -109,6 +118,9 @@ impl Filter {
     }
 }
 enum Stage {
+    Repair(Repair),
+    Cleanup(Box<Cleanup>),
+    Leveler(Leveler),
     Filter(Filter),
     Gate(SmartGate),
     Effect(Box<Plugin>),
@@ -132,6 +144,24 @@ impl Spec {
         let mut delay = 0usize;
         for stage in self.stages {
             stages.push(match stage {
+                StageSpec::Repair => {
+                    delay += LOOK;
+                    Stage::Repair(Repair::default())
+                }
+                StageSpec::Cleanup { params } => {
+                    let denoiser = if let Some(values) = params {
+                        let effect = Plugin::open_indexed(&dir.join("rnnoise-mono.dll"), &values)?;
+                        if effect.latency() != 2 * BLOCK {
+                            return Err("Unexpected RNNoise delay".into());
+                        }
+                        delay += effect.latency();
+                        Some(Box::new(effect))
+                    } else {
+                        None
+                    };
+                    Stage::Cleanup(Box::new(Cleanup::new(denoiser)))
+                }
+                StageSpec::Leveler => Stage::Leveler(Leveler::default()),
                 StageSpec::Filter { design, hz, q, db } => {
                     Stage::Filter(Filter::new(&design, hz, q, db)?)
                 }
@@ -166,15 +196,14 @@ impl Spec {
                         Plugin::open_indexed(&path, &params)?
                     };
                     delay = delay.saturating_add(plug.latency());
-                    if delay > ALIGN {
-                        return Err(
-                            "This rack exceeds the live delay budget. Remove a lookahead effect."
-                                .into(),
-                        );
-                    }
                     Stage::Effect(Box::new(plug))
                 }
             });
+            if delay > ALIGN {
+                return Err(
+                    "This rack exceeds the live delay budget. Remove a lookahead effect.".into(),
+                );
+            }
         }
         Ok(Box::new(Graph {
             gain: self.gain,
@@ -199,6 +228,9 @@ impl Graph {
         }
         for s in &mut self.stages {
             match s {
+                Stage::Repair(r) => r.process(block),
+                Stage::Cleanup(c) => self.invalid += c.process(block),
+                Stage::Leveler(l) => l.process(block),
                 Stage::Filter(f) => f.apply(block),
                 Stage::Gate(g) => {
                     g.process(block);

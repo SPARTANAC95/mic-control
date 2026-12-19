@@ -54,6 +54,7 @@
 #vlImport {width:100%;margin-bottom:7px}
 #vlCompare .vl-line {margin-bottom:10px}
 #vlTracks {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#vlTracks:has([data-track=variant]:not([hidden])) [data-track=original] {grid-column:1/-1}
 #vlTracks button,.vl-pair button {background:#202631;border-radius:8px;border:1px solid var(--line-2);color:var(--text);text-align:left;padding:10px;min-width:0}
 #vlTracks button:enabled:hover,.vl-pair button:hover {background:#2a3343}
 #vlTracks button[aria-pressed=true],.vl-pair button[aria-pressed=true] {border-color:#848fd3;background:#2c3451;color:#e0e4ff}

@@ -143,6 +143,11 @@ const varying = clip({room: () => -72, speech: i =>
   i < 100 ? -43 : i < 130 ? -72 : i < 240 ? -56 : -25});
 const gateCheck = thresh => analyze(varying, {gain: 12, gate: {on: true, thresh}}).warnings;
 includes(gateCheck(-36), /cut off quiet/);
+const smart = analyze(varying, {gain: 12, gate: {on: true, thresh: -36}, smartGate: true});
+assert.ok(!smart.warnings.some(w => /cut off quiet/.test(w)));
+assert.equal(option(smart, 'gate.thresh'), undefined);
+assert.equal(option(analyze(quiet, {...defaults, smartGate:true}), 'gate.thresh'), undefined);
+includes(analyzeProcessed(dry, chopped, {...defaults, smartGate:true}), /syllables/);
 assert.ok(!gateCheck(-45).some(w => /cut off quiet/.test(w)));
 function attenuate(from, to, dB) {
   const y = varying.slice();

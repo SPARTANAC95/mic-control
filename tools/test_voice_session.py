@@ -275,6 +275,20 @@ class VoiceRenderTests(unittest.TestCase):
         self.assertIs(preview.call_args.args[-1], True)
         self.assertFalse(self.engine.live.active)
 
+    def test_rust_profile_audition_is_explicit_and_keeps_live_choice(self):
+        self.engine.live.adaptive = True
+        revision = self.engine.revision()
+        with patch.object(server.live_engine, "preview", return_value=(self.pcm, [])) as preview:
+            for profile, expected in (("adaptive", True), ("standard", False), ("current", True)):
+                self.assertEqual(self.post(**{"X-Mic-Engine": "rust", "X-Mic-Profile": profile}).args[0], 200)
+                self.assertIs(preview.call_args.kwargs["adaptive"], expected)
+            self.assertEqual(self.post(**{"X-Mic-Profile": "adaptive"}).args[0], 400)
+            self.assertEqual(self.post(**{"X-Mic-Engine": "rust", "X-Mic-Profile": "bad"}).args[0], 400)
+            self.assertEqual(preview.call_count, 3)
+        self.assertEqual(revision, self.engine.revision())
+        self.assertTrue(self.engine.live.adaptive)
+        self.assertFalse(self.engine.live.active)
+
     def test_approved_import_still_renders_without_hardware(self):
         self.devices.clear()
         self.engine.refresh_devices()

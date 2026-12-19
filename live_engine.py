@@ -20,12 +20,12 @@ LABEL = "CABLE Input (VB-Audio Virtual Cable)"
 LATENCY = 32.0  # 1536 frames. The partial input packet is measured separately.
 
 
-def graph(settings, lib, smart=False):
+def graph(settings, lib, smart=False, adaptive=False):
     """Build a new immutable native graph. Paths never come from the client."""
     s = chain.sanitize(settings, lib)
     if not s["enabled"]:
         return {"gain": 1., "stages": []}
-    stages = []
+    stages = [dict(kind='repair')] if adaptive else []
 
     def effect(pid, values):
         if pid in lib.disabled:
@@ -53,9 +53,13 @@ def graph(settings, lib, smart=False):
             raise ValueError("Noise suppression is missing or paused. Turn it off to use Rust Live.")
         effect("rnnoise", {"VAD Threshold": chain.DENOISE[s["denoise"]["strength"]],
                            grace: lib.norm("rnnoise", grace, 20)})
+    if adaptive:
+        # Use the same validated RNNoise controls, inside the aligned wet/dry stage.
+        params = stages.pop()["params"] if s["denoise"]["on"] else None
+        stages.append(dict(kind="cleanup", params=params))
     g = s["gate"]
     if g["on"]:
-        if smart:
+        if smart or adaptive:
             stages.append(dict(kind="gate", args=[g[k] for k in ("thresh", "range", "attack", "hold", "release")]))
         else:
             effect("reagate", chain.gate_params(g))
@@ -78,11 +82,13 @@ def graph(settings, lib, smart=False):
     for slot in s["rack"]:
         if slot["on"]:
             effect(slot["plugin"], slot["values"])
+    if adaptive and s["comp"]["on"]:
+        stages.append(dict(kind="leveler"))
     fixed("limiter", "loudmax", chain.limiter_values)
     # The catalog lists RNNoise as zero-delay even though it buffers two frames.
     # The host checks actual delay again after the plugin quality modes are set.
     delay = chain.chain_latency_ms(s, lib) + (20 if s["denoise"]["on"] else 0)
-    if delay > 32:
+    if delay + (16 / 48 if adaptive else 0) > LATENCY:
         raise ValueError("This rack exceeds the Rust Live delay budget. Remove a lookahead effect.")
     return {"gain": 10 ** (round(s["gain"], 1) / 20), "stages": stages}
 
@@ -91,11 +97,11 @@ def encode(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
 
 
-def preview(samples, settings, disabled, smart=False):
+def preview(samples, settings, disabled, smart=False, adaptive=False):
     """Exercise the complete Rust block stream without opening either device."""
     lib = chain.Library()
     lib.disabled = set(disabled)
-    packet = encode(graph(settings, lib, smart))
+    packet = encode(graph(settings, lib, smart, adaptive))
     if len(samples) % 4 or not 19200 * 4 <= len(samples) <= 22 * 48000 * 4:
         raise ValueError("The audio length is outside Voice Lab limits.")
     try:
@@ -448,7 +454,7 @@ class Checks:
                 if not target or target.get("rate") != 48000 or target.get("channels") not in (1, 2):
                     raise ValueError("Choose a single 48 kHz mono or stereo VB-Audio CABLE Input.")
                 command = [str(EXE), "--check-io", "8", source["id"], target["id"]]
-            data = encode(graph(app.applied, app.lib, app.live.smart))
+            data = encode(graph(app.applied, app.lib, app.live.smart, app.live.adaptive))
         else:
             if not settings_path.is_file():
                 raise ValueError("Save a sound before comparing the renderers.")
@@ -511,6 +517,7 @@ class Engine:
     def __init__(self, saved):
         self.protected = saved.get("protected") is True
         self.smart = saved.get("smartGate") is True
+        self.adaptive = saved.get("adaptive") is True
         self.available = EXE.is_file()
         self.checks = Checks()
         self.game = GameCheck()
@@ -525,7 +532,10 @@ class Engine:
         return self.request is not None
 
     def settings(self):
-        return {"protected": self.protected, "smartGate": self.smart}
+        settings = {"protected": self.protected, "smartGate": self.smart}
+        if self.adaptive:
+            settings["adaptive"] = True
+        return settings
 
     def public(self, app):
         w = self.worker
@@ -537,7 +547,7 @@ class Engine:
         pulse = w.pulse.public(status, now, now - w.last, muting) if w and isinstance(w.pulse, Pulse) else {}
         rejected = self.rejection()
         return {"pulse": pulse, "game": self.game.public(), "desiredMute": app.current["mute"], "reconnectSec": waiting,
-                **self.settings(), "active": self.active, "available": self.available, "running": running,
+                **self.settings(), "adaptive": self.adaptive, "active": self.active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
                                         or muting)),
                 "mutePending": muting,
@@ -584,7 +594,7 @@ class Engine:
         self.error = reason
 
     def _launch(self, app):
-        config = graph(app.audible(), app.lib, self.smart)
+        config = graph(app.audible(), app.lib, self.smart, self.adaptive)
         self.worker = Worker(*self.request, config, app.current["mute"])
         self.worker.observe = self.game.observe
         self.error = None
@@ -627,16 +637,23 @@ class Engine:
         if "start" in body:
             self.start(app)
             return
+        if "adaptive" in body:
+            if self.active and self.protected:
+                raise ValueError("Turn off protected mode before changing the live profile.")
+            if body["adaptive"] and not self.available:
+                raise ValueError("Adaptive voice requires Rust Live.")
+        if "smartGate" in body and self.adaptive:
+            raise ValueError("Adaptive voice already uses Smart gate when the gate is enabled.")
         if "smartGate" in body and self.active and self.protected:
             raise ValueError("Turn off protected mode before changing the live gate.")
-        attr = {"protected": "protected", "smartGate": "smart"}.get(next(iter(body)))
+        attr = {"protected": "protected", "smartGate": "smart", "adaptive": "adaptive"}.get(next(iter(body)))
         if not attr:
             raise ValueError("Unknown live control.")
         prev = getattr(self, attr)
         setattr(self, attr, next(iter(body.values())))
         try:
-            if self.active:
-                graph(app.applied, app.lib, self.smart)
+            if self.active or ("adaptive" in body and self.adaptive):
+                graph(app.applied, app.lib, self.smart, self.adaptive)
             app.save()
         except Exception:
             setattr(self, attr, prev)
@@ -650,7 +667,7 @@ class Engine:
             return
         try:
             if self.worker:
-                self.worker.update(graph(app.audible(), app.lib, self.smart), app.current["mute"])
+                self.worker.update(graph(app.audible(), app.lib, self.smart, self.adaptive), app.current["mute"])
         except ValueError as e:
             self.stop(str(e))
 

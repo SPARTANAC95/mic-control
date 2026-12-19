@@ -134,13 +134,17 @@
         result.peakAfterGain.toFixed(1) + ' dBFS.', !clipCount && !unstable && (snr >= 16 || gain < current));
     const gateOn = !!s.gate?.on;
     const gateSafe = clear && snr >= 18 && gate - gain >= noiseTop + 2 && gate - gain <= cap + .5;
-    if (gateSafe && gate !== s.gate?.thresh)
+    // Smart gate treats the setting as a ceiling, adjusting by up to 12 dB.
+    // The raw take cannot tell us when it actually opened. Use the measured
+    // processed-audio check instead of prescribing a fixed ReaGate threshold.
+    const fixedGate = !s.smartGate;
+    if (fixedGate && gateSafe && gate !== s.gate?.thresh)
       suggest('gate.thresh', gate, gateOn ? 'Gate threshold' : 'Enable gate at this threshold',
         (gateOn ? '' : 'Optional. Checking this turns on the gate. ') + 'Allow softer words through while staying above room noise.',
         gateOn && !clipCount);
-    else if (!gateSafe && gateOn && clear)
+    else if (fixedGate && !gateSafe && gateOn && clear)
       warnings.push('Quiet words overlap room noise. A higher gate threshold may cut off word endings.');
-    if (gateOn) {
+    if (fixedGate && gateOn) {
       // ReaGate runs with RMS size zero. A syllable can have a quiet average
       // yet reliably open this peak detector. Check the peaks before warning.
       const peaks = clear && snr >= 18

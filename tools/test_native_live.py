@@ -114,6 +114,55 @@ class EngineTests(unittest.TestCase):
             launch.return_value.kill.assert_called_once()
             self.assertFalse(self.e.live.checks.busy)
 
+    def test_adaptive_is_separate_from_presets_and_keeps_standard_gate_preference(self):
+        original = json.dumps([self.e.applied, self.e.current], sort_keys=True)
+        self.assertNotIn("adaptive", self.e.live.settings())
+        for smart in (False, True):
+            self.change(smartGate=smart)
+            self.assertTrue(self.change(adaptive=True)["adaptive"])
+            saved = json.loads(server.STATE_FILE.read_bytes())["live"]
+            restored = live.Engine(saved)
+            self.assertTrue(restored.adaptive)
+            self.assertFalse(restored.active)
+            with self.assertRaisesRegex(ValueError, "Smart gate"):
+                self.change(smartGate=not smart)
+            self.assertEqual(self.change(adaptive=False)["smartGate"], smart)
+            self.assertFalse(self.e.live.adaptive)
+        self.assertEqual(original, json.dumps([self.e.applied, self.e.current], sort_keys=True))
+        self.launch.assert_not_called()
+
+    def test_adaptive_honors_switches_and_total_bypass(self):
+        s = dict(self.e.applied, gate={"on": True}, comp={"on": False}, denoise={"on": False})
+        self.e.lib.disabled.update(["rnnoise", "reagate", "kotelnikov"])
+        stages = live.graph(s, self.e.lib, adaptive=True)["stages"]
+        self.assertEqual(stages[0]["kind"], "repair")
+        self.assertIn({"kind": "cleanup", "params": None}, stages)
+        self.assertIn("gate", [stage["kind"] for stage in stages])
+        self.assertNotIn("leveler", [stage["kind"] for stage in stages])
+        self.assertFalse(live.graph(dict(s, enabled=False), self.e.lib, adaptive=True)["stages"])
+        with self.assertRaisesRegex(ValueError, "Noise suppression"):
+            live.graph(dict(s, denoise={"on": True}), self.e.lib, adaptive=True)
+
+    def test_adaptive_protection_and_live_switch_back_to_standard(self):
+        self.change(protected=True)
+        self.start()
+        with self.assertRaisesRegex(ValueError, "protected"):
+            self.change(adaptive=True)
+        self.change(protected=False)
+        self.change(adaptive=True)
+        self.assertEqual(self.proc.update.call_args.args[0]["stages"][0]["kind"], "repair")
+        self.change(adaptive=False)
+        self.assertEqual(self.proc.update.call_args.args[0], live.graph(self.e.applied, self.e.lib))
+
+    def test_adaptive_does_not_stick_after_failed_validation_or_save(self):
+        self.e.live.available = False
+        with self.assertRaisesRegex(ValueError, "requires Rust Live"):
+            self.change(adaptive=True)
+        self.e.live.available = True
+        with patch.object(self.e, "save", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.change(adaptive=True)
+        self.assertFalse(self.e.live.adaptive)
+
     def test_invalid_controls_and_drafts_cannot_start(self):
         for body in ({}, {"start": 1}, {"foo": True}, {"protected": True, "start": True}, {"start": True}):
             with self.assertRaises(ValueError):

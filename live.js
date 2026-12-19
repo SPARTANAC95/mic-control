@@ -199,6 +199,9 @@ const LiveEngine = (() => {
     $('#liveStart').onclick = () => change({start:true});
     $('#liveStop').onclick = $('#stStopLive').onclick = () => change({start:false});
     $('#liveProtect').onclick = () => change({protected:!state.live.protected});
+    $('#profileStandard').onclick = () => { if (state.live.adaptive) change({adaptive:false}); };
+    $('#profileAdaptive').onclick = () => { if (!state.live.adaptive) change({adaptive:true}); };
+    $('#compareProfiles').onclick = () => VoiceLab.open(true);
     $('#liveSmartGate').onclick = () => change({smartGate:!state.live.smartGate});
   }
 
@@ -233,7 +236,7 @@ const LiveEngine = (() => {
     updateStrip(next);
     confirmMute();
     CablePreview.sync(state);
-    if (!prior || prior.active !== next.active || prior.protected !== next.protected) syncAll();
+    if (!prior || prior.active !== next.active || prior.protected !== next.protected || prior.adaptive !== next.adaptive) syncAll();
     else if (prior.running !== next.running || prior.pending !== next.pending || prior.mutePending !== next.mutePending ||
         prior.error !== next.error || prior.status?.rebuffering !== next.status?.rebuffering) renderStatus();
     else {
@@ -298,7 +301,7 @@ const LiveEngine = (() => {
       ['Late blocks', number(t.late)],
       ['Resyncs', number(t.resyncs)],
       ['Recoveries', number(l.recoveries)],
-      ['Smart gate', l.smartGate ? db(t.gateDb) : 'Off'],
+      ['Smart gate', l.smartGate || l.adaptive ? db(t.gateDb) : 'Off'],
       ['Pro Audio priority', typeof t.proAudio === 'boolean' ? (t.proAudio ? 'Yes' : 'No') : '—']
     ]);
   }
@@ -504,7 +507,7 @@ const LiveEngine = (() => {
     const apo = micConnected();
     const sound = l.protected ? state.applied : cur;
     const raw = !sound.enabled || bypass || state.voiceMeasuring;
-    const engine = active ? 'Rust Live' : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
+    const engine = active ? (l.adaptive ? 'Rust Live \u00b7 Adaptive' : 'Rust Live') : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
     const detail = active && (!l.running || l.pulse?.link==='stale') ? ' · '+s.label : active && l.mutePending ? ' · '+s.label :
       (active || apo) ? cur.mute ? ' · Muted' : raw ? ' · Bypassed' : '' : '';
     set($('#liveOutput'), engine + detail);
@@ -520,10 +523,22 @@ const LiveEngine = (() => {
     set($('#liveProtectHelp'), lock || (l.protected ?
       'Edits wait for Apply. Mute stays immediate. A/B and Auto level are paused.' :
       'Hold edits until Apply and pause automatic reloads on either engine.'));
-    $('#liveSmartGate').disabled = !!gateLock || !l.available;
-    $('#liveSmartGate').setAttribute('aria-checked', String(!!l.smartGate));
+    const profileLock = lock || (!l.available ? 'Rust Live is unavailable.' :
+      active && l.protected ? 'Turn off protected mode to switch profiles while live.' : '');
+    $('#profileStandard').disabled = $('#profileAdaptive').disabled = !!profileLock;
+    $('#profileStandard').setAttribute('aria-pressed', String(!l.adaptive));
+    $('#profileAdaptive').setAttribute('aria-pressed', String(!!l.adaptive));
+    $('#compareProfiles').disabled = !l.available || pending || !cur.enabled;
+    set($('#profileHint'), profileLock || (!cur.enabled ? 'Enable effects on the Mic page to hear and compare profiles.' :
+      l.adaptive ? 'Adaptive softens clicks and breaths, follows room noise and balances speech. Your preset stays intact.' :
+      'Standard uses your existing chain. Try Adaptive for quiet words, loud callouts and softer breaths.') +
+      (!active && l.available ? ' Applies only in Rust Live.' : ''));
+    $('#liveSmartGate').disabled = !!gateLock || !l.available || !!l.adaptive;
+    $('#liveSmartGate').setAttribute('aria-checked', String(!!(l.smartGate || l.adaptive)));
     const gateOn = cur.enabled && cur.gate?.on;
-    set($('#liveGateHelp'), gateLock || (l.smartGate && !gateOn ?
+    set($('#liveGateHelp'), l.adaptive ?
+      (gateOn ? 'Included in Adaptive. Standard restores your gate preference.' : 'Enable effects and Noise gate on the Mic page to use Smart gate.') :
+      gateLock || (l.smartGate && !gateOn ?
       'Enable effects and Noise gate on the Mic page to use this.' :
       'Adapt the noise gate to your room in Rust Live. Requires Noise gate on.'));
     linkPanel(l);

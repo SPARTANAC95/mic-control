@@ -125,12 +125,36 @@ async page=>{
   await page.evaluate(async()=>takeState(await api('/api/hook',{})));
   await open();await page.uncheck('#vlRoom');
   const rust = await page.isVisible('#vlNative');
-  if (rust) await page.check('#vlNative');
+  let attempts=0;
+  if (rust) {
+    await page.check('#vlNative');
+    // Simulate a previous take still occupying a render slot when the lab reopens.
+    await page.route('**/api/voice/render', route=>{
+      if(route.request().headers()['x-mic-profile']==='adaptive'){
+        attempts++;
+        if(attempts===1)return route.fulfill({status:429,body:'{}'});
+        if(attempts===2)return route.abort('connectionreset');
+      }
+      return route.continue();
+    });
+  }
   await page.setInputFiles('#vlFile',{name:'Practice.wav',mimeType:'audio/wav',buffer:Buffer.from(wave,'base64')});
   await page.waitForSelector('[data-track=original]:enabled');
   if (rust) {
     await page.waitForSelector('[data-track=current]:enabled',{timeout:24000});
     check((await page.textContent('#vlDevice')).includes('Rust Live'),'Missing Rust renderer indicator');
+    await page.waitForSelector('[data-track=variant]:enabled',{timeout:24000});
+    check(attempts>=3 && attempts<=6,'Render retry count out of bounds');
+    check(await page.textContent('[data-track=current] b')==='Standard' &&
+      await page.textContent('[data-track=variant] b')==='Adaptive','Profile labels are incorrect');
+    check(await page.isChecked('#vlMatch'),'Level matching was not enabled');
+    await page.click('[data-track=variant]');
+    check((await page.textContent('#vlCaption')).includes('Adaptive'),'Cannot tell the two sounds apart');
+    await page.waitForSelector('#vlBlind:enabled',{timeout:24000});
+    await page.click('#vlBlind');
+    check(await page.inputValue('#vlA')==='current' && await page.inputValue('#vlB')==='variant','Wrong blind comparison');
+    await page.screenshot({path:'output/profile-compare.png'});
+    await page.click('#vlBlind');
   }
   check((await page.textContent('#vlAdvice')).includes('Comparison only'),'Room-free comparison offered live calibration');
   await exit();
