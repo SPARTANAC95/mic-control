@@ -148,6 +148,10 @@ struct Run {
     perf: Snapshot,
     missed_deadlines: u64,
     worst_late_ms: f64,
+    worst_start_ms: f64,
+    late_starts: u64,
+    scheduling_misses: u64,
+    pro_audio: bool,
     clipped: u64,
     invalid: u64,
     repeats: u64,
@@ -191,6 +195,9 @@ fn phase(
     let mut detector = Detector::default();
     let mut energy = 0_f64;
     let mut peak = 0_f32;
+    let mut worst_start_ms = 0.0_f64;
+    let mut late_starts = 0;
+    let mut scheduling_misses = 0;
     let mut misses = 0;
     let mut worst = 0_f64;
     let mut fingerprint = 0_u64;
@@ -210,6 +217,7 @@ fn phase(
     }
     let n = seconds * 100;
     let mut block: Frame = [0.; BLOCK];
+    let (priority, pro_audio) = crate::transport::audio_priority();
     let meter_start = Instant::now();
     let mut meter = Meter::new();
     let mut offset = 0;
@@ -231,14 +239,21 @@ fn phase(
                 fingerprint = fingerprint.rotate_left(7) ^ u64::from(s.to_bits());
             }
         });
-        meter.record(start.elapsed());
-        let late = Instant::now().saturating_duration_since(target + STEP);
+        let end = Instant::now();
+        let work = end.duration_since(start);
+        meter.record(work);
+        let start_delay = start.saturating_duration_since(target);
+        worst_start_ms = worst_start_ms.max(start_delay.as_secs_f64() * 1000.);
+        late_starts += u64::from(start_delay >= STEP);
+        let late = end.saturating_duration_since(target + STEP);
         if !late.is_zero() {
+            scheduling_misses += u64::from(work <= STEP);
             misses += 1;
             worst = worst.max(late.as_secs_f64() * 1000.);
         }
     }
     let perf = meter.snapshot();
+    drop(priority);
     done.store(true, Ordering::Relaxed);
     for worker in threads {
         worker.join().map_err(|_| "Load worker failed")?;
@@ -248,6 +263,10 @@ fn phase(
         perf,
         missed_deadlines: misses,
         worst_late_ms: worst,
+        worst_start_ms,
+        late_starts,
+        scheduling_misses,
+        pro_audio,
         clipped: stream.clipped,
         invalid: stream.invalid,
         repeats: counts.repeats,

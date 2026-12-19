@@ -14,7 +14,7 @@ const CablePreview = (() => {
     (maxwell.test(d.label) || (headphones.test(d.label) && !virtual.test(d.label)));
   const db = value => value > 0 ? (20 * Math.log10(value)).toFixed(1) + ' dBFS' : 'Silent';
   const el = id => document.getElementById('cp' + id);
-  let root, job, take, current;
+  let root, job, take, current, comparison;
 
   function init() {
     root = document.getElementById('cablePreview');
@@ -36,22 +36,27 @@ const CablePreview = (() => {
         <div class="cp-row">
           <select class="sel" id="cpOutput" aria-label="Preview headphones"></select>
           <button class="btn white" id="cpPlay" disabled>Play</button>
+          <button class="btn" id="cpUse">Use for comparison</button>
           <button class="btn" id="cpClear">Discard</button>
         </div>
       </div>
       <p id="cpMessage" role="status" hidden></p>`;
+    comparison = CallCheck.create(root, {allowed, canPlay:() => !job && !current?.monitor?.on &&
+      page==='settings' && !document.hidden, clearCable:discard});
+    el('Use').onclick = () => { if(take && !job) comparison.attach(take); };
     el('Record').onclick = record;
     el('Stop').onclick = () => stop();
     el('Output').onchange = draw;
     el('Play').onclick = play;
     el('Clear').onclick = discard;
     navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+      comparison.stop();
       if (!job && !take) return;
       discard();
       message('Audio devices changed. Check your connections and record again.', true);
     });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) discard(); });
-    window.addEventListener('pagehide', discard);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { discard(); comparison.leave(); } });
+    window.addEventListener('pagehide', () => { discard(); comparison.leave(); });
   }
 
   function message(text = '', warn = false) {
@@ -72,6 +77,8 @@ const CablePreview = (() => {
   function sync(next) {
     current = next;
     if (!root) return;
+    if (page !== 'settings' || document.hidden) comparison.leave();
+    else if (current?.monitor?.on) comparison.stop();
     if (page !== 'settings' || document.hidden || !next?.live?.running || !next.live.active) {
       if (job || take) discard();
     } else if (job && (blocked() || current.live.recoveries !== job.recoveries ||
@@ -85,7 +92,7 @@ const CablePreview = (() => {
     const why = blocked();
     const hint = why || 'Requires browser mic permission. The take stays in memory until you leave Settings.';
     if (el('Hint').textContent !== hint) el('Hint').textContent = hint;
-    el('Record').hidden = el('Clear').hidden = el('Play').hidden = !!job;
+    el('Record').hidden = el('Use').hidden = el('Clear').hidden = el('Play').hidden = !!job;
     el('Record').disabled = !!why;
     el('Stop').hidden = !job;
     el('Stop').textContent = job?.playing ? 'Stop' : 'Cancel';
@@ -153,6 +160,7 @@ const CablePreview = (() => {
 
   async function record() {
     if (job || blocked() || page !== 'settings') return;
+    comparison.stop();
     discard();
     const j = start(false);
     const media = navigator.mediaDevices;
@@ -215,6 +223,7 @@ const CablePreview = (() => {
   async function play() {
     const id = el('Output').value;
     if (job || !take || !id || blocked() || page !== 'settings') return;
+    comparison.stop();
     const j = start(true);
     message('Checking headphones…');
     try {

@@ -188,6 +188,75 @@ impl Cleanup {
     }
 }
 
+// Learn a personal reference from voiced frames. A slow estimate follows
+// sustained level changes, independent of individual syllables and pauses.
+// No raw samples retained. This is a level estimate, not a physical distance.
+#[derive(Default)]
+pub struct Distance {
+    reference: f32,
+    estimate: f32,
+    voiced: u32,
+    quiet: u32,
+    trim_db: f32,
+    applied_db: f32,
+}
+
+impl Distance {
+    pub fn process(&mut self, block: &mut Frame) {
+        let mut power = 0.;
+        let mut diff = 0.;
+        let mut peak = 0.0_f32;
+        let mut prev = block[0];
+        for &v in block.iter() {
+            peak = peak.max(v.abs());
+            power += v * v;
+            diff += (v - prev).powi(2);
+            prev = v;
+        }
+        let level = power_db(power / BLOCK as f32);
+        let tilt = power_db(diff / power.max(1e-14));
+        let voiced = (-53. ..-14.).contains(&level)
+            && tilt < -12.
+            && power_db(peak * peak * BLOCK as f32 / power.max(1e-14)) < 16.;
+        if voiced {
+            self.quiet = 0;
+            if self.voiced < 120 {
+                self.voiced += 1;
+                self.reference += (level - self.reference) / self.voiced as f32;
+                self.estimate = self.reference;
+            } else {
+                let change = (level - self.estimate).clamp(-10., 10.);
+                self.estimate += change * 0.018;
+                let error = self.reference - self.estimate;
+                let target = error.signum() * ((error.abs() - 1.25) * 0.78).clamp(0., 4.5);
+                self.trim_db += (target - self.trim_db).clamp(-0.1, 0.055);
+            }
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+            if self.quiet >= 800 {
+                self.voiced = 0;
+                self.trim_db = 0.;
+            }
+        }
+        // Keep room tone down and retract positive gain for sudden shouts.
+        let desired = if self.trim_db > 0. {
+            self.trim_db
+                * ramp(level, -58., -49.)
+                * (1. - ramp(level, self.reference + 1., self.reference + 7.))
+                * (1. - ramp(tilt, -16., -9.))
+        } else {
+            self.trim_db * ramp(level, -58., -49.)
+        };
+        let begin = self.applied_db;
+        self.applied_db += (desired - begin) * if desired < begin { 0.92 } else { 0.28 };
+        let a = amp(begin);
+        let b = amp(self.applied_db);
+        for (i, v) in block.iter_mut().enumerate() {
+            *v *= a + (b - a) * (i + 1) as f32 / BLOCK as f32;
+        }
+    }
+}
+
 // Moderate the last few dB around the compressor's working level. Use a
 // fast attack for shouts and a slower release to avoid pumping between words.
 pub struct Leveler {
@@ -234,6 +303,27 @@ impl Leveler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distance_follows_sustained_changes_without_lifting_silence_or_brief_shouts() {
+        let mut d = Distance::default();
+        let run = |d: &mut Distance, value: f32, n: usize| {
+            let mut x = [value; BLOCK];
+            for _ in 0..n {
+                x.fill(value);
+                d.process(&mut x);
+            }
+            x[BLOCK - 1] / value
+        };
+        assert_eq!(run(&mut d, 0.04, 150), 1.);
+        assert!(run(&mut d, 0.014, 10) < 1.02);
+        assert!((1.54..1.69).contains(&run(&mut d, 0.014, 350)));
+        assert!(run(&mut d, 0.6, 1) < 1.06);
+        assert!((run(&mut d, 0.00001, 20) - 1.).abs() < 0.001);
+        assert!((0.58..0.71).contains(&run(&mut d, 0.11, 400)));
+        run(&mut d, 0.00001, 810);
+        assert_eq!(d.voiced, 0);
+        assert!((run(&mut d, 0.01, 30) - 1.).abs() < 0.001);
+    }
     #[test]
     fn declick_crosses_frames_and_preserves_sustained_attacks() {
         let mut x = [0.; BLOCK * 2];

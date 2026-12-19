@@ -163,6 +163,46 @@ class EngineTests(unittest.TestCase):
             self.change(adaptive=True)
         self.assertFalse(self.e.live.adaptive)
 
+    def test_distance_is_optional_persistent_and_confined_to_adaptive_compression(self):
+        with self.assertRaises(ValueError):
+            self.change(distance=True)
+        self.change(adaptive=True)
+        self.assertTrue(self.change(distance=True)["distance"])
+        self.assertTrue(live.Engine(json.loads(server.STATE_FILE.read_bytes())["live"]).distance)
+        def stages(adaptive, comp):
+            voice = dict(self.e.applied, comp={"on": comp})
+            with patch.object(self.e.lib, "usable", return_value=True):
+                return [s["kind"] for s in live.graph(voice, self.e.lib, adaptive=adaptive, distance=True)["stages"]]
+        self.assertNotIn("distance", stages(False, True))
+        self.assertNotIn("distance", stages(True, False))
+        active = stages(True, True)
+        self.assertLess(active.index("distance"), active.index("leveler"))
+        self.change(protected=True)
+        self.start()
+        with self.assertRaisesRegex(ValueError, "protected"):
+            self.change(distance=False)
+
+    def test_resume_refreshes_route_before_trusting_fresh_worker(self):
+        self.start()
+        self.e.live.last_tick -= 20
+        self.outputs[-1]["id"] = "swapped"
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.launch.assert_called_once()
+
+    def test_clock_gap_recovers_with_mute_on_the_same_endpoints(self):
+        self.start()
+        self.api("/api/mixer", {"micMute": True})
+        self.e.live.last_tick -= 30
+        self.proc.failure.return_value = "Audio clock stalled. Reopening the selected devices."
+        self.e.live.tick(self.e)
+        self.assertEqual(self.e.live.past["events"][0]["counts"], {"clockLost": 1})
+        self.assertIsNone(self.e.live.worker)
+        self.e.live.retry_at = 0
+        self.e.live.tick(self.e)
+        self.assertEqual(self.launch.call_args.args[:3], ("usb", "cable", "in1"))
+        self.assertTrue(self.launch.call_args.args[-1])
+
     def test_invalid_controls_and_drafts_cannot_start(self):
         for body in ({}, {"start": 1}, {"foo": True}, {"protected": True, "start": True}, {"start": True}):
             with self.assertRaises(ValueError):
@@ -390,6 +430,24 @@ class EngineTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_health_bins_preserve_peaks_expire_and_hide_stale_data(self):
+        p = live.Pulse()
+        old = {}
+        for i in range(160):
+            new = dict(blocks=i*25, lowPadding=int(i>=157), underruns=int(i>=158),
+                       latencyMs=32, transferMs=20, assemblyMs=5, recentCpuPct=23 if i%2==0 else 10,
+                       device="PRIVATE")
+            new["events"] = live.recent_events(old, new)
+            p.update(old, new, i*.25)
+            old = new
+        series = p.public(old, 39.75, .1, False)["trend"]
+        self.assertEqual(len(series), 60)
+        self.assertEqual(series[-2:], [(1, 57, 23, 1), (0, 57, 23, 2)])
+        self.assertNotIn("PRIVATE", json.dumps(series))
+        self.assertFalse(p.public(old, 40.9, 1.15, False)["trend"])
+        self.assertFalse(p.public(old, 71, 0, False)["trend"])
+
+
     def test_pulse_distinguishes_silence_stale_reports_and_confirmed_signal(self):
         p = live.Pulse()
         report = {}

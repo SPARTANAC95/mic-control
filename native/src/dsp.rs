@@ -1,7 +1,7 @@
 //! The same streaming graph runs for hardware and offline comparisons.
 //! All plugin loading, parameter changes, and storage allocation happen before handoff.
 use crate::{
-    adaptive::{Cleanup, LOOK, Leveler, Repair},
+    adaptive::{Cleanup, Distance, LOOK, Leveler, Repair},
     gate::SmartGate,
     vst::Plugin,
 };
@@ -32,6 +32,7 @@ pub enum StageSpec {
     Cleanup {
         params: Option<Vec<(usize, f32)>>,
     },
+    Distance,
     Leveler,
     Filter {
         design: String,
@@ -120,6 +121,7 @@ impl Filter {
 enum Stage {
     Repair(Repair),
     Cleanup(Box<Cleanup>),
+    Distance(Distance),
     Leveler(Leveler),
     Filter(Filter),
     Gate(SmartGate),
@@ -161,6 +163,7 @@ impl Spec {
                     };
                     Stage::Cleanup(Box::new(Cleanup::new(denoiser)))
                 }
+                StageSpec::Distance => Stage::Distance(Distance::default()),
                 StageSpec::Leveler => Stage::Leveler(Leveler::default()),
                 StageSpec::Filter { design, hz, q, db } => {
                     Stage::Filter(Filter::new(&design, hz, q, db)?)
@@ -230,6 +233,7 @@ impl Graph {
             match s {
                 Stage::Repair(r) => r.process(block),
                 Stage::Cleanup(c) => self.invalid += c.process(block),
+                Stage::Distance(d) => d.process(block),
                 Stage::Leveler(l) => l.process(block),
                 Stage::Filter(f) => f.apply(block),
                 Stage::Gate(g) => {

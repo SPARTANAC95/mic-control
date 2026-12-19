@@ -46,6 +46,9 @@ pub struct Stats {
     pub mic_glitches: u64,
     pub underruns: u64,
     pub render_starves: u64,
+    pub low_padding: u64,
+    pub render_reserve_ms: f32,
+    pub max_write_gap_ms: f32,
     pub overruns: u64,
     pub missing_frames: u64,
     pub invalid_frames: u64,
@@ -97,6 +100,46 @@ impl Route {
             Self::Right => frame[1],
             Self::Mix => frame[0] * 0.5 + frame[1] * 0.5,
         }
+    }
+}
+
+// The device keeps playing even when Windows delays our callback. Maintain
+// a bounded, separate margin there. The bridge's drift loop moves the queue
+// back toward its normal level without jumping over speech to change latency.
+#[derive(Default)]
+struct Reserve {
+    extra: usize,
+    warning: Option<Instant>,
+    release: Option<Instant>,
+}
+
+impl Reserve {
+    fn update(
+        &mut self,
+        now: Instant,
+        padding: usize,
+        period: usize,
+        room: usize,
+        late: bool,
+    ) -> bool {
+        let pressure = late && padding <= period / 2;
+        if pressure {
+            if padding == 0
+                || self
+                    .warning
+                    .is_some_and(|t| now.duration_since(t) <= Duration::from_secs(2))
+            {
+                self.extra = (self.extra + 5 * MS).min(room).min(10 * MS);
+                self.warning = None;
+            } else {
+                self.warning = Some(now);
+            }
+            self.release = Some(now + Duration::from_secs(12));
+        } else if self.release.is_some_and(|t| now >= t) {
+            self.extra = self.extra.saturating_sub(MS);
+            self.release = (self.extra > 0).then_some(now + Duration::from_secs(1));
+        }
+        pressure
     }
 }
 
@@ -495,13 +538,30 @@ impl Drop for Apartment {
     }
 }
 
-struct Priority(HANDLE);
+pub(crate) struct Priority(HANDLE);
 impl Drop for Priority {
     fn drop(&mut self) {
         unsafe {
             let _ = AvRevertMmThreadCharacteristics(self.0);
         }
     }
+}
+
+// Both the live bridge and its paced CPU test use this scoped priority.
+// No process-wide priority change and no busy waiting between callbacks.
+pub(crate) fn audio_priority() -> (Option<Priority>, bool) {
+    let mut task = 0;
+    let pro = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
+        .ok()
+        .map(Priority);
+    if pro.is_some() {
+        return (pro, true);
+    }
+    let mut id = 0;
+    let audio = unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &mut id) }
+        .ok()
+        .map(Priority);
+    (audio, false)
 }
 
 struct Event(HANDLE);
@@ -585,7 +645,9 @@ impl Stream {
             let period = ((ticks * RATE as i64 + 9_999_999) / 10_000_000) as usize;
             let event = Event(CreateEventW(None, false, false, None).map_err(os_error)?);
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST;
-            let duration = if capture { 4 * ticks } else { 2 * ticks };
+            // Request space for one additional render period, but do not
+            // fill it by default. The actual driver capacity is authoritative.
+            let duration = if capture { 4 * ticks } else { 3 * ticks };
             client
                 .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, duration, 0, wave.0, None)
                 .map_err(os_error)?;
@@ -806,17 +868,8 @@ pub fn run<const TIMING_ONLY: bool>(
     bridge.timing_only = TIMING_ONLY;
     bridge.stats.buffer_ms = ms(speaker.size);
     bridge.observe_mute(muted.load(Ordering::Acquire));
-    let mut task = 0;
-    let priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
-        .ok()
-        .map(Priority);
-    bridge.stats.pro_audio = priority.is_some();
-    let _priority = priority.or_else(|| {
-        let mut id = 0;
-        unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &mut id) }
-            .ok()
-            .map(Priority)
-    });
+    let (_priority, pro_audio) = audio_priority();
+    bridge.stats.pro_audio = pro_audio;
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -824,6 +877,7 @@ pub fn run<const TIMING_ONLY: bool>(
     // Use the driver's small scheduling margin when available. If two
     // callbacks coalesce there will still be samples queued in WASAPI.
     let goal = speaker.size.min(speaker.period * 2 + 2 * MS);
+    let mut reserve = Reserve::default();
     submit(&writer, &speaker, &mut bridge, goal)?;
     unsafe {
         microphone.client.Start().map_err(os_error)?;
@@ -845,6 +899,11 @@ pub fn run<const TIMING_ONLY: bool>(
         }
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        // A wake after suspension must not drain pre-sleep speech into a
+        // freshly resumed call. Let the supervisor reopen both pinned endpoints.
+        if last_capture.elapsed() > STALL || last_render.elapsed() > STALL {
+            return Err("Audio clock stalled. Reopening the selected devices.".into());
         }
         discard_capture |= bridge.observe_mute(muted.load(Ordering::Acquire));
         if event != WAIT_TIMEOUT {
@@ -887,10 +946,22 @@ pub fn run<const TIMING_ONLY: bool>(
         }
         let padding = unsafe { speaker.client.GetCurrentPadding() }.map_err(os_error)? as usize;
         discard_capture |= bridge.observe_mute(muted.load(Ordering::Acquire));
-        let available = bridge.refill(goal, padding, speaker.period);
+        let now = Instant::now();
+        let gap = now.duration_since(last_render);
+        let late = gap > period_time + period_time / 2;
+        if bridge.muted {
+            reserve = Reserve::default();
+        } else if !bridge.filling && padding < goal + reserve.extra {
+            let low = reserve.update(now, padding, speaker.period, speaker.size - goal, late);
+            bridge.stats.low_padding += u64::from(low);
+        }
+        bridge.stats.render_reserve_ms = ms(reserve.extra);
+        let available = bridge.refill(goal + reserve.extra, padding, speaker.period);
         let mut queued = padding;
         if available > 0 {
-            if last_render.elapsed() > period_time + period_time / 2 {
+            bridge.stats.max_write_gap_ms =
+                bridge.stats.max_write_gap_ms.max(gap.as_secs_f32() * 1000.);
+            if late {
                 bridge.stats.late += 1;
                 if padding == 0 && !bridge.muted && !bridge.filling {
                     bridge.stats.underruns += 1;
@@ -934,6 +1005,55 @@ pub fn run<const TIMING_ONLY: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_delay_is_free_and_repeated_pressure_builds_bounded_headroom() {
+        let mut r = Reserve::default();
+        let t = Instant::now();
+        r.update(t, 200, 480, 800, true);
+        assert_eq!(r.extra, 0);
+        r.update(t + Duration::from_secs(3), 200, 480, 800, true);
+        assert_eq!(r.extra, 0);
+        for i in 1..=8 {
+            r.update(
+                t + Duration::from_millis(3000 + i * 60),
+                180,
+                480,
+                800,
+                true,
+            );
+            assert_eq!(r.extra, ((i as usize).div_ceil(2) * 5 * MS).min(10 * MS));
+        }
+        for i in 4..=14 {
+            assert!(!r.update(t + Duration::from_secs(i), 540, 480, 800, false));
+            assert_eq!(r.extra, 10 * MS);
+        }
+        for i in 16..=25 {
+            r.update(t + Duration::from_secs(i), 540, 480, 800, false);
+            assert_eq!(r.extra, (25 - i) as usize * MS);
+        }
+    }
+
+    #[test]
+    fn render_reserve_never_exceeds_driver_room_or_replays_old_samples() {
+        let mut b = Bridge::new(480, 480);
+        let mut r = Reserve::default();
+        let t = Instant::now();
+        for room in [0, 63, 383] {
+            r.update(t, 0, 480, room, true);
+            assert!(r.extra <= room);
+        }
+        b.enqueue(&[0.1; 1440]);
+        b.output(&mut [0.; 480], 1);
+        let n = b.refill(1056 + r.extra, 0, 480);
+        assert!(n < b.len && n <= 1440);
+        b.output(&mut vec![0.; n], 1);
+        assert_eq!(b.stats.underruns, 0);
+        b.mute(true);
+        b.mute(false);
+        assert_eq!(b.len, 0);
+        assert!(b.filling);
+    }
 
     #[test]
     fn cable_activity_requires_a_successful_live_write() {

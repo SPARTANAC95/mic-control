@@ -729,14 +729,28 @@
                 <button class="btn" id="compareProfiles">Compare in Voice Lab</button>
               </div>
               <p class="desc" id="profileHint"></p>
+              <div class="row" id="distanceRow" hidden>
+                <div class="txt"><b>Distance assist</b><span id="distanceHint"></span></div>
+                <button class="tg" id="liveDistance" role="switch" aria-checked="false" aria-label="Distance assist" aria-describedby="distanceHint"></button>
+              </div>
             </div>
-            <div id="liveHealth" hidden>
+            <section id="liveHealth" aria-labelledby="healthTitle" hidden>
+              <div class="health-head"><h3 id="healthTitle">Voice health</h3><span id="healthState"></span></div>
               <div class="perf-head"><b id="linkState"></b><span id="linkLevel"></span></div>
               <div id="linkTrack" aria-hidden="true"><i></i></div>
               <p id="linkHint" class="desc"></p>
               <dl class="live-measures" id="linkStats"></dl>
+              <div id="healthPlot" hidden>
+                <div class="health-legend"><span>Local delay</span><span>Audio CPU</span><small>Last 30 seconds</small></div>
+                <svg viewBox="0 0 600 72" preserveAspectRatio="none" role="img" aria-label="Local delay and CPU usage over 30 seconds. Markers show buffer pressure and warnings.">
+                  <path class="health-grid" d="M0 12H600M0 36H600M0 60H600"/>
+                  <path id="healthDelay"/><path id="healthCPU"/><path id="healthPressure"/><path id="healthFault"/>
+                </svg>
+                <div class="health-axis"><span id="healthScale"></span><span id="healthEvents"></span></div>
+              </div>
               <p id="linkAlert" class="live-alert" role="status" hidden></p>
-            </div>
+              <p id="healthAdvice" class="desc"></p>
+            </section>
             <div id="gameCheck" hidden>
               <div class="perf-head"><b id="gameTitle">Game check</b><span id="gameTime"></span>
                 <button class="btn" id="gameAction">Start game check</button></div>
@@ -881,6 +895,7 @@
 <script src="/workspace.js"></script>
 <script src="/studio.js"></script>
 <script src="/voice-lab.js"></script>
+<script src="/call-check.js"></script>
 <script src="/cable-preview.js"></script>
 <script src="/live.js"></script>
 <script>

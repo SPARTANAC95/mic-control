@@ -20,7 +20,7 @@ LABEL = "CABLE Input (VB-Audio Virtual Cable)"
 LATENCY = 32.0  # 1536 frames. The partial input packet is measured separately.
 
 
-def graph(settings, lib, smart=False, adaptive=False):
+def graph(settings, lib, smart=False, adaptive=False, distance=False):
     """Build a new immutable native graph. Paths never come from the client."""
     s = chain.sanitize(settings, lib)
     if not s["enabled"]:
@@ -78,6 +78,8 @@ def graph(settings, lib, smart=False, adaptive=False):
 
     fixed("warmth", "slickeq", chain.warmth_values)
     fixed("deesser", "nova", chain.deesser_values)
+    if adaptive and distance and s["comp"]["on"]:
+        stages.append(dict(kind="distance"))
     fixed("comp", "kotelnikov", chain.kotelnikov_values)
     for slot in s["rack"]:
         if slot["on"]:
@@ -97,11 +99,11 @@ def encode(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
 
 
-def preview(samples, settings, disabled, smart=False, adaptive=False):
+def preview(samples, settings, disabled, smart=False, adaptive=False, distance=False):
     """Exercise the complete Rust block stream without opening either device."""
     lib = chain.Library()
     lib.disabled = set(disabled)
-    packet = encode(graph(settings, lib, smart, adaptive))
+    packet = encode(graph(settings, lib, smart, adaptive, distance))
     if len(samples) % 4 or not 19200 * 4 <= len(samples) <= 22 * 48000 * 4:
         raise ValueError("The audio length is outside Voice Lab limits.")
     try:
@@ -203,6 +205,7 @@ class Pulse:
     def __init__(self):
         self.write = self.signal = self.alert = -math.inf
         self.counts = {}
+        self.trend = ()
 
     def update(self, old, new, now):
         for name in ("cableFrames", "signalPackets"):
@@ -218,7 +221,25 @@ class Pulse:
                 and new.get("signalPackets", 0) > old.get("signalPackets", 0)
                 and (not old or old.get("muteRevision") == new.get("muteRevision"))):
             self.signal = now
-        if new["events"] and new["events"] is not old.get("events"):
+        # Immutable half-second bins, atomically replaced by the reader.
+        # Keep the worst timing and CPU per bin, never the audio or level trace.
+        event = bool(new["events"]) and new["events"] is not old.get("events")
+        bucket = int(now * 2)
+        cpu = new.get("recentCpuPct")
+        cpu = round(cpu, 1) if type(cpu) in (int, float) and math.isfinite(cpu) and cpu >= 0 else None
+        path = path_delay(new)
+        risk = 2 if event else int(new.get("lowPadding", 0) > old.get("lowPadding", 0))
+        records = self.trend
+        if records and records[-1][0] == bucket:
+            _, prev_path, prev_cpu, prev_risk = records[-1]
+            if prev_path is not None:
+                path = max(prev_path, path or 0)
+            if prev_cpu is not None:
+                cpu = max(prev_cpu, cpu or 0)
+            risk = max(risk, prev_risk)
+            records = records[:-1]
+        self.trend = (*records[-59:], (bucket, path, cpu, risk))
+        if event:
             self.alert = now
             self.counts = new["events"][0]["counts"]
 
@@ -240,6 +261,8 @@ class Pulse:
         else:
             link = "quiet"
         return {"link": link, "pathMs": path_delay(report),
+                "trend": [(int(now*2)-t, path, cpu, risk) for t, path, cpu, risk in self.trend
+                          if 0 <= int(now*2)-t < 60] if link != "stale" else [],
                 "alert": self.counts if now - self.alert < 8 else {}}
 
 
@@ -247,7 +270,7 @@ class GameCheck:
     """User-selected interval in the existing stream, independent of UI polling.
     A fixed list of counters, no game hooks, microphone access or stored audio.
     """
-    fields = ("blocks", "cableFrames", "signalPackets", "late", *WATCHED)
+    fields = ("blocks", "cableFrames", "signalPackets", "late", "lowPadding", "renderStarves", *WATCHED)
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -454,7 +477,7 @@ class Checks:
                 if not target or target.get("rate") != 48000 or target.get("channels") not in (1, 2):
                     raise ValueError("Choose a single 48 kHz mono or stereo VB-Audio CABLE Input.")
                 command = [str(EXE), "--check-io", "8", source["id"], target["id"]]
-            data = encode(graph(app.applied, app.lib, app.live.smart, app.live.adaptive))
+            data = encode(graph(app.applied, app.lib, app.live.smart, app.live.adaptive, app.live.distance))
         else:
             if not settings_path.is_file():
                 raise ValueError("Save a sound before comparing the renderers.")
@@ -502,11 +525,12 @@ def accumulate(previous, current):
     result = {**current}
     if previous:
         for key in ("blocks", "cableFrames", "signalPackets", "elapsedSec", "overBudget", "micGlitches", "missingFrames",
-                    "underruns", "renderStarves", "overruns", "resyncs", "late", "invalidFrames", "dspInvalid",
+                    "underruns", "renderStarves", "lowPadding", "overruns", "resyncs", "late", "invalidFrames", "dspInvalid",
                     "dspClipped", "clippedFrames", "resampleClips", "clicks", "dropouts", "repeats", "crackles", "clipRuns"):
             result[key] = current.get(key, 0) + previous.get(key, 0)
         result["events"] = (current.get("events", []) + previous.get("events", []))[:HISTORY_LIMIT]
         result["maxMs"] = max(current.get("maxMs", 0), previous.get("maxMs", 0))
+        result["maxWriteGapMs"] = max(current.get("maxWriteGapMs", 0), previous.get("maxWriteGapMs", 0))
         if previous.get("peakCpuPct") is not None:
             result["peakCpuPct"] = max(previous["peakCpuPct"], current.get("peakCpuPct") or 0)
     return result
@@ -518,6 +542,8 @@ class Engine:
         self.protected = saved.get("protected") is True
         self.smart = saved.get("smartGate") is True
         self.adaptive = saved.get("adaptive") is True
+        self.distance = saved.get("distance") is True
+        self.last_tick = None
         self.available = EXE.is_file()
         self.checks = Checks()
         self.game = GameCheck()
@@ -535,6 +561,8 @@ class Engine:
         settings = {"protected": self.protected, "smartGate": self.smart}
         if self.adaptive:
             settings["adaptive"] = True
+        if self.distance:
+            settings["distance"] = True
         return settings
 
     def public(self, app):
@@ -547,7 +575,7 @@ class Engine:
         pulse = w.pulse.public(status, now, now - w.last, muting) if w and isinstance(w.pulse, Pulse) else {}
         rejected = self.rejection()
         return {"pulse": pulse, "game": self.game.public(), "desiredMute": app.current["mute"], "reconnectSec": waiting,
-                **self.settings(), "adaptive": self.adaptive, "active": self.active, "available": self.available, "running": running,
+                **self.settings(), "adaptive": self.adaptive, "distance": self.distance, "active": self.active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
                                         or muting)),
                 "mutePending": muting,
@@ -594,9 +622,10 @@ class Engine:
         self.error = reason
 
     def _launch(self, app):
-        config = graph(app.audible(), app.lib, self.smart, self.adaptive)
+        config = graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance)
         self.worker = Worker(*self.request, config, app.current["mute"])
         self.worker.observe = self.game.observe
+        self.last_tick = time.monotonic()
         self.error = None
 
     def start(self, app):
@@ -637,6 +666,11 @@ class Engine:
         if "start" in body:
             self.start(app)
             return
+        if "distance" in body:
+            if not self.adaptive or not self.available:
+                raise ValueError("Distance assist requires Adaptive voice.")
+            if self.active and self.protected:
+                raise ValueError("Turn off protected mode before changing distance assist.")
         if "adaptive" in body:
             if self.active and self.protected:
                 raise ValueError("Turn off protected mode before changing the live profile.")
@@ -646,14 +680,14 @@ class Engine:
             raise ValueError("Adaptive voice already uses Smart gate when the gate is enabled.")
         if "smartGate" in body and self.active and self.protected:
             raise ValueError("Turn off protected mode before changing the live gate.")
-        attr = {"protected": "protected", "smartGate": "smart", "adaptive": "adaptive"}.get(next(iter(body)))
+        attr = {"protected": "protected", "smartGate": "smart", "adaptive": "adaptive", "distance": "distance"}.get(next(iter(body)))
         if not attr:
             raise ValueError("Unknown live control.")
         prev = getattr(self, attr)
         setattr(self, attr, next(iter(body.values())))
         try:
             if self.active or ("adaptive" in body and self.adaptive):
-                graph(app.applied, app.lib, self.smart, self.adaptive)
+                graph(app.applied, app.lib, self.smart, self.adaptive, self.distance)
             app.save()
         except Exception:
             setattr(self, attr, prev)
@@ -667,7 +701,7 @@ class Engine:
             return
         try:
             if self.worker:
-                self.worker.update(graph(app.audible(), app.lib, self.smart, self.adaptive), app.current["mute"])
+                self.worker.update(graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance), app.current["mute"])
         except ValueError as e:
             self.stop(str(e))
 
@@ -695,6 +729,15 @@ class Engine:
     def tick(self, app):
         if not self.active:
             return
+        now = time.monotonic()
+        resumed = self.last_tick is not None and now - self.last_tick > 5.
+        self.last_tick = now
+        if resumed:
+            # The watchdog can pause for sleep or a long system stall. Recheck
+            # both endpoint IDs even when the driver did not send a notification.
+            app.refresh_devices()
+            if not self.active:
+                return
         if app.capture_attached():
             self.stop("The microphone may already be processed. Check Equalizer APO before restarting.")
             return
@@ -713,13 +756,14 @@ class Engine:
             app.refresh_devices()
             if not self.active or self.worker is not w:
                 return
-            self._retire("workerLost")
+            interrupted = resumed or issue.startswith("Audio clock stalled.")
+            self._retire("clockLost" if interrupted else "workerLost")
             self.failures += 1
             if self.failures >= 3 or (w.fault and not w.serial and self.failures == 1):
                 self.stop(issue)
                 return
             self.error = issue + " Retrying this device."
-            self.retry_at = now + self.failures
+            self.retry_at = now + (.25 if interrupted and self.failures == 1 else self.failures)
         elif now >= self.retry_at:
             # The route may have changed while we waited. Refuse any fallback.
             app.refresh_devices()

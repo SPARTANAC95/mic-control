@@ -113,6 +113,11 @@ async page => {
       return e.scrollWidth <= e.clientWidth + 1;
     }), 'Preview overflow at ' + width);
   }
+  await page.click('#cpUse');
+  check(!await page.isVisible('#cpResult') && (await page.innerText('#ccLocalName')).includes('CABLE Output'),
+    'Did not move the cable preview into the local comparison slot');
+  await page.click('#callCheck summary');
+  await page.waitForFunction(()=>!document.querySelector('#ccLocalName').textContent.includes('CABLE Output'));
   await page.click('[data-go=mic]');
   await page.click('[data-go=settings]');
   check(!await page.isVisible('#cpResult'), 'Private preview survived navigation');

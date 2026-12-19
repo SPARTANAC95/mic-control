@@ -30,13 +30,24 @@ async page => {
   });
   await page.waitForSelector('#liveHealth');
   check((await page.innerText('#stLive')).includes('quiet'),'Reported speech on silence');
-  await page.evaluate(()=>{engineSim.pulse.link='signal';});
+  await page.evaluate(()=>{
+    engineSim.pulse.link='signal';
+    engineSim.pulse.trend=Array.from({length:60},(_,k)=>[59-k,60+Math.sin(k)*4+(k===44?13:0),7+Math.cos(k)*1.5+(k===44?18:0),k===44?1:0]);
+    Object.assign(engineSim.status,{clipRuns:0,renderReserveMs:5,lowPadding:2});
+  });
   await page.waitForFunction(()=>fastPolls>0 && document.querySelector('#stLive').innerText.includes('Cable signal'));
   check((await page.innerText('#linkStats')).includes('62.2 ms'),'Missing path estimate');
+  check(await page.isVisible('#healthPlot') && (await page.innerText('#healthState')).includes('Extra buffering'),'Missing reserve feedback');
+  check((await page.getAttribute('#healthDelay','d')).includes('L'),'Missing delay history');
   await page.click('#gameAction');
   await page.waitForSelector('#gameAction[aria-pressed=true]');
   await page.evaluate(()=>{engineSim.pulse.alert={crackles:3,underruns:2};});
   await page.waitForSelector('#linkAlert');
+  check((await page.innerText('#healthState')).includes('Queue interrupted'),'Wrong event diagnosis');
+  await page.locator('#liveHealth').screenshot({path:'output/health-detail.png'});
+  await page.setViewportSize({width:320,height:820});
+  check(await page.locator('#liveHealth').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Live graph overflow');
+  await page.setViewportSize({width:1320,height:900});
   check((await page.innerText('#linkAlert')).includes('crackles \u00d7 3'),'Missing warning');
   await page.evaluate(()=>document.querySelector('#liveEngine').scrollIntoView({block:'start'}));
   await page.screenshot({path:'output/health.png'});
@@ -46,6 +57,7 @@ async page => {
   check((await page.innerText('#gameStats')).includes('Late writes') &&
     (await page.innerText('#gameHint')).includes('covered by the buffer'),'Hidden timing warnings');
   await page.evaluate(()=>{engineSim.pulse={link:'stale'};LiveEngine.onPing(clone(engineSim));});
+  check(!await page.isVisible('#healthPlot'),'Kept stale health trend');
   check(!(await page.innerText('#stLive')).includes('Cable signal') && await page.isDisabled('#gameAction'),'Stale signal');
   await page.evaluate(()=>{
     Object.assign(engineSim,{running:false,reconnectSec:12,error:'Waiting for the same device.',pulse:{}});

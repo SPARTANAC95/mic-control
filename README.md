@@ -75,6 +75,8 @@ Rust Live is an optional Windows x64 engine. It runs the selected mic through th
 
 **Voice profile** in Settings applies only to Rust Live. **Standard** is the default and keeps your existing processing. **Adaptive** repairs short isolated clicks, softens sustained breath-like sounds and keeps your saved EQ. With noise suppression on, it adjusts filtering to the room. With Noise gate on, it uses Smart gate to keep quiet words audible. With compression on, it gently raises soft speech and trims loud callouts before the limiter. Bypassing effects bypasses all of this. Returning to Standard restores your previous gate choice. The profile is saved separately from presets. Protected mode locks profile changes during a live session.
 
+**Distance assist** is an optional Adaptive control for changes in speaking level when you lean away or move closer. It requires Compressor. Start by speaking at your normal distance. It learns a reference from the first 1.2 seconds of qualifying speech, adjusts up to 4.5 dB before compression and learns again after eight seconds without qualifying speech. It estimates voice level and cannot measure physical distance. New processing chains start with a fresh reference. Standard ignores the switch.
+
 Use **Compare in Voice Lab** to audition both profiles on the same take without switching the live sound. Enable effects first. **Match levels** is on by default and **Blind test** preselects the pair. The voice chat simulation follows the selected Rust profile at the time you opened the lab. To test a different profile with Opus, switch profiles and reopen the lab.
 
 **Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Leave it off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
@@ -82,6 +84,10 @@ Use **Compare in Voice Lab** to audition both profiles on the same take without 
 The DSP uses 480-sample blocks and aligns effects to 1,536 samples for smooth switching. The fixed processing delay is 32 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
 
 **Cable signal** indicates a recent write to CABLE Input containing a peak at or above −60 dBFS. **Cable quiet** means Windows accepted writes without a recent signal at that level. These confirm the local output only. A background noise can trigger the indicator, and Discord may use a different input or suppress the sound. A missing report clears confirmation after one second. Status updates every 400 ms while the window is visible. The local delay estimate combines DSP, partial block and queued frames, excluding microphone hardware, the network and Discord. Audio CPU shows one thread as a percentage of one core over a roughly two-second interval.
+
+**Voice health** charts 30 seconds of local delay and audio CPU using half-second peaks. Amber marks low playback headroom. Red marks a signal or processing warning. A gap in the line indicates missing measurements. Stale reports hide the chart. Each worker starts a fresh trace. No samples or volume history are retained.
+
+The Windows playback queue can reserve up to 10 ms of additional audio after repeated late callbacks with low padding, or immediately after starvation, subject to driver capacity. After 12 stable seconds the extra target falls by 1 ms per second. This is separate from the existing internal clock correction. An audio stall longer than one second ends the old stream before it can replay buffered speech. After a long watchdog pause, both device IDs are checked again before recovery. A changed route or exhausted retry budget stops the session.
 
 For a match, start Rust Live and select **Start game check** in Settings. Minimize the window, play normally and choose **Finish game check** afterwards. No extra load or recording is involved. The check counts warnings and cable activity from native reports during the interval, including a recovery, even in the tray. It keeps the last result in memory until a new game check, a new Rust Live session or Quit. Stopping the engine ends the check. Peak CPU reflects sampled two-second windows, so the first window may partly precede the check. Click **Copy session report** to include the check in the counters you copy.
 
@@ -96,6 +102,18 @@ The engine adjusts queue depth for jitter and corrects device clock drift. It wa
 ### Preview and performance
 
 In **Settings → Rust Live**, mute your call in Discord, keep the cable feed running and choose **Discord input preview → Record 8 s**. Grant microphone permission for this site in Chrome or Edge if needed. The preview accepts a single named VB-Audio CABLE Output and includes any soundboard clips sent there. Choose your headphones and press **Play**. The take stays in browser memory and is discarded when you leave Settings or hide the page. This is the local input before Discord applies its own processing. Remote call quality also depends on the network and receiving device.
+
+### Compare received audio
+
+1. With permission, record the same spoken passage on your local cable and the listener's device. Keep other voices and music out. Use clips of 2 to 20 seconds each, up to 12 MB. WAV works well.
+2. Open **Settings → Rust Live → Compare received audio**. Load the local clip, or use **Use for comparison** after an eight-second cable preview. Add the listener's recording. Importing files does not require a live session or open your microphone.
+3. Choose physical headphones and press **Play**. Switch between **Local** and **Received** at the same position. Playback attenuates the louder clip to match typical speech. The reported change is before matching.
+4. Check any highlighted dips by ear. The app aligns energy patterns in 20 ms steps, rejects ambiguous matches and marks sustained drops of at least 80 ms. File offsets do not measure network delay. Gain, filters, codecs and recording conditions can all affect the difference. The app cannot confirm the origin of an uploaded clip or attribute a dip to packet loss.
+5. Closing the panel, leaving Settings or hiding the page clears both clips. Audio is processed in the local page and never sent to a server.
+
+### Performance checks
+
+The paced CPU test requests the same Windows audio scheduling class as the live stream. It separates late finishes with work under the block budget from processing times over 10 ms. Missed deadlines in this offline test do not by themselves establish audible dropouts.
 
 With Rust Live and Monitor stopped, open **Performance tests**. Apply or revert edits first. The four built-in tests use generated audio.
 
@@ -320,6 +338,7 @@ For additional offline diagnostics run the following from the repository root.
 
 ```console
 node tools/test_voice_analysis.js
+node tools/test_call_check.js
 python tools/test_voice_render.py --benchmark
 node tools/test_meter.js
 node tools/test_meter_browser.js

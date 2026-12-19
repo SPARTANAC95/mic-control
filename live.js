@@ -70,7 +70,7 @@ const LiveEngine = (() => {
     try {
       const next=await api('/api/live/status',undefined,1450);
       if (!fresh()) return;
-      if (!next?.active || !next.pulse || next.protected!==prior.protected ||
+      if (!next?.active || !next.pulse || next.protected!==prior.protected || next.adaptive!==prior.adaptive || next.distance!==prior.distance ||
           typeof next.desiredMute==='boolean' && next.desiredMute!==cur.mute) {
         await ping();
       } else onPing(next);
@@ -91,6 +91,55 @@ const LiveEngine = (() => {
     if(page==='home') set($('#deskEngine'),caption);
   }
 
+  function health(l, measured) {
+    const t=l.status||{}, p=l.pulse||{}, events=p.alert||{};
+    const chart=$('#healthPlot'), tag=$('#healthState');
+    const recent=p.trend||[];
+    chart.hidden=!l.running || p.link==='stale' || recent.length<2;
+    if(!chart.hidden) {
+      const top=Math.max(100, Math.ceil(Math.max(...recent.map(r=>r[1]||0))/50)*50);
+      const line=(index,max)=>{
+        let prior=Infinity, result='';
+        for(const row of recent) {
+          if(!Number.isFinite(row[index]))continue;
+          const x=595-10*row[0], y=(66-clamp(row[index]/max,0,1)*60).toFixed(1);
+          result+=(prior-row[0]===1?'L':'M')+x+' '+y;
+          prior=row[0];
+        }
+        return result;
+      };
+      const mark=type=>recent.filter(r=>r[3]===type).map(r=>'M'+(595-r[0]*10)+' 61v8').join('');
+      for(const [id,d] of [['Delay',line(1,top)],['CPU',line(2,100)],['Pressure',mark(1)],['Fault',mark(2)]]) {
+        const path=$('#health'+id);
+        if(path.getAttribute('d')!==d)path.setAttribute('d',d);
+      }
+      set($('#healthScale'),'0\u2013'+top+' ms  /  0\u2013100% of one core');
+      set($('#healthEvents'),recent.some(r=>r[3])?'Low buffer (amber)  \u00b7  Warning (red)':'');
+    }
+    const clipped=events.dspClipped||events.clippedFrames||events.resampleClips||events.clipRuns;
+    const reserve=t.renderReserveMs>0;
+    let text='Awaiting audio', tone='', help='';
+    if(!measured)text=status().label;
+    else if(events.micGlitches) {
+      text='Input interrupted';tone='bad';help='The mic missed audio. Check the USB connection and the interface clock before changing your preset.';
+    } else if(events.overBudget) {
+      text='Processing spike';tone='warn';help='Processing exceeded 10 ms. Try the CPU load test after the call.';
+    } else if(events.underruns||events.overruns) {
+      text='Queue interrupted';tone='bad';help='A queue emptied or overflowed. Run the device timing test after the call to check both clocks.';
+    } else if(clipped) {
+      text='Clipping detected';tone='bad';help='Check input gain on the loudest words. Listen to the cable preview before adding gain.';
+    } else if(Object.keys(events).length) {
+      text='Check signal';tone='warn';help='Review Recent events and compare the cable recording with the received audio.';
+    } else if(reserve || recent.some(r=>r[0]<8 && r[3]===1)) {
+      text=reserve?'Extra buffering':'Low buffer';tone='warn';
+      help=reserve?'Windows needed more playback time. The reserve shrinks after 12 stable seconds.':'The playback buffer ran low. A late callback can still finish without a gap.';
+    } else if(p.link==='signal') {
+      text='Signal stable';tone='ok';
+    } else text='Cable quiet';
+    set(tag,text);tag.dataset.tone=tone;
+    set($('#healthAdvice'),help);
+  }
+
   function linkPanel(l) {
     $('#liveHealth').hidden=!l.active;
     if(!l.active) return;
@@ -99,6 +148,7 @@ const LiveEngine = (() => {
     const measured=ready && ['signal','quiet'].includes(p.link);
     const sound=l.protected ? state.applied : cur;
     const processed=sound.enabled && !bypass && !state.voiceMeasuring;
+    health(l,measured);
     const signal=measured && p.link==='signal';
     const label=$('#linkState');
     set(label,signal?(processed?'Processed signal sent to CABLE Input':'Bypassed signal sent to CABLE Input'):
@@ -118,7 +168,9 @@ const LiveEngine = (() => {
       ['Audio CPU · 2 s',number(t.recentCpuPct,'%',1)],
       ['Peak CPU',number(t.peakCpuPct,'%',1)],
       ['Queue',ms(t.transferMs)],
-      ['Underruns',number(t.underruns),t.underruns]
+      ['Underruns',number(t.underruns),t.underruns],
+      ['Clip bursts',number(t.clipRuns),t.clipRuns],
+      ['Extra buffer',ms(t.renderReserveMs)]
     ]);
     const alert=describe(p.alert||{});
     $('#linkAlert').hidden=!alert;
@@ -201,6 +253,7 @@ const LiveEngine = (() => {
     $('#liveProtect').onclick = () => change({protected:!state.live.protected});
     $('#profileStandard').onclick = () => { if (state.live.adaptive) change({adaptive:false}); };
     $('#profileAdaptive').onclick = () => { if (!state.live.adaptive) change({adaptive:true}); };
+    $('#liveDistance').onclick = () => change({distance:!state.live.distance});
     $('#compareProfiles').onclick = () => VoiceLab.open(true);
     $('#liveSmartGate').onclick = () => change({smartGate:!state.live.smartGate});
   }
@@ -236,7 +289,7 @@ const LiveEngine = (() => {
     updateStrip(next);
     confirmMute();
     CablePreview.sync(state);
-    if (!prior || prior.active !== next.active || prior.protected !== next.protected || prior.adaptive !== next.adaptive) syncAll();
+    if (!prior || prior.active !== next.active || prior.protected !== next.protected || prior.adaptive !== next.adaptive || prior.distance !== next.distance) syncAll();
     else if (prior.running !== next.running || prior.pending !== next.pending || prior.mutePending !== next.mutePending ||
         prior.error !== next.error || prior.status?.rebuffering !== next.status?.rebuffering) renderStatus();
     else {
@@ -298,7 +351,10 @@ const LiveEngine = (() => {
       ['Missing frames', number(t.missingFrames)],
       ['Invalid frames', number(t.invalidFrames), t.invalidFrames > 0],
       ['Possible clicks', number(t.clicks)],
-      ['Late blocks', number(t.late)],
+      ['Late writes', number(t.late)],
+      ['Low buffer events', number(t.lowPadding)],
+      ['Longest write gap',ms(t.maxWriteGapMs)],
+      ['Extra render buffer', ms(t.renderReserveMs)],
       ['Resyncs', number(t.resyncs)],
       ['Recoveries', number(l.recoveries)],
       ['Smart gate', l.smartGate || l.adaptive ? db(t.gateDb) : 'Off'],
@@ -319,7 +375,7 @@ const LiveEngine = (() => {
   }
 
   const eventNames = {
-    clicks:'Possible clicks', deviceLost:'Device disconnected', workerLost:'Audio engine interrupted',
+    clicks:'Possible clicks', deviceLost:'Device disconnected', workerLost:'Audio engine interrupted', clockLost:'Audio clock interrupted',
     micGlitches:'Mic gaps', underruns:'Buffer underruns', overruns:'Buffer overruns',
     overBudget:'Blocks over 10 ms', dropouts:'Short silences', repeats:'Possible repeats',
     crackles:'Possible crackles', clipRuns:'Clip bursts', invalidFrames:'Invalid input samples',
@@ -344,6 +400,7 @@ const LiveEngine = (() => {
       'Mic gaps '+number(t.micGlitches)+' · underruns '+number(t.underruns)+' · overruns '+number(t.overruns)+' · late writes '+number(t.late),
       'Repeats '+number(t.repeats)+' · short silences '+number(t.dropouts)+' · crackles '+number(t.crackles)+' · clip bursts '+number(t.clipRuns),
       'DSP clips '+number(t.dspClipped)+' · full-scale frames '+number(t.clippedFrames)+' · resampler clips '+number(t.resampleClips),
+      'Low buffer events '+number(t.lowPadding)+' / longest write gap '+ms(t.maxWriteGapMs),
       'Invalid input '+number(t.invalidFrames)+' · invalid DSP '+number(t.dspInvalid),
       'Signal warnings are estimates before Discord.',
       ...(g.blocks ? [
@@ -452,6 +509,8 @@ const LiveEngine = (() => {
       row('Underruns',number(x.underruns),number(y.underruns));
       row('Overruns',number(x.overruns),number(y.overruns));
       row('Late writes',number(x.late),number(y.late));
+      row('Low buffer events',number(x.lowPadding),number(y.lowPadding));
+      row('Longest write gap',ms(x.maxWriteGapMs),ms(y.maxWriteGapMs));
       row('Final queue',ms(x.transferMs),ms(y.transferMs));
       set($('#perfNote'),v.loadWorkers+' load threads. The test sent silence. Final queue estimates include the Windows playback buffer. Discord, the network and gameplay are outside this test.');
     } else if(c.kind==='load'||c.kind==='extended'){
@@ -461,6 +520,9 @@ const LiveEngine = (() => {
       row('99th percentile',number(a.p99Ms,' ms',2),number(b.p99Ms,' ms',2));
       row('Worst block',number(a.maxMs,' ms',2),number(b.maxMs,' ms',2));
       row('Deadlines missed',a.missedDeadlines+' / '+a.blocks,b.missedDeadlines+' / '+b.blocks);
+      row('Slow starts, work within 10 ms',number(a.schedulingMisses),number(b.schedulingMisses));
+      row('Processing over 10 ms',number(a.overBudget),number(b.overBudget));
+      row('Worst start delay',ms(a.worstStartMs),ms(b.worstStartMs));
       row('Clipped samples',number(a.clipped),number(b.clipped));
       row('Invalid samples',number(a.invalid),number(b.invalid));
       set($('#perfNote'),v.loadWorkers+' load threads. '+(v.sameOutput?'Both passes produced matching audio.':'Audio differed between runs.')+
@@ -525,6 +587,11 @@ const LiveEngine = (() => {
       'Hold edits until Apply and pause automatic reloads on either engine.'));
     const profileLock = lock || (!l.available ? 'Rust Live is unavailable.' :
       active && l.protected ? 'Turn off protected mode to switch profiles while live.' : '');
+    $('#distanceRow').hidden = !l.adaptive;
+    $('#liveDistance').disabled = !!profileLock || !cur.enabled || !cur.comp?.on;
+    $('#liveDistance').setAttribute('aria-checked', String(!!l.distance));
+    set($('#distanceHint'), profileLock || (!cur.enabled || !cur.comp?.on ? 'Enable effects and Compressor to use distance assist.' :
+      'Speak normally at first. Sustained level changes are corrected by up to 4.5 dB. Long pauses reset the reference.'));
     $('#profileStandard').disabled = $('#profileAdaptive').disabled = !!profileLock;
     $('#profileStandard').setAttribute('aria-pressed', String(!l.adaptive));
     $('#profileAdaptive').setAttribute('aria-pressed', String(!!l.adaptive));

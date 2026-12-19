@@ -132,3 +132,32 @@
 @media(min-width:1580px) {
   #gameStats { grid-template-columns:repeat(8,minmax(0,1fr)) }
 }
+
+#distanceRow {margin-top:12px; padding:12px 0 0; border-top:1px solid var(--line)}
+#distanceHint {line-height:1.5}
+.health-head,.health-legend,.health-axis {display:flex; align-items:center; flex-wrap:wrap; gap:6px 15px}
+.health-head {margin-bottom:14px}
+.health-head h3 {font-weight:550; font-size:16px; color:var(--text); margin:0}
+#healthState {margin-left:auto; font-size:12px; color:var(--dim)}
+#healthState[data-tone=ok] {color:var(--green)}
+#healthState[data-tone=warn] {color:var(--yellow)}
+#healthState[data-tone=bad] {color:var(--red)}
+#healthPlot {margin:17px 0 10px; padding-top:13px; border-top:1px solid var(--line); --delay:#73bcff; --load:#a991fb}
+.health-legend,.health-axis {color:var(--muted); font-size:12px}
+.health-legend span::before {content:""; display:inline-block; width:13px; height:3px; margin:0 6px 3px 0; background:var(--delay); border-radius:3px}
+.health-legend span+span::before {background:var(--load)}
+.health-legend small,#healthEvents {margin-left:auto; font-size:12px}
+.health-axis,.health-legend small {color:var(--dim)}
+#healthPlot svg {display:block; width:100%; height:70px; margin:6px 0}
+#healthPlot path {fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke}
+#healthPlot .health-grid {stroke:var(--line); stroke-width:1}
+#healthDelay {stroke:var(--delay)}
+#healthCPU {stroke:var(--load)}
+#healthPressure {stroke:var(--yellow)}
+#healthFault {stroke:var(--red)}
+#healthAdvice:empty {display:none}
+@container(max-width:470px) {
+  .health-legend small,#healthEvents {margin-left:0}
+  .health-legend small {flex-basis:100%}
+  .health-head {align-items:baseline}
+}

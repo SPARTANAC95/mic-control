@@ -49,7 +49,7 @@ PORT = 47820
 URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
-PAGE_FILES = ("index.html", "workspace.css", "workspace.js", "live.js", "live.css", "cable-preview.js", "cable-preview.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
+PAGE_FILES = ("index.html", "workspace.css", "workspace.js", "live.js", "live.css", "call-check.js", "cable-preview.js", "cable-preview.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
               "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js",
               "voice-lab.js", "voice-lab.css", "voice-analysis.js", "voice-capture.js", "voice-worker.js")
 PAGE_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
@@ -1519,7 +1519,7 @@ class MicControl:
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
                 "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached}
-        if self.live.protected or self.live.smart or self.live.adaptive:
+        if self.live.protected or self.live.smart or self.live.adaptive or self.live.distance:
             data["live"] = self.live.settings()
         keep_history()
         text = json.dumps(data, indent=1)
@@ -1680,7 +1680,7 @@ class MicControl:
         return format(hash((self._generation, self._environment, self.notice, self.update_problem,
                             self.error, self.mic_connected(), self.bypass, bool(self.voice_hold), self.held, self.sound, self.sound_crash,
                             self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
-                            self.live.active, self.live.protected, self.live.smart, self.live.adaptive,
+                            self.live.active, self.live.protected, self.live.smart, self.live.adaptive, self.live.distance,
                             self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
                             tray.alive(), tray.gave_up, self.monitor.on, self.monitor.output_generation)), "x")
 
@@ -1812,7 +1812,7 @@ class MicControl:
                 if self.live.active:
                     if new["route"] != self.current["route"]:
                         raise ValueError("Stop Rust Live before switching inputs.")
-                    live_engine.graph(new, self.lib, self.live.smart, self.live.adaptive)
+                    live_engine.graph(new, self.lib, self.live.smart, self.live.adaptive, self.live.distance)
                 if new != self.current:
                     self._generation += 1
                 ended_voice = self.release_voice(write=False)
@@ -2280,6 +2280,7 @@ class Handler(BaseHTTPRequestHandler):
                 disabled = sorted(app.lib.disabled)
                 native = self.headers.get("X-Mic-Engine") == "rust"
                 smart = native and getattr(getattr(app, "live", None), "smart", False)
+                distance = native and getattr(getattr(app, "live", None), "distance", False)
                 profile = self.headers.get("X-Mic-Profile", "current")
                 if profile not in ("current", "standard", "adaptive") or len(self.headers.get_all("X-Mic-Profile", [])) > 1:
                     raise ValueError("Invalid Rust Live profile.")
@@ -2294,7 +2295,8 @@ class Handler(BaseHTTPRequestHandler):
             def process():
                 try:
                     if native:
-                        result["audio"], result["warnings"] = live_engine.preview(samples, settings, disabled, smart, adaptive=adaptive)
+                        result["audio"], result["warnings"] = live_engine.preview(
+                            samples, settings, disabled, smart, adaptive=adaptive, distance=distance)
                     else:
                         import voice_render
                         result["audio"], result["warnings"] = voice_render.render(samples, settings, disabled, rate=rate)
