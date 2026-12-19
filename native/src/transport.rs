@@ -42,11 +42,16 @@ fn ms(frames: usize) -> f32 {
 pub struct Stats {
     pub mic_glitches: u64,
     pub underruns: u64,
+    pub render_starves: u64,
     pub overruns: u64,
     pub missing_frames: u64,
     pub invalid_frames: u64,
     pub clipped_frames: u64,
     pub clicks: u64,
+    pub dropouts: u64,
+    pub repeats: u64,
+    pub crackles: u64,
+    pub clip_runs: u64,
     pub resyncs: u64,
     pub late: u64,
     pub queue_ms: f32,
@@ -114,6 +119,8 @@ struct Bridge {
     energy: f64,
     measured: u64,
     stats: Stats,
+    detector: crate::diagnostics::Detector,
+    timing_only: bool,
 }
 
 impl Bridge {
@@ -121,7 +128,9 @@ impl Bridge {
         // Reserve another quarter input packet above two device periods.
         // Without headroom, repeated one-packet clock slips can exhaust the
         // interpolation lookahead before the drift loop has fully recovered.
-        let base = (2 * input_period.max(output_period) + input_period / 4).max(10 * MS);
+        // The DSP emits 480 frames at once, even with smaller device packets.
+        let batch = input_period.max(crate::dsp::BLOCK);
+        let base = 2 * batch.max(output_period) + batch / 4;
         Self {
             data: vec![0.0; CAPACITY].into_boxed_slice(),
             head: 0,
@@ -142,6 +151,8 @@ impl Bridge {
             cooldown: 0,
             energy: 0.0,
             measured: 0,
+            detector: Default::default(),
+            timing_only: false,
             stats: Stats {
                 mic_period_ms: ms(input_period),
                 output_period_ms: ms(output_period),
@@ -151,6 +162,7 @@ impl Bridge {
     }
 
     fn ramp(&mut self) {
+        self.detector.reset();
         self.anchor = self.previous;
         self.fading = FADE;
         self.phase = 0.0;
@@ -170,7 +182,7 @@ impl Bridge {
             self.clear();
             // A short mute can be shorter than the DSP lookahead. Discard
             // everything still in flight at the transition before re-priming.
-            self.flush_dsp = crate::dsp::LATENCY;
+            self.flush_dsp = crate::dsp::FLUSH;
         }
     }
 
@@ -188,7 +200,7 @@ impl Bridge {
         if !self.muted {
             self.increase_target();
             self.clear();
-            self.flush_dsp = crate::dsp::LATENCY;
+            self.flush_dsp = crate::dsp::FLUSH;
             self.stats.resyncs += 1;
         }
     }
@@ -227,9 +239,24 @@ impl Bridge {
                 }
                 v.clamp(-1.0, 1.0)
             };
+            // Inspect exact samples before fractional clock correction masks repeats.
+            self.detector.observe(y);
             self.data[(self.head + self.len) % CAPACITY] = y;
             self.len += 1;
         }
+    }
+
+    // WASAPI can ask for two periods before the next capture event. A full
+    // refill is optional while at least one playback period remains queued.
+    // Keep the interpolation neighbour and allow the maximum +0.2% read rate.
+    // If even one period cannot be supplied, let next() fade and count the gap.
+    fn refill(&self, goal: usize, padding: usize, period: usize) -> usize {
+        let room = goal.saturating_sub(padding);
+        if self.filling || self.muted {
+            return room;
+        }
+        let safe = self.len.saturating_sub(1) * 1000 / 1002;
+        room.min(safe.max(period.saturating_sub(padding)))
     }
 
     fn tune(&mut self, frames: usize) {
@@ -299,11 +326,19 @@ impl Bridge {
     fn output(&mut self, buf: &mut [f32], channels: usize) {
         self.tune(buf.len() / channels);
         for frame in buf.chunks_exact_mut(channels) {
-            frame.fill(self.next());
+            let processed = self.next();
+            // A timing probe drains the real queue but never copies its test
+            // signal to driver memory. ReleaseBuffer also marks it silent.
+            frame.fill(if self.timing_only { 0. } else { processed });
         }
     }
 
     fn status(&mut self, hardware_queue: usize) -> Stats {
+        let counts = self.detector.counts();
+        self.stats.dropouts = counts.dropouts;
+        self.stats.repeats = counts.repeats;
+        self.stats.crackles = counts.crackles;
+        self.stats.clip_runs = counts.clip_runs;
         self.stats.queue_ms = ms(self.len);
         self.stats.target_ms = ms(self.target);
         self.stats.transfer_ms = ms(self.len + hardware_queue);
@@ -631,7 +666,12 @@ fn submit(
         data.write_bytes(0, frames * stream.channels);
         let buf = slice::from_raw_parts_mut(data, frames * stream.channels);
         bridge.output(buf, stream.channels);
-        writer.ReleaseBuffer(frames as u32, 0).map_err(os_error)
+        let flags = if bridge.timing_only {
+            AUDCLNT_BUFFERFLAGS_SILENT.0 as u32
+        } else {
+            0
+        };
+        writer.ReleaseBuffer(frames as u32, flags).map_err(os_error)
     }
 }
 
@@ -684,13 +724,13 @@ pub fn probe(input: &str, output: &str) -> Result<(), String> {
 /// Open exactly the two requested endpoints, on a dedicated MTA worker. No
 /// callbacks occur before both formats and the VB-CABLE identity are verified.
 /// process receives 1..=2048 mono samples; report must be non-blocking.
-pub fn run(
+pub fn run<const TIMING_ONLY: bool>(
     input: &str,
     output: &str,
     route: &str,
     stop: &AtomicBool,
     muted: &AtomicBool,
-    mut process: impl FnMut(&mut [f32]),
+    mut process: impl FnMut(&[f32], &mut dyn FnMut(&crate::dsp::Frame)),
     mut report: impl FnMut(Stats),
 ) -> Result<(), String> {
     if stop.load(Ordering::Acquire) {
@@ -718,6 +758,7 @@ pub fn run(
     };
     let writer: IAudioRenderClient = unsafe { speaker.client.GetService() }.map_err(os_error)?;
     let mut bridge = Bridge::new(microphone.period, speaker.period);
+    bridge.timing_only = TIMING_ONLY;
     bridge.stats.buffer_ms = ms(speaker.size);
     bridge.mute(muted.load(Ordering::Acquire));
     let mut task = 0;
@@ -735,7 +776,9 @@ pub fn run(
         return Ok(());
     }
     let handles = [microphone.event.0, speaker.event.0];
-    let goal = speaker.size.min(speaker.period * 2);
+    // Use the driver's small scheduling margin when available. If two
+    // callbacks coalesce there will still be samples queued in WASAPI.
+    let goal = speaker.size.min(speaker.period * 2 + 2 * MS);
     submit(&writer, &speaker, &mut bridge, goal)?;
     unsafe {
         microphone.client.Start().map_err(os_error)?;
@@ -766,7 +809,9 @@ pub fn run(
             let mut drained = false;
             for _ in 0..8 {
                 let silent = discard_capture || bridge.muted;
-                let n = source.packet(microphone.channels, &mut bridge, silent)?;
+                // During a clock test, consume packet lengths and flags only.
+                // Capture::packet fills zeros without dereferencing the audio.
+                let n = source.packet(microphone.channels, &mut bridge, silent || TIMING_ONLY)?;
                 if n == 0 {
                     // Even when a render event woke us up, wait until at least
                     // one actual capture packet was flushed after unmute.
@@ -781,11 +826,12 @@ pub fn run(
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    process(chunk);
-                    bridge.mute(muted.load(Ordering::Acquire));
-                    if !silent {
-                        bridge.enqueue(chunk);
-                    }
+                    process(chunk, &mut |out| {
+                        bridge.mute(muted.load(Ordering::Acquire));
+                        if !silent && !stop.load(Ordering::Acquire) {
+                            bridge.enqueue(out);
+                        }
+                    });
                 }
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -796,14 +842,15 @@ pub fn run(
             break;
         }
         let padding = unsafe { speaker.client.GetCurrentPadding() }.map_err(os_error)? as usize;
-        let available = goal.saturating_sub(padding);
+        bridge.mute(muted.load(Ordering::Acquire));
+        let available = bridge.refill(goal, padding, speaker.period);
         let mut queued = padding;
         if available > 0 {
-            bridge.mute(muted.load(Ordering::Acquire));
             if last_render.elapsed() > period_time + period_time / 2 {
                 bridge.stats.late += 1;
                 if padding == 0 && !bridge.muted && !bridge.filling {
                     bridge.stats.underruns += 1;
+                    bridge.stats.render_starves += 1;
                     bridge.increase_target();
                     // Hardware ran dry, so ramp from silence on recovery.
                     bridge.previous = 0.0;
@@ -896,7 +943,7 @@ mod tests {
         assert!(out[FADE * 2..].iter().all(|x| *x == 0.));
         // Simulate a rapid unmute, with non-silent DSP lookahead still in flight.
         b.mute(false);
-        let mut tail = vec![-0.7; crate::dsp::LATENCY];
+        let mut tail = vec![-0.7; crate::dsp::FLUSH];
         tail.extend([0.25; 1440]);
         for fragment in tail.chunks(317) {
             b.enqueue(fragment);
@@ -940,6 +987,45 @@ mod tests {
     }
 
     #[test]
+    fn coalesced_callbacks_can_defer_partial_refill_without_skipping_samples() {
+        let mut b = Bridge::new(480, 480);
+        b.enqueue(&[0.25; 1440]);
+        b.output(&mut [0.; 480], 1);
+        b.correction = 0.002;
+        b.phase = 0.99;
+        let first = b.refill(1056, 96, 480);
+        assert!((384..960).contains(&first));
+        b.output(&mut vec![0.; first], 1);
+        assert_eq!(b.stats.underruns, 0);
+        assert!(b.len > 0);
+        b.enqueue(&[0.25; 480]);
+        let rest = b.refill(1056, 96 + first, 480);
+        assert_eq!(first + rest, 960);
+        b.output(&mut vec![0.; rest], 1);
+        assert_eq!(b.stats.underruns, 0);
+        // Genuine capture loss must still produce a ramp and a warning.
+        let next = b.refill(1056, 0, 480);
+        assert_eq!(next, 480);
+        b.output(&mut vec![0.; next], 1);
+        assert_eq!(b.stats.underruns, 1);
+        assert_eq!(b.refill(1056, 0, 480), 1056);
+    }
+
+    #[test]
+    fn timing_probe_never_writes_audible_data() {
+        let mut b = Bridge::new(480, 480);
+        b.timing_only = true;
+        let mut output = [1.; 960];
+        b.enqueue(&[0.83; 1440]);
+        b.output(&mut output, 2);
+        assert!(b.stats.peak > 0.8);
+        assert!(output.iter().all(|v| *v == 0.));
+        b.mute(true);
+        b.output(&mut output, 2);
+        assert!(output.iter().all(|v| *v == 0.));
+    }
+
+    #[test]
     fn levels_clicks_and_bad_samples() {
         let mut b = Bridge::new(480, 480);
         let mut src = [0.0; 1080];
@@ -961,6 +1047,38 @@ mod tests {
         assert_eq!(again.peak, 0.);
         assert_eq!(again.rms, 0.);
         assert_eq!(again.clicks, 1);
+    }
+
+    #[test]
+    fn dsp_packetization_handles_independent_device_periods() {
+        for (input, output) in [
+            (48, 48),
+            (128, 256),
+            (480, 480),
+            (441, 480),
+            (960, 128),
+            (128, 960),
+        ] {
+            let mut b = Bridge::new(input, output);
+            let mut packet = vec![0.; output];
+            let mut received = 0;
+            let mut pending = 0;
+            for _ in 0..(RATE * 10 / output) {
+                received += output;
+                while received >= input {
+                    received -= input;
+                    pending += input;
+                    while pending >= 480 {
+                        pending -= 480;
+                        b.enqueue(&[0.1; 480]);
+                    }
+                }
+                b.output(&mut packet, 1);
+            }
+            assert_eq!(b.stats.underruns, 0, "{input}/{output}");
+            assert_eq!(b.stats.overruns, 0);
+            assert!(!b.filling);
+        }
     }
 
     #[test]

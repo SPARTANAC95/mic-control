@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 EXE = ROOT / "native" / "bin" / "MicLive.exe"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LABEL = "CABLE Input (VB-Audio Virtual Cable)"
-LATENCY = 42.0  # 480 + 1536 frames at 48 kHz
+LATENCY = 32.0  # 1536 frames. The partial input packet is measured separately.
 
 
 def graph(settings, lib, smart=False):
@@ -260,12 +261,114 @@ class Worker:
         return None
 
 
+class Checks:
+    """One bounded measurement. Only the explicit timing test opens devices. Only counters reach the UI."""
+    def __init__(self):
+        self.process = None
+        self.started = 0.
+        self.report = {}
+
+    @property
+    def busy(self):
+        return self.process is not None
+
+    def public(self):
+        return {**self.report, "busy": self.busy,
+                "seconds": int(time.monotonic() - self.started) if self.busy else 0}
+
+    def stop(self):
+        if self.process:
+            proc, self.process = self.process, None
+            if proc.poll() is None:
+                proc.kill()
+            self.report = {"cancelled": True}
+
+    def begin(self, app, settings_path, body):
+        if body == {"test": "cancel"}:
+            self.stop()
+            return
+        if body not in ({"test": "load"}, {"test": "compare"}, {"test": "devices"}):
+            raise ValueError("Choose load, devices or compare.")
+        if self.busy:
+            raise ValueError("A performance check is already running.")
+        if app.live.active or app.voice_hold or app.level_hold or app.monitor.on or app.bypass:
+            raise ValueError("Stop Rust Live, Monitor and measurements before testing.")
+        if app.current != app.applied or app.quit_requested or app.restart_requested:
+            raise ValueError("Apply or revert your changes before testing.")
+        kind = body["test"]
+        if kind in ("load", "devices"):
+            command = [str(EXE), "--bench", "8"]
+            if kind == "devices":
+                app.refresh_devices()
+                source, target = app.device(), cable_target(app.outputs)
+                if not source or cable(source) or source.get("rate") != 48000:
+                    raise ValueError("Choose a physical microphone at 48 kHz.")
+                if not target or target.get("rate") != 48000 or target.get("channels") not in (1, 2):
+                    raise ValueError("Choose a single 48 kHz mono or stereo VB-Audio CABLE Input.")
+                command = [str(EXE), "--check-io", "8", source["id"], target["id"]]
+            data = encode(graph(app.applied, app.lib, app.live.smart))
+        else:
+            if not settings_path.is_file():
+                raise ValueError("Save a sound before comparing the renderers.")
+            command = [sys.executable, "-B", str(ROOT / "tools" / "compare_engines.py"),
+                       "--settings", str(settings_path), "--runs", "3"]
+            data = b""
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, creationflags=HIDDEN, cwd=ROOT)
+        self.started = time.monotonic()
+        self.process = proc
+        self.report = {"kind": kind}
+        def read():
+            try:
+                out, err = proc.communicate(input=data, timeout=90 if kind == "compare" else 45)
+                if proc.returncode:
+                    message = err.decode("utf8", "replace").strip().splitlines()
+                    raise ValueError(message[-1][:170] if message else "The test did not finish.")
+                value = json.loads(out)
+                if not isinstance(value, dict) or ("voices" if kind == "compare" else "baseline") not in value:
+                    raise ValueError("The diagnostic report was incomplete.")
+                json.dumps(value, allow_nan=False)
+                report = {"kind": kind, "result": value}
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                report = {"kind": kind, "error": "Check timed out. Try a smaller effects rack."}
+            except (OSError, ValueError, TypeError) as err:
+                report = {"kind": kind, "error": str(err)[:180]}
+            with app.lock:
+                if self.process is proc:
+                    self.report = report
+                    self.process = None
+        try:
+            threading.Thread(target=read, name="audio-check", daemon=True).start()
+        except RuntimeError:
+            self.stop()
+            proc.communicate()
+            raise
+
+
+def accumulate(previous, current):
+    """Keep per-session counters across a worker restart. Never include audio."""
+    if not current:
+        return previous
+    result = {**current}
+    if previous:
+        for key in ("blocks", "elapsedSec", "overBudget", "micGlitches", "missingFrames",
+                    "underruns", "renderStarves", "overruns", "resyncs", "late", "invalidFrames", "dspInvalid",
+                    "dspClipped", "clippedFrames", "clicks", "dropouts", "repeats", "crackles", "clipRuns"):
+            result[key] = current.get(key, 0) + previous.get(key, 0)
+        result["maxMs"] = max(current.get("maxMs", 0), previous.get("maxMs", 0))
+    return result
+
+
 class Engine:
     """All changes to worker ownership are serialized by the Mic Control lock."""
     def __init__(self, saved):
         self.protected = saved.get("protected") is True
         self.smart = saved.get("smartGate") is True
         self.available = EXE.is_file()
+        self.checks = Checks()
+        self.past = {}
         self.worker = self.request = self.error = None
         self.failures = self.recoveries = 0
         self.retry_at = 0.
@@ -286,7 +389,9 @@ class Engine:
         return {**self.settings(), "active": self.active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
                                         or status.get("muted") != w.desired[2])),
-                "status": status, "recoveries": self.recoveries, "error": self.error or rejected,
+                "status": accumulate(self.past, status) if w else {},
+                "lastSession": self.past if not self.active else {}, "check": self.checks.public(),
+                "recoveries": self.recoveries, "error": self.error or rejected,
                 "output": LABEL, "blocked": None if self.active else blocked(app)}
 
     def rejection(self):
@@ -295,13 +400,18 @@ class Engine:
             return "Keeping the previous sound. " + str(w.status.get("reason", "Check your effects."))[:180]
         return None
 
-    def stop(self, reason=None):
+    def _retire(self):
         w, self.worker = self.worker, None
+        if w:
+            w.stop()
+            self.past = accumulate(self.past, w.status)
+
+    def stop(self, reason=None):
+        self.checks.stop()
+        self._retire()
         self.request = None
         self.missing_since = None
         self.error = reason
-        if w:
-            w.stop()
 
     def _launch(self, app):
         config = graph(app.audible(), app.lib, self.smart)
@@ -311,6 +421,8 @@ class Engine:
     def start(self, app):
         if self.active:
             return
+        if self.checks.busy:
+            raise ValueError("Finish the performance check before starting Rust Live.")
         if not self.available:
             raise ValueError("The Rust Live executable is missing.")
         app.refresh_devices()
@@ -324,6 +436,7 @@ class Engine:
         self.retry_at = 0.
         try:
             self._launch(app)
+            self.past = {}
         except Exception:
             self.request = None
             raise
@@ -376,9 +489,7 @@ class Engine:
             now = time.monotonic()
             if self.missing_since is None:
                 self.missing_since = now
-                if self.worker:
-                    self.worker.stop()
-                    self.worker = None
+                self._retire()
                 self.error = "Waiting up to 15 seconds for the same microphone and cable."
             if now - self.missing_since < 15.:
                 return False
@@ -405,8 +516,7 @@ class Engine:
                 if now - w.started > 30.:
                     self.failures = 0
                 return
-            w.stop()
-            self.worker = None
+            self._retire()
             self.failures += 1
             if self.failures >= 3 or (w.fault and not w.serial and self.failures == 1):
                 self.stop(issue)

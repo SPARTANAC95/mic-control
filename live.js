@@ -12,6 +12,7 @@ const LiveEngine = (() => {
   const level = value => value > 0 ? number(20*Math.log10(value), ' dBFS', 1) : value === 0 ? 'Silent' : '-';
   const status = () => {
     const l = state.live;
+    if (l.status?.rejected && l.error) return {label:'Previous sound',lamp:'warn'};
     if (l.error) return {label: l.active ? 'Interrupted' : 'Stopped', lamp: 'bad'};
     if (l.pending) return {label: l.running ? 'Updating' : 'Starting', lamp: 'warn'};
     if (!l.active) return {label: l.available ? 'Off' : 'Unavailable', lamp: ''};
@@ -35,6 +36,10 @@ const LiveEngine = (() => {
   }
 
   function init() {
+    $('#perfDevices').onclick = () => test('devices');
+    $('#perfLoad').onclick = () => test('load');
+    $('#perfCompare').onclick = () => test('compare');
+    $('#perfCancel').onclick = () => test('cancel');
     $('#liveBtn').onclick = $('#stLive').onclick = open;
     $('#liveSetup').onclick = () => {
       $('#detachBtn').scrollIntoView({block:'center'});
@@ -74,6 +79,7 @@ const LiveEngine = (() => {
   function onPing(next) {
     const prior = state.live;
     state.live = next;
+    CablePreview.sync(state);
     if (!prior || prior.active !== next.active || prior.protected !== next.protected) syncAll();
     else if (prior.running !== next.running || prior.pending !== next.pending ||
         prior.error !== next.error || prior.status?.rebuffering !== next.status?.rebuffering) renderStatus();
@@ -119,12 +125,19 @@ const LiveEngine = (() => {
       ['RMS', level(t.rms)],
       ['DSP clips', number(t.dspClipped), t.dspClipped > 0],
       ['Invalid DSP samples', number(t.dspInvalid), t.dspInvalid > 0],
+      ['Audio CPU', number(t.audioCpuPct, '%', 1)],
+      ['Mean block', number(t.meanMs, ' ms', 2)],
+      ['99th percentile', number(t.p99Ms, ' ms', 2)],
+      ['Slowest block', number(t.maxMs, ' ms', 2), t.maxMs > 10],
+      ['Over 10 ms', number(t.overBudget), t.overBudget > 0],
+      ['Partial block', ms(t.assemblyMs)],
       ['Transfer', ms(t.transferMs)],
       ['Buffer', ms(t.bufferMs)],
       ['Mic period', ms(t.micPeriodMs)],
       ['Output period', ms(t.outputPeriodMs)],
       ['Clock drift', number(t.driftPpm, ' ppm')],
       ['Overruns', number(t.overruns), t.overruns > 0],
+      ['Empty device buffer', number(t.renderStarves), t.renderStarves > 0],
       ['Missing frames', number(t.missingFrames)],
       ['Invalid frames', number(t.invalidFrames), t.invalidFrames > 0],
       ['Possible clicks', number(t.clicks)],
@@ -136,13 +149,118 @@ const LiveEngine = (() => {
     ]);
   }
 
+  let testing = false, testError = '', lastResult = '';
+  async function test(kind) {
+    if (testing || !state.live) return;
+    testing = true;
+    testError = '';
+    renderPanel();
+    try {
+      state.live.check = await api('/api/live/check', {test:kind});
+    } catch(err) { testError = err.message; }
+    finally { testing = false; renderPanel(); }
+  }
+
+  function session(l) {
+    const t = l.active ? l.status : l.lastSession;
+    $('#perfSession').hidden = !t?.blocks;
+    if (!t?.blocks) return;
+    const seconds = Math.floor(t.elapsedSec || 0);
+    set($('#perfTitle'), l.active ? 'Signal check' : 'Last session');
+    set($('#perfTime'), Math.floor(seconds/60)+' min '+seconds%60+' s · '+t.blocks.toLocaleString()+' blocks');
+    const gaps = (t.micGlitches || 0) + (t.underruns || 0) + (t.overruns || 0);
+    const faults = (t.invalidFrames||0) + (t.dspInvalid||0);
+    const clips = Math.max(t.dspClipped||0,t.clippedFrames||0,t.clipRuns||0);
+    measures('#perfEvents', [
+      ['Stream gaps', number(gaps), gaps],
+      ['Short silences', number(t.dropouts), t.dropouts],
+      ['Repeated audio', number(t.repeats), t.repeats],
+      ['Crackle bursts', number(t.crackles), t.crackles],
+      ['Clip bursts', number(t.clipRuns), t.clipRuns]
+    ]);
+    const tips = [];
+    if (gaps || t.overBudget || faults || l.recoveries)
+      tips.push('Check USB and CPU load. '+(t.overBudget||0)+' blocks over 10 ms, '+faults+' invalid samples, '+l.recoveries+' recoveries.');
+    if (clips) tips.push('Full-scale samples detected. Check the input gain and limiter.');
+    if (t.repeats || t.dropouts || t.crackles) tips.push('Possible voice artifacts. Check a cable recording before retuning.');
+    if (!tips.length) tips.push('No gaps or signal warnings detected so far.');
+    tips.push('Signal warnings are estimates before Discord.');
+    set($('#perfHint'),tips.join(' '));
+    $('#perfHint').classList.toggle('live-alert',tips.length > 2 || !!(gaps || t.overBudget || faults || l.recoveries || clips || t.repeats || t.dropouts || t.crackles));
+  }
+
+  function renderCheck(l) {
+    const c=l.check || {};
+    const locked = l.active ? 'Stop Rust Live before running a performance test.' :
+      dirty() ? 'Apply or revert your edits first.' :
+      state.monitor?.on || state.bypass || state.voiceMeasuring ? 'Finish monitoring, bypass or recording first.' : '';
+    $('#perfLoad').disabled = $('#perfDevices').disabled = $('#perfCompare').disabled = !!(testing || c.busy || locked || !l.available);
+    $('#perfCancel').hidden = !c.busy;
+    $('#perfCancel').disabled = testing;
+    const busy = c.kind==='devices'?'Device timing test':c.kind==='load'?'Stress test':'Renderer comparison';
+    const message = testError || c.error || (c.busy ? busy+' running · '+(c.seconds||0)+' s' :
+       locked || (c.cancelled?'Test cancelled.':c.result?busy+' complete.':''));
+    set($('#perfMessage'),message);
+    $('#perfMessage').classList.toggle('live-alert',!!(testError || c.error));
+    const v=c.result;
+    $('#perfReport').hidden = !v;
+    const identity=JSON.stringify(v);
+    if (!v || lastResult === identity) return;
+    lastResult=identity;
+    const columns=$('#perfColumns'), rows=$('#perfRows');
+    columns.replaceChildren();
+    rows.replaceChildren();
+    const cells=(tr,values,tag='td')=>values.forEach((value,i)=>{
+      const cell=document.createElement(i===0?'th':tag);
+      if (cell.tagName==='TH') cell.scope=tag==='th'?'col':'row';
+      cell.textContent=value;
+      tr.append(cell);
+    });
+    const row = (...values) => cells(rows.insertRow(),values);
+    if(c.kind==='devices'){
+      const {perf:a,stats:x}=v.baseline, {perf:b,stats:y}=v.loaded;
+      cells(columns,['Device timing','Baseline','Under load'],'th');
+      row('CPU · one core',number(a.audioCpuPct,'%',1),number(b.audioCpuPct,'%',1));
+      row('99th percentile',number(a.p99Ms,' ms',2),number(b.p99Ms,' ms',2));
+      row('Worst block',number(a.maxMs,' ms',2),number(b.maxMs,' ms',2));
+      row('Over 10 ms',a.overBudget+' / '+a.blocks,b.overBudget+' / '+b.blocks);
+      row('Mic gaps',number(x.micGlitches),number(y.micGlitches));
+      row('Underruns',number(x.underruns),number(y.underruns));
+      row('Overruns',number(x.overruns),number(y.overruns));
+      row('Late writes',number(x.late),number(y.late));
+      row('Final queue',ms(x.transferMs),ms(y.transferMs));
+      set($('#perfNote'),v.loadWorkers+' load threads. The test sent silence. Final queue estimates include the Windows playback buffer. Discord, the network and gameplay are outside this test.');
+    } else if(c.kind==='load'){
+      const a=v.baseline,b=v.loaded;
+      cells(columns,['Audio thread','Baseline','Under load'],'th');
+      row('CPU · one core',number(a.audioCpuPct,'%',1),number(b.audioCpuPct,'%',1));
+      row('99th percentile',number(a.p99Ms,' ms',2),number(b.p99Ms,' ms',2));
+      row('Worst block',number(a.maxMs,' ms',2),number(b.maxMs,' ms',2));
+      row('Deadlines missed',a.missedDeadlines+' / '+a.blocks,b.missedDeadlines+' / '+b.blocks);
+      row('Clipped samples',number(a.clipped),number(b.clipped));
+      row('Invalid samples',number(a.invalid),number(b.invalid));
+      set($('#perfNote'),v.loadWorkers+' load threads. '+(v.sameOutput?'Both passes produced matching audio.':'Audio differed between runs.')+
+        ' Deadlines include scheduling delays. The test excludes hardware and gameplay.');
+    } else {
+      const a=v.voices.voiceLab,b=v.voices.rustLive;
+      cells(columns,['Offline render','Voice Lab','Rust Live'],'th');
+      row('Median time',ms(a.medianWallMs),ms(b.medianWallMs));
+      row('Worker CPU',ms(a.medianWorkerCpuMs),ms(b.medianWorkerCpuMs));
+      row('Peak',number(a.peakDbfs,' dBFS',1),number(b.peakDbfs,' dBFS',1));
+      row('Average RMS',number(a.rmsDbfs,' dBFS',1),number(b.rmsDbfs,' dBFS',1));
+      row('Repeatable',a.repeatable?'Yes':'No',b.repeatable?'Yes':'No');
+      set($('#perfNote'),v.runsPerWorker+' timed runs per engine after warm-up. Times include startup. '+
+        (v.comparison.exactMatch?'Output samples match.':'Relative difference '+db(v.comparison.relativeErrorDb)+'.'));
+    }
+  }
+
   function renderPanel() {
     const l = state.live;
     if (!l) return;
     const active = !!l.active, attached = !state.apo.detached, pending = !!l.pending;
     const s = status();
     const edits = dirty() ? 'Apply or revert your edits first.' : '';
-    const startBlock = edits || l.blocked || (!l.available ? 'The native engine is unavailable.' :
+    const startBlock = edits || (l.check?.busy ? 'Finish the performance test first.' : '') || l.blocked || (!l.available ? 'The native engine is unavailable.' :
       attached ? 'Disconnect Equalizer APO before starting Rust Live.' :
       state.monitor?.on ? 'Turn off Monitor before starting Rust Live.' : '');
     const lock = edits || (pending ? 'Wait for the engine to finish switching.' : '');
@@ -175,6 +293,8 @@ const LiveEngine = (() => {
       'Enable effects and Noise gate on the Mic page to use this.' :
       'Adapt the noise gate to your room in Rust Live. Requires Noise gate on.'));
     telemetry(l);
+    session(l);
+    renderCheck(l);
   }
 
   function render() {

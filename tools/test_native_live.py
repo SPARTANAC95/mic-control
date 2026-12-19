@@ -182,6 +182,76 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(self.e.live.active)
         self.assertIn("stalled", self.e.live.error)
 
+    def test_metrics_survive_worker_restart_and_stop_without_recording(self):
+        self.start()
+        self.proc.status.update(blocks=640, elapsedSec=6.4, dropouts=4, repeats=2, maxMs=3.0)
+        self.proc.failure.return_value = "stalled"
+        self.e.live.tick(self.e)
+        self.e.live.retry_at = 0
+        self.e.live.tick(self.e)
+        self.proc.status = dict(serial=1, blocks=150, elapsedSec=1.5, dropouts=1, maxMs=2.0)
+        t = self.e.ping()["live"]["status"]
+        self.assertEqual((t["blocks"], t["dropouts"], t["repeats"], t["maxMs"]), (790, 5, 2, 3.0))
+        self.assertEqual(t, self.change(start=False)["lastSession"])
+        self.assertNotIn("lastSession", json.loads(server.STATE_FILE.read_bytes()))
+        self.change(start=True)
+        self.assertEqual(self.e.ping()["live"]["status"]["blocks"], 150)
+
+    def test_checks_reject_received_settings_devices_and_live_sessions(self):
+        with patch.object(live.subprocess, "Popen") as launch:
+            for request in ({}, {"test": "bad"}, {"test": "load", "path": "x"}):
+                with self.assertRaises(ValueError):
+                    self.api("/api/live/check", request)
+            self.start()
+            with self.assertRaises(ValueError):
+                self.api("/api/live/check", {"test": "load"})
+            launch.assert_not_called()
+
+    def test_timing_check_uses_only_configured_endpoints(self):
+        with patch.object(live.subprocess, "Popen") as launch, patch.object(live.threading, "Thread"):
+            for extra in [{"source": "other"}, {"target": "other"}]:
+                with self.assertRaises(ValueError):
+                    self.api("/api/live/check", {"test": "devices", **extra})
+            self.outputs[-1]["rate"] = 44100
+            with self.assertRaises(ValueError):
+                self.api("/api/live/check", {"test": "devices"})
+            launch.assert_not_called()
+            self.outputs[-1]["rate"] = 48000
+            self.assertTrue(self.api("/api/live/check", {"test": "devices"})["busy"])
+            self.assertEqual(launch.call_args.args[0][1:], ["--check-io", "8", "usb", "cable"])
+            self.api("/api/live/check", {"test": "cancel"})
+
+    def test_checks_cancel_does_not_publish_late_or_duplicate_results(self):
+        with patch.object(live.subprocess, "Popen") as launch, patch.object(live.threading, "Thread") as thread:
+            mock = launch.return_value
+            mock.poll.return_value = None
+            mock.returncode = 0
+            mock.communicate.return_value = (b'{"baseline": {}}', b"")
+            response = self.api("/api/live/check", {"test": "load"})
+            self.assertTrue(response["busy"])
+            self.assertEqual(launch.call_args.args[0][-2:], ["--bench", "8"])
+            with self.assertRaises(ValueError):
+                self.api("/api/live/check", {"test":"load"})
+            with self.assertRaises(ValueError):
+                self.change(start=True)
+            self.api("/api/live/check", {"test":"cancel"})
+            mock.kill.assert_called_once()
+            thread.call_args.kwargs["target"]()
+            self.assertTrue(self.e.ping()["live"]["check"]["cancelled"])
+            self.assertNotIn("result", self.e.ping()["live"]["check"])
+
+    def test_live_check_timeout_stops_only_the_test_worker(self):
+        with patch.object(live.subprocess, "Popen") as launch, patch.object(live.threading, "Thread") as thread:
+            mock=launch.return_value
+            mock.communicate.side_effect=[live.subprocess.TimeoutExpired("test",45), (b"", b"")]
+            self.api("/api/live/check", {"test": "load"})
+            thread.call_args.kwargs["target"]()
+            mock.kill.assert_called_once()
+            response = self.e.ping()["live"]["check"]
+            self.assertFalse(response["busy"])
+            self.assertIn("timed out",response["error"])
+            self.launch.assert_not_called()
+
     def test_disabled_effect_is_not_inserted_by_gate_switch(self):
         self.e.lib.disabled.add("reagate")
         settings = dict(self.e.current, gate={"on": True})
@@ -215,7 +285,10 @@ class NativeProcessTests(unittest.TestCase):
         worker.update(worker.desired[1], False)
         wait_for(lambda: not worker.status.get("muted"))
         self.assertEqual(worker.status["dspInvalid"], 0)
-        self.assertEqual(worker.status["latencyMs"], live.LATENCY)
+        self.assertEqual(worker.status["latencyMs"], 32.0)
+        self.assertEqual(worker.status["assemblyMs"], 0)
+        self.assertGreater(worker.status["blocks"], 0)
+        self.assertGreaterEqual(worker.status["maxMs"], worker.status["meanMs"])
         worker.update({"gain": 300., "stages": []}, True)
         wait_for(lambda: worker.status.get("rejected") == 32 and worker.status.get("muted"))
         self.assertEqual(worker.serial, 31)

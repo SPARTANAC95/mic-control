@@ -451,6 +451,7 @@
 <link rel="stylesheet" href="/tuner.css">
 <link rel="stylesheet" href="/voice-lab.css">
 <link rel="stylesheet" href="/live.css">
+<link rel="stylesheet" href="/cable-preview.css">
 </head>
 <body>
 <div class="app" inert aria-busy="true">
@@ -678,13 +679,37 @@
               <div class="row"><div class="txt"><b>Protected mode</b><span id="liveProtectHelp">Hold edits until Apply. Mute still works immediately.</span></div><button class="tg" id="liveProtect" role="switch" aria-label="Protected mode" aria-describedby="liveProtectHelp" aria-checked="false"></button></div>
               <div class="row"><div class="txt"><b>Smart gate</b><span id="liveGateHelp">Adapt to room noise in Rust Live.</span></div><button class="tg" id="liveSmartGate" role="switch" aria-label="Smart gate" aria-describedby="liveGateHelp" aria-checked="false"></button></div>
             </div>
+            <div id="cablePreview"></div>
             <div id="liveTelemetry" hidden>
               <dl class="live-measures" id="liveSummary"></dl>
               <details><summary>Engine diagnostics</summary>
-                <p class="desc">Estimated processing and transfer delays exclude Discord and network time. Clicks are suspected transients.</p>
+                <p class="desc">DSP, assembly and queue times exclude Discord and the network. CPU covers the audio thread as a fraction of one core. Timing percentiles cover this worker. Counts and the worst block include recoveries.</p>
                 <dl class="live-measures" id="liveDetails"></dl>
               </details>
             </div>
+            <div id="perfSession" hidden>
+              <div class="perf-head"><b id="perfTitle">Signal check</b><span id="perfTime"></span></div>
+              <dl class="live-measures" id="perfEvents"></dl>
+              <p class="desc" id="perfHint"></p>
+            </div>
+            <details id="perfLab">
+              <summary>Performance tests</summary>
+              <p class="desc">These tests use a generated signal and your saved effects. Your audio routing stays unchanged.</p>
+              <div class="perf-pair">
+                <div><button class="btn" id="perfLoad">Run CPU stress test</button>
+                  <p class="desc">Two 8-second passes, first at idle and then with up to 16 busy threads. This can slow a game briefly.</p></div>
+                <div><button class="btn" id="perfDevices">Test device timing</button>
+                  <p class="desc">Opens the mic and VB-CABLE for two 8-second passes, first at normal CPU load and then under stress. Ignores mic samples and sends only silence.</p></div>
+                <div><button class="btn" id="perfCompare">Compare renderers</button>
+                  <p class="desc">Voice Lab and Rust Live render the same take offline with the original gate. This excludes live Equalizer APO and Discord.</p></div>
+              </div>
+              <div class="perf-head"><span id="perfMessage" role="status"></span>
+                <button class="btn" id="perfCancel" hidden>Cancel test</button></div>
+              <div id="perfReport" hidden>
+                <table><thead><tr id="perfColumns"></tr></thead><tbody id="perfRows"></tbody></table>
+                <p id="perfNote" class="desc"></p>
+              </div>
+            </details>
           </section>
           <section class="card" style="--i:2">
             <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Monitor plays the local Windows mic signal before Discord processes it. Use headphones and turn off direct monitoring on your interface to avoid hearing two copies.</p>
@@ -774,6 +799,7 @@
 <script src="/tuner.js"></script>
 <script src="/studio.js"></script>
 <script src="/voice-lab.js"></script>
+<script src="/cable-preview.js"></script>
 <script src="/live.js"></script>
 <script>
 'use strict';
@@ -1796,6 +1822,7 @@ function renderStatus() {
   $('#saveState').title = previewFailure ? 'Preview failed. Retry or revert your edits.' : state.live?.protected ? 'Protected mode holds edits until Apply. Mute works immediately.' : state.dirty ? 'Changes are being previewed. Apply to keep them.' : 'Changes saved';
   if (page === 'settings') renderSettings();
   LiveEngine.render();
+  CablePreview.sync(state);
 }
 function renderSound() {
   const snd = state?.sound;
@@ -1949,6 +1976,7 @@ let page = store.get('page', 'mic');
 if (typeof page !== 'string' || !Object.hasOwn(TITLES,page)) page='mic';
 function go(p) {
   page = p; store.set('page', p);
+  if (p !== 'settings') CablePreview.sync(state);
   for (const el of $$('.page')) el.classList.toggle('on', el.dataset.page === p);
   for (const n of $$('.nav[data-go]')) {
     if (n.dataset.go === p) n.setAttribute('aria-current', 'page');
@@ -2663,6 +2691,7 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
     const initialState = api('/api/state').catch(() => null);
     catalog = await api('/api/catalog');
     Studio.init();
+    CablePreview.init();
     LiveEngine.init();
     resetReadout();
     buildMic();

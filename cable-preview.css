@@ -1,0 +1,30 @@
+#cablePreview {
+  margin-top:16px;
+  border-top:1px solid var(--line);
+  padding-top:15px;
+  font-size:13px;
+  line-height:1.45;
+}
+#cablePreview .cp-head, #cablePreview .cp-row, #cpProgress {
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+#cablePreview .cp-head > div { flex:1; min-width:0 }
+#cablePreview b { font-size:14px; font-weight:500 }
+#cablePreview .desc { margin-top:3px }
+#cablePreview .cp-row { flex-wrap:wrap; margin-top:8px }
+#cpOutput { flex:1 1 210px; min-width:0; max-width:460px }
+#cpHint { font-size:12px; color:var(--dim) }
+#cpStop { color:var(--red) }
+#cpMessage { margin:8px 0 0; color:var(--accent) }
+#cpMessage.cp-warn { color:var(--yellow) }
+#cpResult, #cpProgress { margin-top:10px; font-variant-numeric:tabular-nums }
+#cpLevel { font-size:12px; color:var(--muted); text-align:right; min-width:115px }
+#cpStats { color:var(--text-2) }
+#cpTime { width:100%; min-width:0; height:6px; accent-color:var(--green) }
+@container (max-width:520px) {
+  #cablePreview .cp-head { display:grid; grid-template-columns:minmax(0,1fr); gap:8px }
+  #cablePreview .btn { justify-content:center; flex:1 }
+  #cpOutput { flex-basis:100% }
+}

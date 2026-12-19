@@ -49,7 +49,7 @@ PORT = 47820
 URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
-PAGE_FILES = ("index.html", "live.js", "live.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
+PAGE_FILES = ("index.html", "live.js", "live.css", "cable-preview.js", "cable-preview.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
               "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js",
               "voice-lab.js", "voice-lab.css", "voice-analysis.js", "voice-capture.js", "voice-worker.js")
 PAGE_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
@@ -1769,6 +1769,9 @@ class MicControl:
             threading.Thread(target=reveal, daemon=True, name='show-window').start()
             return {'ok': True}
         with self.lock:
+            if path == "/api/live/check":
+                self.live.checks.begin(self, STATE_FILE, body)
+                return self.live.checks.public()
             if path == "/api/live":
                 if body.get("start") is True and board is not None:
                     # Serialize both microphone senders to avoid double voice or a mute bypass.
@@ -2506,7 +2509,7 @@ def watchdog(signals=()):
                     app.check_hold()
                     version = current_engine_version()
                     candidate = updates.ready(version, time.monotonic())
-                    restart = not app.live.active and (app.restart_requested or bool(
+                    restart = not app.live.active and not app.live.checks.busy and (app.restart_requested or bool(
                         candidate and not app.live.protected and app.current == app.applied and not app.bypass and not app.held))
                 finally:
                     app.lock.release()
@@ -2521,7 +2524,8 @@ def watchdog(signals=()):
                     # During preflight another app window can start editing, or the update can change again.
                     with app.lock:
                         _code_cache.clear()  # revalidate the actual contents before handing over
-                        restart = (not app.quit_requested and not app.live.active and current_engine_version() == version
+                        restart = (not app.quit_requested and not app.live.active and not app.live.checks.busy
+                                   and current_engine_version() == version
                                    and (app.restart_requested or (not app.live.protected and app.current == app.applied
                                                                  and not app.bypass and not app.held)))
         except Exception:  # noqa: BLE001 - the watchdog must outlive anything: it repairs, restarts and quits

@@ -141,17 +141,20 @@ impl Stream {
             }
         }
     }
-    pub fn process(&mut self, mut samples: &mut [f32]) {
-        while !samples.is_empty() {
-            let n = (BLOCK - self.used).min(samples.len());
-            let range = self.used..self.used + n;
-            self.frame[range.clone()].copy_from_slice(&samples[..n]);
-            samples[..n].copy_from_slice(&self.ready[range]);
-            samples = &mut samples[n..];
+    pub fn pending(&self) -> usize {
+        self.used
+    }
+
+    pub fn process(&mut self, mut input: &[f32], mut emit: impl FnMut(&Frame)) {
+        while !input.is_empty() {
+            let n = (BLOCK - self.used).min(input.len());
+            self.frame[self.used..self.used + n].copy_from_slice(&input[..n]);
+            input = &input[n..];
             self.used += n;
             if self.used == BLOCK {
                 self.block();
                 self.used = 0;
+                emit(&self.ready);
             }
         }
     }
@@ -173,28 +176,50 @@ mod tests {
     fn packet_boundaries_and_swap() {
         let bus = Arc::new(Handoff::default());
         let mut s = Stream::new(plain(1., 1), bus.clone());
-        let mut x = [0.4; 20_000];
-        for packet in x[..4071].chunks_mut(137) {
-            s.process(packet)
+        let input = [0.4; 20_000];
+        let mut x = Vec::new();
+        for packet in input[..4071].chunks(137) {
+            s.process(packet, |out| x.extend_from_slice(out));
         }
+        assert_eq!(x.len() + s.pending(), 4071);
         assert!(x[..LATENCY].iter().all(|x| *x == 0.));
-        assert!(x[LATENCY..4071].iter().all(|x| *x == 0.4));
+        assert!(x[LATENCY..].iter().all(|x| *x == 0.4));
         assert!(bus.next.put(plain(0.25, 2)).is_ok());
-        for packet in x[4071..].chunks_mut(227) {
-            s.process(packet)
+        for packet in input[4071..].chunks(227) {
+            s.process(packet, |out| x.extend_from_slice(out));
         }
         assert!(x[4071..].windows(2).all(|w| (w[1] - w[0]).abs() < 0.001));
         assert_eq!(s.status().0, 2);
         assert_eq!(bus.old.take().unwrap().id, 1);
-        assert!((x[19999] - 0.1).abs() < 1e-6);
+        assert_eq!(x.len() + s.pending(), input.len());
+        assert!((x[x.len() - 1] - 0.1).abs() < 1e-6);
+    }
+    #[test]
+    fn no_extra_block_at_any_packet_size() {
+        for packet in [1, 48, 128, 317, 479, 480, 512, 960, 2048] {
+            let input: Vec<_> = (0..10007).map(|i| (i % 97) as f32 / 100.).collect();
+            let mut s = Stream::new(plain(1., 1), Arc::default());
+            let mut output = Vec::new();
+            let mut submitted = 0;
+            for chunk in input.chunks(packet) {
+                s.process(chunk, |out| output.extend_from_slice(out));
+                submitted += chunk.len();
+                assert_eq!(output.len(), submitted / BLOCK * BLOCK);
+                assert_eq!(s.pending(), submitted % BLOCK);
+            }
+            s.process(&[0.; LATENCY + BLOCK], |out| output.extend_from_slice(out));
+            assert_eq!(&output[LATENCY..LATENCY + input.len()], input.as_slice());
+            assert!(output[..LATENCY].iter().all(|v| *v == 0.));
+        }
     }
     #[test]
     fn recovers_from_invalid_input() {
         let mut s = Stream::new(plain(1., 0), Arc::default());
         let mut x = [1.1; 4096];
         x[5] = f32::NAN;
-        s.process(&mut x);
-        assert!(x.iter().all(|v| v.is_finite() && v.abs() <= 1.));
+        let mut output = Vec::new();
+        s.process(&x, |out| output.extend_from_slice(out));
+        assert!(output.iter().all(|v| v.is_finite() && v.abs() <= 1.));
         assert_eq!(s.invalid, 1);
         assert!(s.clipped > 0);
     }

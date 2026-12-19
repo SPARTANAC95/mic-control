@@ -71,9 +71,21 @@ Rust Live is an optional Windows x64 engine. It runs the selected mic through th
 
 **Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Leave it off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
 
-The DSP uses 480-sample blocks and aligns effects to 1,536 samples for smooth switching. That totals 42 ms at 48 kHz. Device queues, the cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
+The DSP uses 480-sample blocks and aligns effects to 1,536 samples for smooth switching. The fixed processing delay is 32 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
 
-The diagnostics distinguish captured gaps, underruns, clipped frames and possible clicks. A possible click is an estimate. The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints and limits repeated process retries. A different device ID requires a manual start.
+**Signal check** counts microphone gaps, underruns and overruns. It flags short silences, repeated audio, crackle bursts and clipping in the processed signal. These are estimates. Intentional silence or sustained notes can trigger warnings. **Last session** keeps counters in memory after you stop Rust Live. The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints and limits repeated process retries. A different device ID requires a manual start.
+
+### Preview and performance
+
+In **Settings → Rust Live**, mute your call in Discord, keep the cable feed running and choose **Discord input preview → Record 8 s**. Grant microphone permission for this site in Chrome or Edge if needed. The preview accepts a single named VB-Audio CABLE Output and includes any soundboard clips sent there. Choose your headphones and press **Play**. The take stays in browser memory and is discarded when you leave Settings or hide the page. This is the local input before Discord applies its own processing. Remote call quality also depends on the network and receiving device.
+
+With Rust Live and Monitor stopped, open **Performance tests**. Apply or revert edits first. All three tests use generated audio.
+
+- **Run CPU stress test** runs the DSP on a 10 ms schedule for eight seconds, then repeats under load. This test leaves devices closed.
+- **Test device timing** uses the selected mic and CABLE Input clocks for two eight-second passes. It discards incoming audio without reading the samples and outputs silence. The final queue is a snapshot of buffered time. A late write can occur without a dropout when the buffer has enough audio left.
+- **Compare renderers** times the offline Voice Lab and Rust renderers using the original gate. This excludes the live Equalizer APO capture chain and Discord.
+
+For a repeatable local comparison with your own dry mono 48 kHz float32 or PCM16 WAV, run `python tools/compare_engines.py --wav dry.wav --settings settings.json --runs 5 --stress 17` from the app folder. The optional stress duration is per pass. The report contains metrics only.
 
 ## Install
 

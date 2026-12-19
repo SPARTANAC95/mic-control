@@ -8,9 +8,12 @@ pub const BLOCK: usize = 480;
 pub const RATE: f64 = 48000.;
 pub type Frame = [f32; BLOCK];
 // Align graphs at a common point, including when a preset removes RNNoise.
-// The transport also uses a single 10 ms block to bridge arbitrary packet lengths.
+// Publish the block in the same callback that completes it. Packets shorter
+// than a block can leave 0..479 frames in the assembler (reported separately).
 pub const ALIGN: usize = 1536;
-pub const LATENCY: usize = ALIGN + BLOCK;
+pub const LATENCY: usize = ALIGN;
+// On an interruption allow for every unsubmitted partial block too.
+pub const FLUSH: usize = LATENCY + BLOCK;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

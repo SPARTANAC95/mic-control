@@ -1,7 +1,9 @@
 //! Mic Control live worker. Never opens a device without an explicit --live
 //! launch and a complete endpoint-pinned start command. EOF ends the session.
+mod diagnostics;
 mod dsp;
 mod gate;
+mod perf;
 mod stream;
 mod transport;
 mod vst;
@@ -73,6 +75,9 @@ struct Status {
     muted: bool,
     dsp_invalid: u64,
     dsp_clipped: u64,
+    #[serde(flatten)]
+    perf: perf::Snapshot,
+    assembly_ms: f64,
 }
 #[derive(Default)]
 struct Signals {
@@ -107,14 +112,15 @@ fn render(dir: &Path) -> Result<(), String> {
         data.push(v);
     }
     let mut engine = Stream::new(spec.build(dir, 1)?, Arc::default());
-    data.resize(data.len() + LATENCY, 0.);
-    for packet in data.chunks_mut(317) {
-        engine.process(packet);
+    data.resize(data.len() + dsp::FLUSH, 0.);
+    let mut rendered = Vec::with_capacity(data.len());
+    for packet in data.chunks(317) {
+        engine.process(packet, |out| rendered.extend_from_slice(out));
     }
     if engine.invalid != 0 {
         return Err("A plugin produced invalid samples".into());
     }
-    for (bytes, v) in src.chunks_exact_mut(4).zip(&data[LATENCY..]) {
+    for (bytes, v) in src.chunks_exact_mut(4).zip(&rendered[LATENCY..]) {
         bytes.copy_from_slice(&v.to_le_bytes());
     }
     io::stdout()
@@ -170,8 +176,16 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
     let audio = shared.clone();
     let worker = thread::spawn(move || {
         let latest = Cell::new(engine.status());
-        let mut process = |samples: &mut [f32]| {
-            engine.process(samples);
+        let perf = std::cell::RefCell::new(perf::Meter::new());
+        let pending = Cell::new(0);
+        let mut process = |samples: &[f32], emit: &mut dyn FnMut(&dsp::Frame)| {
+            let mut start = Instant::now();
+            engine.process(samples, |out| {
+                emit(out);
+                perf.borrow_mut().record(start.elapsed());
+                start = Instant::now();
+            });
+            pending.set(engine.pending());
             latest.set(engine.status());
         };
         let report = |stats: transport::Stats| {
@@ -179,6 +193,8 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
             let _ = audio.status.put(Status {
                 stats,
                 serial,
+                perf: perf.borrow().snapshot(),
+                assembly_ms: pending.get() as f64 / 48.,
                 gate_db,
                 dsp_invalid,
                 dsp_clipped,
@@ -194,7 +210,7 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
                     *x = 0.01 * (tick as f32 * 0.017).sin();
                     tick = (tick + 1) % 48000;
                 }
-                process(&mut block);
+                process(&block, &mut |_| {});
                 if tick % 4800 == 0 {
                     report(transport::Stats {
                         mute_applied: audio.muted.load(Ordering::Acquire),
@@ -205,7 +221,7 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
             }
             Ok(())
         } else {
-            transport::run(
+            transport::run::<false>(
                 &source,
                 &output,
                 &route,
@@ -268,6 +284,8 @@ fn main() {
     let cmd = std::env::args().nth(1);
     let result = plugins().and_then(|dir| match cmd.as_deref() {
         Some("--render") => render(&dir),
+        Some("--bench") => perf::benchmark(&dir, false),
+        Some("--check-io") => perf::benchmark(&dir, true),
         Some("--probe") => transport::probe(
             &std::env::args().nth(2).unwrap_or_default(),
             &std::env::args().nth(3).unwrap_or_default(),
@@ -275,7 +293,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1");
+            println!("Mic Control Rust Live 1.1");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),
