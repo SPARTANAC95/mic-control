@@ -200,7 +200,7 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
             let status = Status {
                 stats,
                 serial,
-                perf: perf.borrow().snapshot(),
+                perf: perf.borrow_mut().snapshot(),
                 assembly_ms: pending.get() as f64 / 48.,
                 gate_db,
                 dsp_invalid,
@@ -320,7 +320,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1.2");
+            println!("Mic Control Rust Live 1.3");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),

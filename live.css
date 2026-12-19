@@ -84,3 +84,36 @@
 #signalRows li {display:grid; grid-template-columns:auto 1fr; gap:16px; line-height:1.5; padding:9px 0}
 #signalRows li+li {border-top:1px solid var(--line)}
 #signalRows time {color:var(--dim); font-variant-numeric:tabular-nums}
+
+/* Match monitoring shares the existing Rust Live channel and cable controls. */
+#liveHealth,#gameCheck {
+  margin:16px 0 0; padding:14px 16px; min-width:0; border-radius:12px;
+  background:var(--well); box-shadow:inset 0 0 0 1px var(--line);
+  font-variant-numeric:tabular-nums;
+}
+#liveHealth .perf-head,#gameCheck .perf-head { margin:0; gap:8px 13px; align-items:center }
+#liveHealth .desc,#gameCheck .desc { margin:6px 0 0; line-height:1.5 }
+#linkLevel { margin-left:auto; color:var(--muted); font-size:12px }
+#linkState { display:flex; align-items:center; gap:8px; line-height:1.4; color:var(--text-2) }
+#linkState::before { content:""; flex:none; width:7px; height:7px; border-radius:50%; background:var(--faint) }
+#linkState[data-tone=signal]::before { background:var(--green) }
+#linkState[data-tone=warn]::before { background:var(--yellow) }
+#linkState[data-tone=bad]::before { background:var(--red) }
+#linkTrack { overflow:hidden; height:4px; margin:12px 0 10px; border-radius:3px; background:var(--track) }
+#linkTrack i { display:block; height:100%; background:var(--green); transform-origin:left; transform:scaleX(0) }
+#linkStats,#gameStats { margin:13px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,115px),1fr)); gap:12px }
+#linkAlert,#gameError { font-size:12px; line-height:1.5; margin:10px 0 0 }
+#gameAction { margin-left:auto; font-size:12px; height:31px }
+#gameAction[aria-pressed=true] { background:#263a50; color:#c6e1ff }
+#gameTime { font-size:12px; color:var(--dim) }
+@media(max-width:520px) {
+  #liveHealth,#gameCheck { padding:12px }
+  #gameAction { margin:2px 0; width:100%; justify-content:center }
+  #linkStats,#gameStats { grid-template-columns:1fr 1fr }
+}
+@media(min-width:850px) {
+  #gameStats { grid-template-columns:repeat(4,minmax(0,1fr)) }
+}
+@media(min-width:1580px) {
+  #gameStats { grid-template-columns:repeat(8,minmax(0,1fr)) }
+}

@@ -12,6 +12,8 @@ const LiveEngine = (() => {
   const level = value => value > 0 ? number(20*Math.log10(value), ' dBFS', 1) : value === 0 ? 'Silent' : '-';
   const status = () => {
     const l = state.live;
+    if (l.active && l.reconnectSec!=null) return {label:'Reconnecting · '+l.reconnectSec+' s',lamp:'warn'};
+    if (l.active && l.pulse?.link==='stale') return {label:'No fresh data',lamp:'bad'};
     if (l.running && l.mutePending) return {label:cur.mute?'Muting':'Unmuting',lamp:'warn'};
     if (l.status?.rejected && l.error) return {label:'Previous sound',lamp:'warn'};
     if (l.error) return {label: l.active ? 'Interrupted' : 'Stopped', lamp: 'bad'};
@@ -19,10 +21,19 @@ const LiveEngine = (() => {
     if (!l.active) return {label: l.available ? 'Off' : 'Unavailable', lamp: ''};
     if (!l.running) return {label: 'Waiting', lamp: 'warn'};
     if (l.status?.rebuffering) return {label: 'Buffering', lamp: 'warn'};
-    return {label: cur.mute ? 'Cable muted' : 'Running', lamp: cur.mute ? 'bad' : ''};
+    if (cur.mute || l.status?.muted) return {label:'Cable muted',lamp:'bad'};
+    if (l.pulse?.link==='waiting') return {label:'No cable write',lamp:'warn'};
+    if (l.pulse?.link==='signal') {
+      const sound=l.protected ? state.applied : cur;
+      return {label:sound.enabled && !bypass && !state.voiceMeasuring?'Cable signal':'Bypassed signal',lamp:''};
+    }
+    if (l.pulse?.link==='quiet') return {label:'Cable quiet',lamp:''};
+    return {label:'Running',lamp:''};
   };
   const delay = () => {
     const l = state.live, value = l.status?.latencyMs;
+    if (l.pulse?.link==='stale') return 'No fresh data';
+    if (l.running && Number.isFinite(l.pulse?.pathMs)) return '≈ '+Math.round(l.pulse.pathMs)+' ms local';
     return l.running && Number.isFinite(value) ? '≈ ' + Math.round(value) + ' ms DSP' : 'Rust Live';
   };
 
@@ -47,7 +58,134 @@ const LiveEngine = (() => {
     }, 160);
   }
 
+  // Read the small counter snapshot only while Rust Live has a visible client.
+  // A slow response must never undo Stop, a newer heartbeat or a mute request.
+  let polling=false, gameBusy=false;
+  async function pollHealth() {
+    const prior=state?.live;
+    if (polling || !prior?.active || !prior.pulse || document.hidden || actionBusy || pingPending || gameBusy) return;
+    polling=true;
+    const queue=mutationQueue;
+    const fresh=()=>prior===state?.live && queue===mutationQueue && !actionBusy && !pingPending && !gameBusy;
+    try {
+      const next=await api('/api/live/status',undefined,1450);
+      if (!fresh()) return;
+      if (!next?.active || !next.pulse || next.protected!==prior.protected ||
+          typeof next.desiredMute==='boolean' && next.desiredMute!==cur.mute) {
+        await ping();
+      } else onPing(next);
+    } catch {
+      if (fresh()) onPing({...prior,pulse:{link:'stale'}});
+    } finally { polling=false; }
+  }
+
+  function updateStrip(l) {
+    if (!l.active) return;
+    const s=status(), hint=l.pulse?.alert;
+    const alert=hint && describe(hint);
+    const caption='Rust Live · '+s.label;
+    $('#liveBtn').classList.toggle('running', l.running && !l.pending && !l.error && !s.lamp);
+    set($('#stLive span'),caption);
+    $('#stLive i').className='lamp '+(s.lamp || (alert?'warn':''));
+    $('#stLive').title=[caption,alert, 'Open engine settings'].filter(Boolean).join(' · ');
+    if(page==='home') set($('#deskEngine'),caption);
+  }
+
+  function linkPanel(l) {
+    $('#liveHealth').hidden=!l.active;
+    if(!l.active) return;
+    const t=l.status||{}, p=l.pulse||{}, s=status();
+    const ready=l.running && !l.mutePending && !l.pending && !l.error && !cur.mute && !t.muted && !t.rebuffering;
+    const measured=ready && ['signal','quiet'].includes(p.link);
+    const sound=l.protected ? state.applied : cur;
+    const processed=sound.enabled && !bypass && !state.voiceMeasuring;
+    const signal=measured && p.link==='signal';
+    const label=$('#linkState');
+    set(label,signal?(processed?'Processed signal sent to CABLE Input':'Bypassed signal sent to CABLE Input'):
+      measured?'Cable connected · quiet':s.label);
+    label.dataset.tone=signal?'signal':s.lamp;
+    set($('#linkLevel'),measured?level(t.peak):'');
+    const fraction=measured && t.peak>0 ? clamp(1+20*Math.log10(t.peak)/60,0,1) : 0;
+    $('#linkTrack i').style.transform='scaleX('+fraction+')';
+    set($('#linkHint'),measured ?
+      'Windows accepted the cable write. Signal means a recent peak above −60 dBFS. Use Discord’s Mic Test to verify reception.' :
+      l.reconnectSec!=null ? 'Waiting for the original microphone and cable. No fallback device will be used.' :
+      p.link==='stale'?'No fresh engine report. Cable output is unconfirmed.':
+      l.error || (cur.mute || t.muted ? 'Cable mute leaves the physical microphone live.' : 'Waiting for confirmed cable output.'));
+    $('#linkStats').hidden=!l.running || p.link==='stale';
+    measures('#linkStats',[
+      ['DSP + queues',ms(p.pathMs)],
+      ['Audio CPU · 2 s',number(t.recentCpuPct,'%',1)],
+      ['Peak CPU',number(t.peakCpuPct,'%',1)],
+      ['Queue',ms(t.transferMs)],
+      ['Underruns',number(t.underruns),t.underruns]
+    ]);
+    const alert=describe(p.alert||{});
+    $('#linkAlert').hidden=!alert;
+    set($('#linkAlert'),alert?'Recent warning · '+alert:'');
+  }
+
+  async function gameAction() {
+    if(gameBusy || !state.live) return;
+    gameBusy=true;
+    const wasActive=state.live.game?.active;
+    const issue=$('#gameError');
+    issue.hidden=true;
+    $('#gameAction').disabled=true;
+    try {
+      const game=await api('/api/live/game',{action:wasActive?'finish':'begin'});
+      if (state.live && (!game.active || state.live.active)) state.live.game=game;
+    } catch(e) {
+      set(issue,e.message || 'Could not update the game check.');
+      issue.hidden=false;
+    } finally {
+      gameBusy=false;
+      gamePanel(state.live);
+      ping();
+    }
+  }
+
+  function gamePanel(l) {
+    const g=l.game || {}, active=!!g.active, hasRun='blocks' in g;
+    $('#gameCheck').hidden=!l.active && !hasRun;
+    if ($('#gameCheck').hidden) return;
+    const action=$('#gameAction');
+    action.hidden=!l.active && !active;
+    action.disabled=gameBusy || (!active && (!l.running || l.pending || l.pulse?.link==='stale'));
+    action.setAttribute('aria-pressed',String(active));
+    set(action,active?'Finish game check':hasRun?'New game check':'Start game check');
+    set($('#gameTitle'),active?'Checking game session':hasRun?'Last game check':'Game check');
+    set($('#gameTime'),hasRun?Math.floor(g.seconds/60)+' min '+(g.seconds%60)+' s · '+number(g.blocks)+' blocks':'');
+    const gaps=(g.underruns||0)+(g.overruns||0)+(g.micGlitches||0);
+    const signal=(g.dropouts||0)+(g.crackles||0)+(g.repeats||0)+(g.clicks||0)+(g.clipRuns||0);
+    const faults=(g.invalidFrames||0)+(g.dspInvalid||0);
+    const clips=Math.max(g.clippedFrames||0,g.dspClipped||0,g.resampleClips||0);
+    const issues=gaps || signal || g.overBudget || g.interruptions || faults || clips;
+    const text=!hasRun?'Start before a match and finish afterwards. It runs in the tray and keeps only counters in memory. No extra CPU load test or recording.':
+      active?'Minimize Mic Control and play normally. Finish here after the match. Stopping Rust Live also ends the check.' :
+      !g.blocks?'No audio blocks measured. Run a longer check.':
+      issues?'Warnings detected. Review recent session events and check the cable before adjusting your sound.' :
+      !g.cableFrames?'No cable writes confirmed.':!g.signalPackets?'Cable writes confirmed, but no signal above −60 dBFS.':
+      'Cable signal confirmed. No stream gaps, missed processing deadlines or signal warnings detected during the check.';
+    const details=issues?describe(g):'';
+    const timing=g.late?' Late writes can be covered by the buffer. Stream gaps are counted separately.':'';
+    set($('#gameHint'),(details?text+' '+details:text)+timing);
+    $('#gameStats').hidden=!hasRun;
+    if(!hasRun) return;
+    measures('#gameStats',[
+      ['Late writes',number(g.late)],['Stream gaps',number(gaps),gaps],
+      ['Signal warnings',number(signal+faults+clips),signal+faults+clips],['Over 10 ms',number(g.overBudget),g.overBudget],
+      ['Interruptions',number(g.interruptions),g.interruptions],
+      ['Peak CPU',number(g.peakCpuPct,'%',1)],['Max DSP + queues',ms(g.maxPathMs)],
+      ['Cable signal',g.signalPackets?'Detected':'None']
+    ]);
+  }
+
   function init() {
+    setInterval(pollHealth,400);
+    document.addEventListener('visibilitychange',pollHealth);
+    $('#gameAction').onclick = gameAction;
+    $('#perfExtended').onclick = () => test('extended');
     $('#copySession').onclick = copySession;
     $('#perfDevices').onclick = () => test('devices');
     $('#perfLoad').onclick = () => test('load');
@@ -92,6 +230,7 @@ const LiveEngine = (() => {
   function onPing(next) {
     const prior = state.live;
     state.live = next;
+    updateStrip(next);
     confirmMute();
     CablePreview.sync(state);
     if (!prior || prior.active !== next.active || prior.protected !== next.protected) syncAll();
@@ -123,7 +262,7 @@ const LiveEngine = (() => {
 
   function telemetry(l) {
     const t = l.status;
-    $('#liveTelemetry').hidden = !(l.active && l.running && t);
+    $('#liveTelemetry').hidden = !(l.active && l.running && t) || l.pulse?.link==='stale';
     if ($('#liveTelemetry').hidden) return;
     const queue = Number.isFinite(t.queueMs) && Number.isFinite(t.targetMs)
       ? number(t.queueMs) + ' / ' + number(t.targetMs, ' ms') : '—';
@@ -177,7 +316,7 @@ const LiveEngine = (() => {
   }
 
   const eventNames = {
-    deviceLost:'Device disconnected', workerLost:'Audio engine interrupted',
+    clicks:'Possible clicks', deviceLost:'Device disconnected', workerLost:'Audio engine interrupted',
     micGlitches:'Mic gaps', underruns:'Buffer underruns', overruns:'Buffer overruns',
     overBudget:'Blocks over 10 ms', dropouts:'Short silences', repeats:'Possible repeats',
     crackles:'Possible crackles', clipRuns:'Clip bursts', invalidFrames:'Invalid input samples',
@@ -194,6 +333,7 @@ const LiveEngine = (() => {
     if (!t?.blocks) return;
     // Only diagnostic numbers and recognized event codes may leave the panel.
     const events = (t.events || []).filter(e => /^\d{2}:\d{2}:\d{2}$/.test(e.time));
+    const g=l.game||{};
     const lines = [
       'Mic Control / Rust Live / '+(l.active ? 'Current' : 'Last')+' session',
       number(t.elapsedSec,' s',1)+' · '+number(t.blocks)+' blocks · '+number(l.recoveries)+' restart attempts',
@@ -203,6 +343,12 @@ const LiveEngine = (() => {
       'DSP clips '+number(t.dspClipped)+' · full-scale frames '+number(t.clippedFrames)+' · resampler clips '+number(t.resampleClips),
       'Invalid input '+number(t.invalidFrames)+' · invalid DSP '+number(t.dspInvalid),
       'Signal warnings are estimates before Discord.',
+      ...(g.blocks ? [
+        'Game check · '+number(g.seconds)+' s · '+number(g.blocks)+' blocks · interruptions '+number(g.interruptions)+' · late writes '+number(g.late),
+        'Peak audio CPU '+number(g.peakCpuPct,'%',1)+' · max DSP + queues '+ms(g.maxPathMs),
+        'Cable writes (frames) '+number(g.cableFrames)+' · signal packets '+number(g.signalPackets),
+        describe(g) || 'No counted game warnings'
+      ]:[]),
       ...events.map(e => e.time+'  '+describe(e.counts))
     ];
     try {
@@ -247,6 +393,7 @@ const LiveEngine = (() => {
       ['Clip bursts', number(t.clipRuns), t.clipRuns]
     ]);
     const tips = [];
+    if (t.clicks) tips.push('Possible clicks detected. Check recent events.');
     if (t.micGlitches) tips.push('Mic packets were missed. Check your USB connection.');
     if (t.underruns || t.overruns) tips.push('The buffer lost audio. Run Test device timing after stopping Rust Live.');
     if (t.overBudget) tips.push(t.overBudget+' blocks took over 10 ms. Check CPU load.');
@@ -268,10 +415,10 @@ const LiveEngine = (() => {
     const locked = l.active ? 'Stop Rust Live before running a performance test.' :
       dirty() ? 'Apply or revert your edits first.' :
       state.monitor?.on || state.bypass || state.voiceMeasuring ? 'Finish monitoring, bypass or recording first.' : '';
-    $('#perfLoad').disabled = $('#perfDevices').disabled = $('#perfCompare').disabled = !!(testing || c.busy || locked || !l.available);
+    $('#perfExtended').disabled = $('#perfLoad').disabled = $('#perfDevices').disabled = $('#perfCompare').disabled = !!(testing || c.busy || locked || !l.available);
     $('#perfCancel').hidden = !c.busy;
     $('#perfCancel').disabled = testing;
-    const busy = c.kind==='devices'?'Device timing test':c.kind==='load'?'Stress test':'Renderer comparison';
+    const busy = c.kind==='extended'?'Two-minute stress test':c.kind==='devices'?'Device timing test':c.kind==='load'?'Stress test':'Renderer comparison';
     const message = testError || c.error || (c.busy ? busy+' running · '+(c.seconds||0)+' s' :
        locked || (c.cancelled?'Test cancelled.':c.result?busy+' complete.':''));
     set($('#perfMessage'),message);
@@ -304,7 +451,7 @@ const LiveEngine = (() => {
       row('Late writes',number(x.late),number(y.late));
       row('Final queue',ms(x.transferMs),ms(y.transferMs));
       set($('#perfNote'),v.loadWorkers+' load threads. The test sent silence. Final queue estimates include the Windows playback buffer. Discord, the network and gameplay are outside this test.');
-    } else if(c.kind==='load'){
+    } else if(c.kind==='load'||c.kind==='extended'){
       const a=v.baseline,b=v.loaded;
       cells(columns,['Audio thread','Baseline','Under load'],'th');
       row('CPU · one core',number(a.audioCpuPct,'%',1),number(b.audioCpuPct,'%',1));
@@ -358,11 +505,11 @@ const LiveEngine = (() => {
     const sound = l.protected ? state.applied : cur;
     const raw = !sound.enabled || bypass || state.voiceMeasuring;
     const engine = active ? 'Rust Live' : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
-    const detail = active && !l.running ? ' · '+s.label : active && l.mutePending ? ' · '+s.label :
+    const detail = active && (!l.running || l.pulse?.link==='stale') ? ' · '+s.label : active && l.mutePending ? ' · '+s.label :
       (active || apo) ? cur.mute ? ' · Muted' : raw ? ' · Bypassed' : '' : '';
     set($('#liveOutput'), engine + detail);
     set($('#liveDestination'), !dev ? 'Check microphone' : active ?
-      (l.running ? 'CABLE Output' : 'Wait for Rust Live') : dev.name);
+      (l.running && l.pulse?.link!=='stale' ? 'CABLE Output' : 'Wait for Rust Live') : dev.name);
     set($('#liveRail'), active ?
       'Rust Live sends to CABLE Input. Cable mute silences this voice feed only. Apps using your physical mic still hear it. Quit stops the feed.' :
       apo ? 'Select your physical mic in Discord to hear Equalizer APO. Closing Mic Control leaves APO connected. Use Disconnect to stop its processing.' :
@@ -379,6 +526,8 @@ const LiveEngine = (() => {
     set($('#liveGateHelp'), gateLock || (l.smartGate && !gateOn ?
       'Enable effects and Noise gate on the Mic page to use this.' :
       'Adapt the noise gate to your room in Rust Live. Requires Noise gate on.'));
+    linkPanel(l);
+    gamePanel(l);
     telemetry(l);
     session(l);
     renderCheck(l);
@@ -392,7 +541,7 @@ const LiveEngine = (() => {
     const active = !!l.active;
     document.body.classList.toggle('live-protected', !!l.protected);
     $('#stStopLive').hidden = !active;
-    $('#liveBtn').classList.toggle('running', active && l.running && !l.pending && !l.error);
+    if (!active) $('#liveBtn').classList.remove('running');
     $('#deviceSel').disabled = $('#gOnTg').disabled = $('#stGuitar').disabled = active;
     $('#restoreBtn').disabled = active || !!l.protected;
     $('#autoLevelBtn').disabled = active || !!l.protected;
@@ -410,8 +559,10 @@ const LiveEngine = (() => {
     $('#stTest').title = active ? 'Record the physical mic before Rust Live. Use Discord’s Mic Test for the cable.'
       : 'Record 5 seconds and play them back';
     if (!recorder && player.paused && !$('#stTest').disabled) set($('#stTest span'), active ? 'Raw test' : 'Test');
-    $('#latChip').title = active ? 'Estimated Rust block and effect delay. Device transfer and Discord are additional.'
+    $('#latChip').title = active ? 'Estimated local delay includes DSP, partial block and queued frames. Microphone hardware and Discord add delay.'
       : 'Estimated delay reported by active plugins. Device and wireless delays are additional.';
+    if (active) updateStrip(l);
+    else $('#stLive').title='Open audio engine settings';
     if (page === 'settings') renderPanel();
   }
 

@@ -155,7 +155,7 @@ def blocked(app):
 # Each entry is a change since the last native report. Never retain PCM,
 # waveform data, plug-in paths or a device identifier in this history.
 HISTORY_LIMIT = 12
-WATCHED = ("micGlitches", "underruns", "overruns", "overBudget", "dropouts",
+WATCHED = ("clicks", "micGlitches", "underruns", "overruns", "overBudget", "dropouts",
            "repeats", "crackles", "clipRuns", "invalidFrames", "dspInvalid",
            "dspClipped", "clippedFrames", "resampleClips")
 
@@ -183,6 +183,109 @@ def mute_pending(desired, status):
             or status.get("muteRevision", 0) != desired[3])
 
 
+def path_delay(report):
+    # The transfer counter includes the Windows playback queue. Do not add
+    # queueMs, bufferMs or the device period a second time.
+    fields = [report.get(name) for name in ("latencyMs", "assemblyMs", "transferMs")]
+    if all(type(x) in (float, int) and math.isfinite(x) and x >= 0 for x in fields):
+        return round(sum(fields), 2)
+    return None
+
+
+class Pulse:
+    """Native reports arrive every 250 ms. Never infer signal from process liveness."""
+    def __init__(self):
+        self.write = self.signal = self.alert = -math.inf
+        self.counts = {}
+
+    def update(self, old, new, now):
+        for name in ("cableFrames", "signalPackets"):
+            if type(new.get(name, 0)) is not int or new.get(name, 0) < 0:
+                raise ValueError("Invalid cable counter.")
+        wrote = new.get("cableFrames", 0) > old.get("cableFrames", 0)
+        if wrote:
+            self.write = now
+        if (new.get("muted") or new.get("rebuffering") or new.get("ended")
+                or old.get("muteRevision") != new.get("muteRevision")):
+            self.signal = -math.inf
+        if (wrote and not new.get("muted") and not new.get("rebuffering")
+                and new.get("signalPackets", 0) > old.get("signalPackets", 0)
+                and (not old or old.get("muteRevision") == new.get("muteRevision"))):
+            self.signal = now
+        if new["events"] and new["events"] is not old.get("events"):
+            self.alert = now
+            self.counts = new["events"][0]["counts"]
+
+    def public(self, report, now, age, pending):
+        if not report:
+            link = "starting"
+        elif age >= 1.0 or report.get("ended"):
+            link = "stale"
+        elif pending:
+            link = "switching"
+        elif report.get("muted"):
+            link = "muted"
+        elif report.get("rebuffering"):
+            link = "buffering"
+        elif now - self.write >= 1.0:
+            link = "waiting"
+        elif now - self.signal < 0.85:
+            link = "signal"
+        else:
+            link = "quiet"
+        return {"link": link, "pathMs": path_delay(report),
+                "alert": self.counts if now - self.alert < 8 else {}}
+
+
+class GameCheck:
+    """User-selected interval in the existing stream, independent of UI polling.
+    A fixed list of counters, no game hooks, microphone access or stored audio.
+    """
+    fields = ("blocks", "cableFrames", "signalPackets", "late", *WATCHED)
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.record = {}
+        self.started = None
+
+    def begin(self):
+        with self.lock:
+            if self.started is not None:
+                raise ValueError("A game check is already running.")
+            self.record = dict.fromkeys(self.fields, 0)
+            self.record.update(interruptions=0, maxPathMs=None, peakCpuPct=None)
+            self.started = time.monotonic()
+
+    def observe(self, previous, report):
+        if self.started is None:
+            return
+        with self.lock:
+            if self.started is None:
+                return
+            for key in self.fields:
+                self.record[key] += max(0, report.get(key, 0) - previous.get(key, 0))
+            for key, val in (("maxPathMs", path_delay(report)), ("peakCpuPct", report.get("recentCpuPct"))):
+                if type(val) in (float, int) and math.isfinite(val):
+                    self.record[key] = max(self.record[key] or 0, val)
+
+    def interrupted(self):
+        with self.lock:
+            if self.started is not None:
+                self.record["interruptions"] += 1
+
+    def finish(self):
+        with self.lock:
+            if self.started is not None:
+                self.record["seconds"] = int(time.monotonic() - self.started)
+                self.started = None
+
+    def public(self):
+        with self.lock:
+            active = self.started is not None
+            elapsed = int(time.monotonic() - self.started) if active else self.record.get("seconds", 0)
+            return {**self.record, "seconds": elapsed, "active": active}
+
+
 class Worker:
     """One supervised session. Writes are off the UI/heartbeat threads.
     The app owns 'desired', a complete immutable tuple. The pipe thread
@@ -195,6 +298,8 @@ class Worker:
         self.done = threading.Event()
         self.serial = 0
         self.status = {}
+        self.pulse = Pulse()
+        self.observe = None
         self.fault = None
         self.last = time.monotonic()
         self.started = self.last
@@ -262,9 +367,13 @@ class Worker:
                     report = json.loads(line)
                     if not isinstance(report, dict) or type(report.get("serial")) is not int:
                         break
+                    now = time.monotonic()
                     report["events"] = recent_events(self.status, report)
+                    self.pulse.update(self.status, report, now)
+                    if self.observe:
+                        self.observe(self.status, report)
                     self.status, self.serial = report, report["serial"]
-                    self.last = time.monotonic()
+                    self.last = now
             with self.proc.stderr as err:
                 message = err.read(1024).decode("utf8", "replace").strip()
                 if message:
@@ -320,8 +429,8 @@ class Checks:
         if body == {"test": "cancel"}:
             self.stop()
             return
-        if body not in ({"test": "load"}, {"test": "compare"}, {"test": "devices"}):
-            raise ValueError("Choose load, devices or compare.")
+        if body not in ({"test": "load"}, {"test": "compare"}, {"test": "devices"}, {"test": "extended"}):
+            raise ValueError("Choose load, extended, devices or compare.")
         if self.busy:
             raise ValueError("A performance check is already running.")
         if app.live.active or app.voice_hold or app.level_hold or app.monitor.on or app.bypass:
@@ -329,8 +438,8 @@ class Checks:
         if app.current != app.applied or app.quit_requested or app.restart_requested:
             raise ValueError("Apply or revert your changes before testing.")
         kind = body["test"]
-        if kind in ("load", "devices"):
-            command = [str(EXE), "--bench", "8"]
+        if kind in ("load", "extended", "devices"):
+            command = [str(EXE), "--bench", "60" if kind == "extended" else "8"]
             if kind == "devices":
                 app.refresh_devices()
                 source, target = app.device(), cable_target(app.outputs)
@@ -353,7 +462,7 @@ class Checks:
         self.report = {"kind": kind}
         def read():
             try:
-                out, err = proc.communicate(input=data, timeout=90 if kind == "compare" else 45)
+                out, err = proc.communicate(input=data, timeout={"compare": 90, "extended": 155}.get(kind, 45))
                 if proc.returncode:
                     message = err.decode("utf8", "replace").strip().splitlines()
                     raise ValueError(message[-1][:170] if message else "The test did not finish.")
@@ -386,12 +495,14 @@ def accumulate(previous, current):
         return previous
     result = {**current}
     if previous:
-        for key in ("blocks", "elapsedSec", "overBudget", "micGlitches", "missingFrames",
+        for key in ("blocks", "cableFrames", "signalPackets", "elapsedSec", "overBudget", "micGlitches", "missingFrames",
                     "underruns", "renderStarves", "overruns", "resyncs", "late", "invalidFrames", "dspInvalid",
                     "dspClipped", "clippedFrames", "resampleClips", "clicks", "dropouts", "repeats", "crackles", "clipRuns"):
             result[key] = current.get(key, 0) + previous.get(key, 0)
         result["events"] = (current.get("events", []) + previous.get("events", []))[:HISTORY_LIMIT]
         result["maxMs"] = max(current.get("maxMs", 0), previous.get("maxMs", 0))
+        if previous.get("peakCpuPct") is not None:
+            result["peakCpuPct"] = max(previous["peakCpuPct"], current.get("peakCpuPct") or 0)
     return result
 
 
@@ -402,6 +513,7 @@ class Engine:
         self.smart = saved.get("smartGate") is True
         self.available = EXE.is_file()
         self.checks = Checks()
+        self.game = GameCheck()
         self.past = {}
         self.worker = self.request = self.error = None
         self.failures = self.recoveries = 0
@@ -418,10 +530,14 @@ class Engine:
     def public(self, app):
         w = self.worker
         status = w.status if w else {}
-        running = bool(w and w.serial and not w.done.is_set())
+        running = bool(w and w.serial and not w.done.is_set() and not status.get("ended"))
+        now = time.monotonic()
+        waiting = None if self.missing_since is None else max(0, math.ceil(15 - (now - self.missing_since)))
         muting = bool(w and mute_pending(w.desired, status))
+        pulse = w.pulse.public(status, now, now - w.last, muting) if w and isinstance(w.pulse, Pulse) else {}
         rejected = self.rejection()
-        return {**self.settings(), "active": self.active, "available": self.available, "running": running,
+        return {"pulse": pulse, "game": self.game.public(), "desiredMute": app.current["mute"], "reconnectSec": waiting,
+                **self.settings(), "active": self.active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
                                         or muting)),
                 "mutePending": muting,
@@ -429,6 +545,18 @@ class Engine:
                 "lastSession": self.past if not self.active else {}, "check": self.checks.public(),
                 "recoveries": self.recoveries, "error": self.error or rejected,
                 "output": LABEL, "blocked": None if self.active else blocked(app)}
+
+    def game_check(self, body):
+        if body == {"action": "finish"}:
+            self.game.finish()
+        elif body == {"action": "begin"}:
+            w = self.worker
+            if not w or not w.serial or w.done.is_set() or time.monotonic() - w.last >= 1. or w.status.get("ended"):
+                raise ValueError("Wait for Rust Live to start before checking a game.")
+            self.game.begin()
+        else:
+            raise ValueError("Choose begin or finish.")
+        return self.game.public()
 
     def rejection(self):
         w = self.worker
@@ -440,6 +568,8 @@ class Engine:
         w, self.worker = self.worker, None
         if w:
             w.stop()
+            if interruption:
+                self.game.interrupted()
             self.past = accumulate(self.past, w.status)
             if interruption and self.past:
                 events = incident(self.past.get("events", []), {interruption: 1})
@@ -447,7 +577,8 @@ class Engine:
 
     def stop(self, reason=None):
         self.checks.stop()
-        self._retire()
+        self._retire('workerLost' if reason else None)
+        self.game.finish()
         self.request = None
         self.missing_since = None
         self.error = reason
@@ -455,6 +586,7 @@ class Engine:
     def _launch(self, app):
         config = graph(app.audible(), app.lib, self.smart)
         self.worker = Worker(*self.request, config, app.current["mute"])
+        self.worker.observe = self.game.observe
         self.error = None
 
     def start(self, app):
@@ -475,6 +607,10 @@ class Engine:
         self.retry_at = 0.
         try:
             self._launch(app)
+            # A fresh Start creates a new session. A recovery goes through
+            # _launch directly and keeps the existing check and its counters.
+            with self.game.lock:
+                self.game.record = {}
             self.past = {}
         except Exception:
             self.request = None
@@ -555,6 +691,11 @@ class Engine:
                 if now - w.started > 30.:
                     self.failures = 0
                 return
+            # A failed WASAPI client may be the first notification of a USB
+            # disconnect. Check Windows before consuming the restart budget.
+            app.refresh_devices()
+            if not self.active or self.worker is not w:
+                return
             self._retire("workerLost")
             self.failures += 1
             if self.failures >= 3 or (w.fault and not w.serial and self.failures == 1):
@@ -563,6 +704,13 @@ class Engine:
             self.error = issue + " Retrying this device."
             self.retry_at = now + self.failures
         elif now >= self.retry_at:
+            # The route may have changed while we waited. Refuse any fallback.
+            app.refresh_devices()
+            if not self.active or not self.check_route(app):
+                return
+            if app.capture_attached():
+                self.stop("Disconnect Equalizer APO before restarting Rust Live.")
+                return
             try:
                 self._launch(app)
                 self.recoveries += 1

@@ -40,6 +40,9 @@ fn ms(frames: usize) -> f32 {
 #[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
+    // Successful writes only. A packet can carry signal without containing speech.
+    pub cable_frames: u64,
+    pub signal_packets: u64,
     pub mic_glitches: u64,
     pub underruns: u64,
     pub render_starves: u64,
@@ -350,13 +353,24 @@ impl Bridge {
         y
     }
 
-    fn output(&mut self, buf: &mut [f32], channels: usize) {
+    fn output(&mut self, buf: &mut [f32], channels: usize) -> bool {
+        let mut signal = false;
         self.tune(buf.len() / channels);
         for frame in buf.chunks_exact_mut(channels) {
             let processed = self.next();
+            // -60 dBFS. Ignore mute ramps, startup silence and recovery tails.
+            signal |= !self.muted && !self.filling && processed.abs() >= 0.001;
             // A timing probe drains the real queue but never copies its test
             // signal to driver memory. ReleaseBuffer also marks it silent.
             frame.fill(if self.timing_only { 0. } else { processed });
+        }
+        signal
+    }
+
+    fn submitted(&mut self, frames: usize, signal: bool) {
+        if !self.timing_only {
+            self.stats.cable_frames += frames as u64;
+            self.stats.signal_packets += u64::from(signal);
         }
     }
 
@@ -692,13 +706,17 @@ fn submit(
         // Initialize driver-owned memory before constructing f32 references.
         data.write_bytes(0, frames * stream.channels);
         let buf = slice::from_raw_parts_mut(data, frames * stream.channels);
-        bridge.output(buf, stream.channels);
+        let signal = bridge.output(buf, stream.channels);
         let flags = if bridge.timing_only {
             AUDCLNT_BUFFERFLAGS_SILENT.0 as u32
         } else {
             0
         };
-        writer.ReleaseBuffer(frames as u32, flags).map_err(os_error)
+        writer
+            .ReleaseBuffer(frames as u32, flags)
+            .map_err(os_error)?;
+        bridge.submitted(frames, signal);
+        Ok(())
     }
 }
 
@@ -916,6 +934,28 @@ pub fn run<const TIMING_ONLY: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cable_activity_requires_a_successful_live_write() {
+        let mut bridge = Bridge::new(480, 480);
+        let mut buf = [0.; 960];
+        let quiet = bridge.output(&mut buf, 2);
+        assert!(!quiet);
+        bridge.submitted(480, quiet);
+        bridge.enqueue(&[0.25; 1920]);
+        let signal = bridge.output(&mut buf, 2);
+        assert!(signal);
+        // Filling driver memory does not mean the driver accepted it.
+        assert_eq!(bridge.stats.cable_frames, 480);
+        assert_eq!(bridge.stats.signal_packets, 0);
+        bridge.submitted(480, signal);
+        bridge.mute(true);
+        assert!(!bridge.output(&mut buf, 2));
+        bridge.timing_only = true;
+        bridge.submitted(480, true);
+        let status = bridge.status(0);
+        assert_eq!((status.cable_frames, status.signal_packets), (960, 1));
+    }
 
     #[test]
     fn only_explicit_cable_endpoints() {

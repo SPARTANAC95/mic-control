@@ -46,6 +46,8 @@ pub struct Snapshot {
     max_ms: f64,
     over_budget: u64,
     audio_cpu_pct: Option<f64>,
+    recent_cpu_pct: Option<f64>,
+    peak_cpu_pct: Option<f64>,
     elapsed_sec: f64,
 }
 
@@ -53,6 +55,9 @@ pub struct Meter {
     buckets: [u64; BINS],
     start: Instant,
     cpu: Option<f64>,
+    window: Option<(f64, f64)>,
+    recent: Option<f64>,
+    peak: Option<f64>,
     blocks: u64,
     total: f64,
     max: f64,
@@ -64,6 +69,9 @@ impl Meter {
             buckets: [0; BINS],
             start: Instant::now(),
             cpu: cpu_time(),
+            window: None,
+            recent: None,
+            peak: None,
             blocks: 0,
             total: 0.,
             max: 0.,
@@ -79,7 +87,21 @@ impl Meter {
         self.max = self.max.max(ms);
         self.over += u64::from(d > STEP);
     }
-    pub fn snapshot(&self) -> Snapshot {
+    // Sample on the audio thread using the same clock as the session mean.
+    // Windows CPU accounting is coarse, so avoid per-packet percentages.
+    fn update_cpu(&mut self, sec: f64, now: f64) {
+        let Some(first) = self.cpu else { return };
+        let (start, before) = self.window.unwrap_or((0., first));
+        let span = sec - start;
+        if span >= 2. {
+            let pct = ((now - before) * 100. / span).clamp(0., 100.);
+            self.window = Some((sec, now));
+            self.recent = Some(pct);
+            self.peak = Some(pct.max(self.peak.unwrap_or_default()));
+        }
+    }
+
+    pub fn snapshot(&mut self) -> Snapshot {
         let sec = self.start.elapsed().as_secs_f64();
         let mut remaining = (self.blocks * 99).div_ceil(100);
         let mut p99 = 0.;
@@ -95,7 +117,11 @@ impl Meter {
             remaining -= *n;
         }
         let cpu = if sec >= 1. {
-            cpu_time()
+            let reading = cpu_time();
+            if let Some(now) = reading {
+                self.update_cpu(sec, now);
+            }
+            reading
                 .zip(self.cpu)
                 .map(|(now, then)| ((now - then) * 100. / sec).clamp(0., 100.))
         } else {
@@ -108,6 +134,8 @@ impl Meter {
             max_ms: self.max,
             over_budget: self.over,
             audio_cpu_pct: cpu,
+            recent_cpu_pct: self.recent,
+            peak_cpu_pct: self.peak,
             elapsed_sec: sec,
         }
     }
@@ -381,6 +409,18 @@ pub fn benchmark(dir: &Path, devices: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_cpu_spikes_are_visible_after_the_session_average_falls() {
+        let mut meter = Meter::new();
+        meter.cpu = Some(1.);
+        meter.update_cpu(0.25, 1.05);
+        assert_eq!(meter.recent, None);
+        meter.update_cpu(2., 1.5);
+        meter.update_cpu(4., 1.625);
+        assert_eq!(meter.recent, Some(6.25));
+        assert_eq!(meter.peak, Some(25.));
+    }
+
     #[test]
     fn deadline_counters_and_histogram() {
         let mut m = Meter::new();

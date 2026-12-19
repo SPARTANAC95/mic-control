@@ -1769,6 +1769,8 @@ class MicControl:
             threading.Thread(target=reveal, daemon=True, name='show-window').start()
             return {'ok': True}
         with self.lock:
+            if path == "/api/live/game":
+                return self.live.game_check(body)
             if path == "/api/live/check":
                 self.live.checks.begin(self, STATE_FILE, body)
                 return self.live.checks.public()
@@ -2187,6 +2189,11 @@ class Handler(BaseHTTPRequestHandler):
         if path in PAGES:
             name, ctype = PAGES[path]
             return self._send(200, (APP_DIR / name).read_bytes(), ctype)
+        if path == "/api/live/status":
+            # No device scan, settings snapshot or filesystem work on a UI tick.
+            with app.lock:
+                snapshot = app.live.public(app) if app.live.active else {"active": False}
+            return self._send(200, snapshot)
         if path == "/api/ping":
             query = parse_qs(url.query)
             return self._send(200, app.ping(window=query.get("window") == ["1"], player=query.get("player") == ["1"]))

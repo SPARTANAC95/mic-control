@@ -267,7 +267,7 @@ const Desk = (() => {
     $('#deskRing').style.setProperty('--portion',(active/fx.length)*360+'deg');
     const label=state.live?.active?'Rust Live':micConnected()?'Equalizer APO':'Disconnected';
     const ctx=!cur.enabled||bypass?'Bypassed':cur.mute?'Muted':state.dirty?(state.live?.protected?'Draft':'Preview'):'';
-    $('#deskEngine').textContent=ctx?label+' · '+ctx:label;
+    $('#deskEngine').textContent=state.live?.active?'Rust Live · '+LiveEngine.status().label:ctx?label+' · '+ctx:label;
   }
   return {init,visit,arrive,sync,rename,forget,restore:name=>setFavorite(JSON.stringify([false,name]),true),presetIcon,commandIcon,sectionIcon};
 })();

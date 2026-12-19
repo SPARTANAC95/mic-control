@@ -719,6 +719,20 @@
               <div><small>Select in Discord</small><b id="liveDestination"></b></div>
             </div>
             <p id="liveRail" class="desc"></p>
+            <div id="liveHealth" hidden>
+              <div class="perf-head"><b id="linkState"></b><span id="linkLevel"></span></div>
+              <div id="linkTrack" aria-hidden="true"><i></i></div>
+              <p id="linkHint" class="desc"></p>
+              <dl class="live-measures" id="linkStats"></dl>
+              <p id="linkAlert" class="live-alert" role="status" hidden></p>
+            </div>
+            <div id="gameCheck" hidden>
+              <div class="perf-head"><b id="gameTitle">Game check</b><span id="gameTime"></span>
+                <button class="btn" id="gameAction">Start game check</button></div>
+              <p class="desc" id="gameHint"></p>
+              <dl id="gameStats" class="live-measures" hidden></dl>
+              <p id="gameError" class="live-alert" role="status" hidden></p>
+            </div>
             <div class="live-options">
               <div class="row"><div class="txt"><b>Protected mode</b><span id="liveProtectHelp">Hold edits until Apply. Mute still works immediately.</span></div><button class="tg" id="liveProtect" role="switch" aria-label="Protected mode" aria-describedby="liveProtectHelp" aria-checked="false"></button></div>
               <div class="row"><div class="txt"><b>Smart gate</b><span id="liveGateHelp">Adapt to room noise in Rust Live.</span></div><button class="tg" id="liveSmartGate" role="switch" aria-label="Smart gate" aria-describedby="liveGateHelp" aria-checked="false"></button></div>
@@ -749,6 +763,8 @@
               <div class="perf-pair">
                 <div><button class="btn" id="perfLoad">Run CPU stress test</button>
                   <p class="desc">Two 8-second passes, first at idle and then with up to 16 busy threads. This can slow a game briefly.</p></div>
+                <div><button class="btn" id="perfExtended">Run 2-minute test</button>
+                  <p class="desc">60 seconds at normal load, then 60 seconds with up to 16 busy threads. Run this outside a match.</p></div>
                 <div><button class="btn" id="perfDevices">Test device timing</button>
                   <p class="desc">Opens the mic and VB-CABLE for two 8-second passes, first at normal CPU load and then under stress. Ignores mic samples and sends only silence.</p></div>
                 <div><button class="btn" id="perfCompare">Compare renderers</button>
@@ -885,12 +901,12 @@ const roundMs = (v) => v < 10 ? Math.round(v * 10) / 10 : v < 100 ? Math.round(v
 
 // ============================================================== API
 let mutationQueue = Promise.resolve();
-function api(path, body) {
+function api(path, body, timeout = 12000) {
   // never wait forever: a request the engine doesn't answer in 12 s fails (and is retried where it matters)
   const opts = { headers: { 'X-Mic-Control': '1' } };
   if (body !== undefined) { opts.method = 'POST'; opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const request = async () => {
-    const res = await fetch(path, { ...opts, signal: AbortSignal.timeout(12000) });
+    const res = await fetch(path, { ...opts, signal: AbortSignal.timeout(timeout) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || res.statusText);
     return data;

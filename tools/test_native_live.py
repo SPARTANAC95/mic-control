@@ -42,6 +42,78 @@ class EngineTests(unittest.TestCase):
     def edit(self, **values):
         return self.api("/api/preview", {"settings": dict(self.e.current, **values)})
 
+    def test_device_loss_before_notification_and_unplug_during_backoff(self):
+        self.start()
+        mic = self.devices.pop()
+        self.proc.failure.return_value = "Audio client invalidated"
+        # The client fails before Windows sends a device list event.
+        self.e.live.tick(self.e)
+        self.assertEqual(self.e.live.failures, 0)
+        self.assertIsNone(self.e.live.worker)
+        self.assertIn(self.e.ping()["live"]["reconnectSec"], range(1, 16))
+        self.devices.append(mic)
+        self.e.refresh_devices()
+        self.e.live.tick(self.e)
+        self.assertEqual(self.launch.call_count, 2)
+        self.e.live.tick(self.e)
+        self.outputs[-1]["id"] = "new-cable"
+        self.e.live.retry_at = 0
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_game_check_in_tray_spans_reconnect_and_stops_with_engine(self):
+        def command(action):
+            return self.api("/api/live/game", {"action": action})
+        with self.assertRaises(ValueError):
+            command("begin")
+        self.start()
+        self.proc.last = time.monotonic()
+        self.assertTrue(command("begin")["active"])
+        with self.assertRaises(ValueError):
+            command("begin")
+        with self.assertRaises(ValueError):
+            command("setDevice")
+        self.proc.observe({"blocks": 50, "underruns": 7}, {
+            "blocks": 70, "underruns": 8, "recentCpuPct": 35.1, "transferMs": 22., "assemblyMs": 1.,
+            "latencyMs": 32., "cableFrames": 9600, "signalPackets": 7, "reason": "PRIVATE"})
+        mic = self.devices.pop()
+        self.e.refresh_devices()
+        self.devices.append(mic)
+        self.e.refresh_devices()
+        self.e.live.tick(self.e)
+        self.proc.observe({}, {"blocks": 25, "recentCpuPct": 8., "dropouts": 1, "cableFrames": 12000})
+        result = self.change(start=False)["game"]
+        self.assertFalse(result["active"])
+        self.assertEqual((result["blocks"], result["underruns"], result["interruptions"]), (45, 1, 1))
+        self.assertEqual((result["peakCpuPct"], result["maxPathMs"], result["cableFrames"]), (35.1, 55., 21600))
+        self.assertEqual(result["dropouts"], 1)
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertEqual(command("finish"), result)
+        self.assertNotIn("game", json.loads(server.STATE_FILE.read_bytes()))
+        self.assertNotIn("blocks", self.change(start=True)["game"])
+
+    def test_game_check_can_finish_without_changing_audio(self):
+        self.start()
+        self.proc.last = time.monotonic()
+        self.api("/api/live/game", {"action": "begin"})
+        self.proc.observe({}, {"blocks": 42})
+        report = self.api("/api/live/game", {"action": "finish"})
+        self.proc.observe({"blocks": 42}, {"blocks": 300})
+        self.assertEqual(report["blocks"], 42)
+        self.assertEqual(report, self.e.ping()["live"]["game"])
+        self.proc.stop.assert_not_called()
+        self.assertTrue(self.e.live.active)
+
+    def test_extended_check_is_bounded_and_cancelable(self):
+        with patch.object(live.subprocess, "Popen") as launch, patch.object(live.threading, "Thread"):
+            self.assertTrue(self.api("/api/live/check", {"test": "extended"})["busy"])
+            self.assertEqual(launch.call_args.args[0][1:], ["--bench", "60"])
+            launch.return_value.poll.return_value = None
+            self.api("/api/live/check", {"test": "cancel"})
+            launch.return_value.kill.assert_called_once()
+            self.assertFalse(self.e.live.checks.busy)
+
     def test_invalid_controls_and_drafts_cannot_start(self):
         for body in ({}, {"start": 1}, {"foo": True}, {"protected": True, "start": True}, {"start": True}):
             with self.assertRaises(ValueError):
@@ -269,6 +341,33 @@ class EngineTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_pulse_distinguishes_silence_stale_reports_and_confirmed_signal(self):
+        p = live.Pulse()
+        report = {}
+        def send(now, **data):
+            nonlocal report
+            new = {**report, **data}
+            new["events"] = live.recent_events(report, new)
+            p.update(report, new, now)
+            report = new
+            return p.public(report, now, 0, False)["link"]
+        self.assertEqual(send(0, muteRevision=0, cableFrames=0), "waiting")
+        self.assertEqual(send(.25, cableFrames=500), "quiet")
+        self.assertEqual(send(.5, cableFrames=1000, signalPackets=2, crackles=1), "signal")
+        self.assertEqual(p.public(report, .6, .1, True)["link"], "switching")
+        self.assertEqual(p.public(report, 2, 1.5, False)["link"], "stale")
+        self.assertEqual(send(.75, muteRevision=1, muted=True), "muted")
+        self.assertEqual(send(1, muteRevision=2, muted=False, cableFrames=2000), "quiet")
+        self.assertEqual(send(1.25, signalPackets=3, cableFrames=2500), "signal")
+        self.assertEqual(send(2.25, cableFrames=3500), "quiet")
+        self.assertEqual(send(2.5, rebuffering=True), "buffering")
+        self.assertEqual(p.public(report, 3, .5, False)["alert"], {"crackles": 1})
+        self.assertEqual(p.public(report, 10, .5, False)["alert"], {})
+        self.assertIsNone(live.path_delay({}))
+        self.assertEqual(live.path_delay(dict(transferMs=30, queueMs=12, latencyMs=32, assemblyMs=5)), 67)
+        with self.assertRaises(ValueError):
+            send(11, cableFrames=-3)
+
     def test_counter_deltas_are_bounded_and_never_include_private_fields(self):
         report = {}
         for i in range(1, 100):
