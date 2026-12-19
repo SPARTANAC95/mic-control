@@ -61,7 +61,7 @@ The highlighted name follows the last matching preset you chose, even if several
 
 ## Rust Live for Discord
 
-Rust Live is an optional Windows x64 engine. It runs the selected mic through the installed voice effects and sends mono audio to VB-Audio **CABLE Input**. Discord receives **CABLE Output**. Normal startup keeps your existing engine and saved mix. Rust Live never starts automatically on launch.
+Rust Live is an optional Windows x64 engine. It runs the selected mic through the installed voice effects and sends mono audio to VB-Audio **CABLE Input**. Discord receives **CABLE Output**. Normal startup keeps your existing engine and saved mix. Rust Live never starts automatically on launch. **Settings → Rust Live** shows the selected microphone, its processing path and which input to choose in Discord. This is guidance. Mic Control cannot see Discord’s current selection.
 
 1. To audition it first, open **Voice Lab**, check **Preview with Rust Live** and load a dry recording. This processes the take locally without changing the live route. The Opus track approximates voice chat.
 2. Mute yourself in the call. Choose a 48 kHz microphone in Settings and use input 1, input 2 or a mono mix. With Guitar enabled, mute Guitar to use input 1. Turn off Monitor and any Soundboard mic feed. Clips alone can still play.
@@ -73,7 +73,13 @@ Rust Live is an optional Windows x64 engine. It runs the selected mic through th
 
 The DSP uses 480-sample blocks and aligns effects to 1,536 samples for smooth switching. The fixed processing delay is 32 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
 
-**Signal check** counts microphone gaps, underruns and overruns. It flags short silences, repeated audio, crackle bursts and clipping in the processed signal. These are estimates. Intentional silence or sustained notes can trigger warnings. **Last session** keeps counters in memory after you stop Rust Live. The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints and limits repeated process retries. A different device ID requires a manual start.
+**Signal check** counts microphone gaps, underruns and overruns. It flags short silences, repeated audio, crackle bursts and clipping in the processed signal. These are estimates. Intentional silence or sustained notes can trigger warnings. **Last session** keeps counters in memory after you stop Rust Live. **Recent events** shows the last 12 warning reports in local time, including device interruptions and engine restarts. **Copy session report** copies counts, timings and recent warnings when you press it. It leaves out audio, path names, device names and logs. Starting a new session or quitting clears the in-app history. A copied report remains in the system clipboard until you replace or clear it.
+
+Rust Live numbers mute requests and confirms them from the audio thread. A rapid off/on cycle flushes pending voice even if the audio thread sees both actions together. Previously submitted audio can still play through the device buffer. The cable switch affects only Rust Live’s voice feed. Mute the call itself when privacy matters.
+
+The device clocks can run at slightly different rates. Rust Live uses a 24-tap windowed sinc interpolator to correct the timing with audio already in the queue. It uses two adjacent samples at stream boundaries where full interpolation would require unavailable data. The rate correction readout shows the adjustment applied by the engine in parts per million.
+
+The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints and limits repeated process retries. A different device ID requires a manual start.
 
 ### Preview and performance
 

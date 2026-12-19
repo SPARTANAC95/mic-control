@@ -12,6 +12,7 @@ const LiveEngine = (() => {
   const level = value => value > 0 ? number(20*Math.log10(value), ' dBFS', 1) : value === 0 ? 'Silent' : '-';
   const status = () => {
     const l = state.live;
+    if (l.running && l.mutePending) return {label:cur.mute?'Muting':'Unmuting',lamp:'warn'};
     if (l.status?.rejected && l.error) return {label:'Previous sound',lamp:'warn'};
     if (l.error) return {label: l.active ? 'Interrupted' : 'Stopped', lamp: 'bad'};
     if (l.pending) return {label: l.running ? 'Updating' : 'Starting', lamp: 'warn'};
@@ -35,7 +36,19 @@ const LiveEngine = (() => {
     });
   }
 
+  // The regular heartbeat runs every three seconds. Refresh only while the
+  // user is waiting for a mute acknowledgement and the window is visible.
+  let confirmation;
+  function confirmMute() {
+    if (confirmation || document.hidden || !state.live?.mutePending) return;
+    confirmation = setTimeout(async () => {
+      try { if (state.live?.mutePending && !document.hidden) await ping(); }
+      finally { confirmation = null; confirmMute(); }
+    }, 160);
+  }
+
   function init() {
+    $('#copySession').onclick = copySession;
     $('#perfDevices').onclick = () => test('devices');
     $('#perfLoad').onclick = () => test('load');
     $('#perfCompare').onclick = () => test('compare');
@@ -79,9 +92,10 @@ const LiveEngine = (() => {
   function onPing(next) {
     const prior = state.live;
     state.live = next;
+    confirmMute();
     CablePreview.sync(state);
     if (!prior || prior.active !== next.active || prior.protected !== next.protected) syncAll();
-    else if (prior.running !== next.running || prior.pending !== next.pending ||
+    else if (prior.running !== next.running || prior.pending !== next.pending || prior.mutePending !== next.mutePending ||
         prior.error !== next.error || prior.status?.rebuffering !== next.status?.rebuffering) renderStatus();
     else {
       if (next.active) set($('#latChip'), delay());
@@ -124,6 +138,7 @@ const LiveEngine = (() => {
       ['Peak', level(t.peak)],
       ['RMS', level(t.rms)],
       ['DSP clips', number(t.dspClipped), t.dspClipped > 0],
+      ['Resampler clips', number(t.resampleClips), t.resampleClips > 0],
       ['Invalid DSP samples', number(t.dspInvalid), t.dspInvalid > 0],
       ['Audio CPU', number(t.audioCpuPct, '%', 1)],
       ['Mean block', number(t.meanMs, ' ms', 2)],
@@ -135,7 +150,7 @@ const LiveEngine = (() => {
       ['Buffer', ms(t.bufferMs)],
       ['Mic period', ms(t.micPeriodMs)],
       ['Output period', ms(t.outputPeriodMs)],
-      ['Clock drift', number(t.driftPpm, ' ppm')],
+      ['Rate correction', number(t.driftPpm, ' ppm')],
       ['Overruns', number(t.overruns), t.overruns > 0],
       ['Empty device buffer', number(t.renderStarves), t.renderStarves > 0],
       ['Missing frames', number(t.missingFrames)],
@@ -161,16 +176,69 @@ const LiveEngine = (() => {
     finally { testing = false; renderPanel(); }
   }
 
+  const eventNames = {
+    deviceLost:'Device disconnected', workerLost:'Audio engine interrupted',
+    micGlitches:'Mic gaps', underruns:'Buffer underruns', overruns:'Buffer overruns',
+    overBudget:'Blocks over 10 ms', dropouts:'Short silences', repeats:'Possible repeats',
+    crackles:'Possible crackles', clipRuns:'Clip bursts', invalidFrames:'Invalid input samples',
+    dspInvalid:'Invalid DSP samples', dspClipped:'DSP clips', clippedFrames:'Full-scale frames',
+    resampleClips:'Resampler clips'
+  };
+
+  const describe = counts => Object.keys(eventNames)
+    .filter(key => Number.isSafeInteger(counts[key]) && counts[key] > 0)
+    .map(key => eventNames[key] + (counts[key] > 1 ? ' × '+counts[key] : '')).join(' · ');
+
+  async function copySession() {
+    const l = state.live, t = l.active ? l.status : l.lastSession;
+    if (!t?.blocks) return;
+    // Only diagnostic numbers and recognized event codes may leave the panel.
+    const events = (t.events || []).filter(e => /^\d{2}:\d{2}:\d{2}$/.test(e.time));
+    const lines = [
+      'Mic Control / Rust Live / '+(l.active ? 'Current' : 'Last')+' session',
+      number(t.elapsedSec,' s',1)+' · '+number(t.blocks)+' blocks · '+number(l.recoveries)+' restart attempts',
+      'DSP delay '+ms(t.latencyMs)+' · worst block '+number(t.maxMs,' ms',2)+' · over 10 ms '+number(t.overBudget),
+      'Mic gaps '+number(t.micGlitches)+' · underruns '+number(t.underruns)+' · overruns '+number(t.overruns)+' · late writes '+number(t.late),
+      'Repeats '+number(t.repeats)+' · short silences '+number(t.dropouts)+' · crackles '+number(t.crackles)+' · clip bursts '+number(t.clipRuns),
+      'DSP clips '+number(t.dspClipped)+' · full-scale frames '+number(t.clippedFrames)+' · resampler clips '+number(t.resampleClips),
+      'Invalid input '+number(t.invalidFrames)+' · invalid DSP '+number(t.dspInvalid),
+      'Signal warnings are estimates before Discord.',
+      ...events.map(e => e.time+'  '+describe(e.counts))
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast('Session report copied without recordings or device names.');
+    } catch { toast('Allow clipboard access to copy the report.'); }
+  }
+
+  function historyRows(events = []) {
+    const rows = $('#signalRows'), panel = $('#signalHistory');
+    panel.hidden = !events.length;
+    const key = JSON.stringify(events);
+    if (key === rows.dataset.events) return;
+    rows.dataset.events = key;
+    rows.replaceChildren(...events.map(({time,counts}) => {
+      const item = document.createElement('li');
+      const clock = document.createElement('time');
+      clock.textContent = time;
+      const detail = document.createElement('span');
+      detail.textContent = describe(counts);
+      item.append(clock,detail);
+      return item;
+    }));
+  }
+
   function session(l) {
     const t = l.active ? l.status : l.lastSession;
     $('#perfSession').hidden = !t?.blocks;
+    historyRows(t?.events);
     if (!t?.blocks) return;
     const seconds = Math.floor(t.elapsedSec || 0);
     set($('#perfTitle'), l.active ? 'Signal check' : 'Last session');
     set($('#perfTime'), Math.floor(seconds/60)+' min '+seconds%60+' s · '+t.blocks.toLocaleString()+' blocks');
     const gaps = (t.micGlitches || 0) + (t.underruns || 0) + (t.overruns || 0);
     const faults = (t.invalidFrames||0) + (t.dspInvalid||0);
-    const clips = Math.max(t.dspClipped||0,t.clippedFrames||0,t.clipRuns||0);
+    const clips = Math.max(t.dspClipped||0,t.clippedFrames||0,t.clipRuns||0,t.resampleClips||0);
     measures('#perfEvents', [
       ['Stream gaps', number(gaps), gaps],
       ['Short silences', number(t.dropouts), t.dropouts],
@@ -179,14 +247,20 @@ const LiveEngine = (() => {
       ['Clip bursts', number(t.clipRuns), t.clipRuns]
     ]);
     const tips = [];
-    if (gaps || t.overBudget || faults || l.recoveries)
-      tips.push('Check USB and CPU load. '+(t.overBudget||0)+' blocks over 10 ms, '+faults+' invalid samples, '+l.recoveries+' recoveries.');
+    if (t.micGlitches) tips.push('Mic packets were missed. Check your USB connection.');
+    if (t.underruns || t.overruns) tips.push('The buffer lost audio. Run Test device timing after stopping Rust Live.');
+    if (t.overBudget) tips.push(t.overBudget+' blocks took over 10 ms. Check CPU load.');
+    if (faults) tips.push(faults+' invalid samples. Check the mic and effects.');
+    if (l.recoveries) tips.push('Engine restart attempts • '+l.recoveries+'.');
+    if (l.error && !l.running) tips.push('The stream was interrupted. See the status above.');
     if (clips) tips.push('Full-scale samples detected. Check the input gain and limiter.');
     if (t.repeats || t.dropouts || t.crackles) tips.push('Possible voice artifacts. Check a cable recording before retuning.');
-    if (!tips.length) tips.push('No gaps or signal warnings detected so far.');
-    tips.push('Signal warnings are estimates before Discord.');
+    const warning = tips.length > 0;
+    if (!warning) tips.push('No gaps or signal warnings detected.');
+    if (t.late) tips.push('Late writes • '+t.late+'. A late write can be covered by the buffer.');
+    if (t.repeats || t.dropouts || t.crackles) tips.push('Signal warnings are estimates before Discord.');
     set($('#perfHint'),tips.join(' '));
-    $('#perfHint').classList.toggle('live-alert',tips.length > 2 || !!(gaps || t.overBudget || faults || l.recoveries || clips || t.repeats || t.dropouts || t.crackles));
+    $('#perfHint').classList.toggle('live-alert',warning);
   }
 
   function renderCheck(l) {
@@ -280,7 +354,20 @@ const LiveEngine = (() => {
     $('#liveHint').hidden = !hint || hint === problem;
     const dev = currentDevice();
     set($('#liveSource'), dev ? [dev.adapter, dev.name].filter(Boolean).join(' · ') : 'No input');
-    set($('#liveOutput'), l.output || 'CABLE Input');
+    const apo = micConnected();
+    const sound = l.protected ? state.applied : cur;
+    const raw = !sound.enabled || bypass || state.voiceMeasuring;
+    const engine = active ? 'Rust Live' : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
+    const detail = active && !l.running ? ' · '+s.label : active && l.mutePending ? ' · '+s.label :
+      (active || apo) ? cur.mute ? ' · Muted' : raw ? ' · Bypassed' : '' : '';
+    set($('#liveOutput'), engine + detail);
+    set($('#liveDestination'), !dev ? 'Check microphone' : active ?
+      (l.running ? 'CABLE Output' : 'Wait for Rust Live') : dev.name);
+    set($('#liveRail'), active ?
+      'Rust Live sends to CABLE Input. Cable mute silences this voice feed only. Apps using your physical mic still hear it. Quit stops the feed.' :
+      apo ? 'Select your physical mic in Discord to hear Equalizer APO. Closing Mic Control leaves APO connected. Use Disconnect to stop its processing.' :
+      state.apo.detached ? 'The physical mic bypasses Mic Control. Start Rust Live to use CABLE Output or reconnect Equalizer APO for the physical mic.' :
+      'Check the microphone and Equalizer APO connection before relying on effects or mute.');
     $('#liveProtect').disabled = !!lock;
     $('#liveProtect').setAttribute('aria-checked', String(!!l.protected));
     set($('#liveProtectHelp'), lock || (l.protected ?
@@ -301,6 +388,7 @@ const LiveEngine = (() => {
     const l = state.live;
     $('#liveEngine').hidden = $('#liveBtn').hidden = !l;
     if (!l) return;
+    confirmMute();
     const active = !!l.active;
     document.body.classList.toggle('live-protected', !!l.protected);
     $('#stStopLive').hidden = !active;

@@ -12,7 +12,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -270,7 +270,7 @@ fn device_pass(
                     &cable,
                     "in1",
                     &done,
-                    &AtomicBool::new(false),
+                    &AtomicU64::new(0),
                     |empty, emit| {
                         debug_assert!(empty.iter().all(|s| *s == 0.));
                         let chunk = &mut packets[..empty.len()];

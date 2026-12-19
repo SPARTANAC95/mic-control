@@ -4,6 +4,7 @@ async page => {
   await page.waitForFunction(()=>!pingPending && !previewPending && !previewTimer);
   await page.evaluate(()=>{
     const initial=clone(state);
+    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>{window.copiedReport=text;}}});
     initial.current=clone(initial.applied);
     initial.dirty=initial.bypass=initial.monitor.on=false;
     const passed={blocks:800, audioCpuPct:7.3,p99Ms:1.5,maxMs:2.03,missedDeadlines:0,clipped:0,invalid:0};
@@ -42,11 +43,19 @@ async page => {
   await page.evaluate(()=>{
     const l=fakePerf.live;
     l.check=testLoadResult;
-    l.lastSession={blocks:800,elapsedSec:8,crackles:2,dropouts:1,repeats:3,clipRuns:0,overBudget:0};
+    l.lastSession={blocks:800,elapsedSec:8,crackles:2,dropouts:1,repeats:3,clipRuns:0,overBudget:0,late:4,
+      reason:'PRIVATE',events:[{time:'20:03:19',counts:{crackles:2,repeats:3,PRIVATE:12}},{time:'20:03:09',counts:{dropouts:1}}]};
     LiveEngine.onPing(clone(l));
   });
   check((await page.innerText('#perfReport')).includes('3.01 ms'),'No stress results');
   check((await page.innerText('#perfSession')).includes('Last session') && (await page.innerText('#perfHint')).includes('Possible voice artifacts'),'Session lost');
+  await page.click('#signalHistory summary');
+  const events = await page.innerText('#signalRows');
+  check(events.includes('20:03:19') && events.includes('Possible repeats × 3') &&
+    events.indexOf('20:03:19')<events.indexOf('20:03:09'),'Missing or unordered session events');
+  await page.click('#copySession');
+  check(await page.evaluate(()=>copiedReport.includes('20:03:19') && copiedReport.includes('Possible repeats') &&
+    !/PRIVATE|Focusrite|Maxwell|Analogue/i.test(copiedReport)), 'Unsafe or missing report');
   await page.screenshot({path:'output/performance.png'});
   for(const width of [320,390,720,1320]){
     await page.setViewportSize({width,height:800});

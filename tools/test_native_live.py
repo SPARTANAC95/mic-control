@@ -23,7 +23,7 @@ class EngineTests(unittest.TestCase):
         self.proc.serial = 1
         self.proc.status = {"serial": 1, "muted": False}
         self.proc.done.is_set.return_value = False
-        self.proc.desired = (1, {}, False)
+        self.proc.desired = (1, {}, False, 0)
         self.proc.started = time.monotonic()
         self.proc.failure.return_value = None
         self.proc.fault = None
@@ -171,6 +171,13 @@ class EngineTests(unittest.TestCase):
         self.e.refresh_devices()
         self.assertFalse(self.e.live.active)
 
+    def test_status_waits_for_matching_mute_even_if_switch_looks_correct(self):
+        self.start()
+        self.proc.desired = (1, {}, False, 2)
+        self.assertTrue(self.e.ping()["live"]["mutePending"])
+        self.proc.status["muteRevision"] = 2
+        self.assertFalse(self.e.ping()["live"]["pending"])
+
     def test_worker_failure_has_a_retry_limit(self):
         self.start()
         self.proc.failure.return_value = "stalled"
@@ -192,6 +199,7 @@ class EngineTests(unittest.TestCase):
         self.proc.status = dict(serial=1, blocks=150, elapsedSec=1.5, dropouts=1, maxMs=2.0)
         t = self.e.ping()["live"]["status"]
         self.assertEqual((t["blocks"], t["dropouts"], t["repeats"], t["maxMs"]), (790, 5, 2, 3.0))
+        self.assertEqual(t["events"][0]["counts"], {"workerLost": 1})
         self.assertEqual(t, self.change(start=False)["lastSession"])
         self.assertNotIn("lastSession", json.loads(server.STATE_FILE.read_bytes()))
         self.change(start=True)
@@ -260,6 +268,24 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(live.graph(settings, self.e.lib, True)["stages"][-1]["kind"], "gate")
 
 
+class HistoryTests(unittest.TestCase):
+    def test_counter_deltas_are_bounded_and_never_include_private_fields(self):
+        report = {}
+        for i in range(1, 100):
+            new = {"blocks": i * 25, "repeats": 2 * i, "late": 100, "micGlitches": i,
+                   "device": "PRIVATE", "peak": 0.01, "reason": "PRIVATE"}
+            new["events"] = live.recent_events(report, new)
+            report = new
+        history = report["events"]
+        self.assertEqual(len(history), live.HISTORY_LIMIT)
+        self.assertEqual(history[0]["counts"], {"repeats": 2, "micGlitches": 1})
+        self.assertNotIn("PRIVATE", json.dumps(history))
+        self.assertEqual(history, live.recent_events(report, report))
+        self.assertFalse(live.recent_events({}, {"late": 5}))
+        with self.assertRaises(ValueError):
+            live.recent_events({}, {"micGlitches": -1})
+
+
 @unittest.skipUnless(live.EXE.is_file(), "Rust Live is optional")
 class NativeProcessTests(unittest.TestCase):
     def test_render_exact_length_no_device_and_bad_floats(self):
@@ -267,6 +293,19 @@ class NativeProcessTests(unittest.TestCase):
         self.assertEqual(live.preview(src, {"enabled": False}, [])[0], src)
         with self.assertRaises(ValueError):
             live.preview(src + struct.pack("<f", float("nan")), {"enabled": False}, [])
+
+    def test_toggle_bursts_acknowledge_the_latest_mute(self):
+        worker = live.Worker("fake", "fake", "in1", {"gain": 1., "stages": []}, False, simulate=True)
+        self.addCleanup(worker.stop)
+        for count in (40, 41, 42):
+            while worker.desired[3] < count:
+                worker.update(worker.desired[1], not worker.desired[2])
+            end = time.monotonic() + 3
+            while live.mute_pending(worker.desired, worker.status):
+                self.assertLess(time.monotonic(), end, worker.status)
+                time.sleep(.01)
+            self.assertEqual(worker.status["muteRevision"], count)
+            self.assertIsNone(worker.failure(time.monotonic() + 1.6))
 
     def test_synthetic_worker_reports_latest_mute_and_update(self):
         worker = live.Worker("fake", "fake", "in1", {"gain": 1., "stages": []}, False, simulate=True)
@@ -297,6 +336,8 @@ class NativeProcessTests(unittest.TestCase):
         self.assertNotIn("rejected", worker.status)
         worker.stop()
         self.assertEqual(worker.proc.returncode, 0)
+        self.assertTrue(worker.status["ended"])
+        self.assertEqual(worker.status["muteRevision"], 4)
 
 
 if __name__ == "__main__":

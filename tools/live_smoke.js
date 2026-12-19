@@ -36,6 +36,8 @@ async page => {
   });
   await click('#liveBtn');
   check(await page.isVisible('#liveEngine'), 'No engine settings');
+  check((await page.innerText('#liveOutput')).includes('Equalizer APO') &&
+    !(await page.innerText('#liveDestination')).includes('CABLE'), 'Inactive Rust route shown as live');
   check(await page.isDisabled('#liveStart'), 'Start offered with APO connected');
   await click('#liveSetup');
   check(await page.evaluate(() => document.activeElement.id === 'detachBtn' && !state.apo.detached && !liveCalls.length),
@@ -64,7 +66,18 @@ async page => {
     !(await page.innerText('#banners')).includes('switched off'), 'Stale APO status');
   for (const disabled of ['#stMonitor','#stGuitar','#gOnTg','#deviceSel','#liveSmartGate','[data-act=hook]'])
     check(await page.isDisabled(disabled), 'Unsafe control enabled ' + disabled);
+  check((await page.innerText('#liveDestination'))==='CABLE Output', 'Cable destination missing');
+  await page.evaluate(()=>{
+    Object.assign(liveSim.live,{pending:true,mutePending:true});
+    liveSim.live.status.muted=false;
+  });
   await click('#stMute');
+  check((await page.innerText('#stMute')).includes('Mute requested'), 'Unconfirmed mute presented as applied');
+  await page.evaluate(()=>{
+    Object.assign(liveSim.live,{pending:false,mutePending:false});
+    liveSim.live.status.muted=true;
+  });
+  await page.waitForFunction(()=>document.querySelector('#stMute').innerText.includes('Cable muted'));
   check((await page.innerText('#stMute')).includes('Cable muted'), 'Unclear mute scope');
   await page.click('#liveTelemetry summary');
   await page.evaluate(() => {

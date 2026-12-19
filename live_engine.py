@@ -152,6 +152,37 @@ def blocked(app):
     return None
 
 
+# Each entry is a change since the last native report. Never retain PCM,
+# waveform data, plug-in paths or a device identifier in this history.
+HISTORY_LIMIT = 12
+WATCHED = ("micGlitches", "underruns", "overruns", "overBudget", "dropouts",
+           "repeats", "crackles", "clipRuns", "invalidFrames", "dspInvalid",
+           "dspClipped", "clippedFrames", "resampleClips")
+
+
+def incident(history, changes):
+    entry = {"time": time.strftime("%H:%M:%S"), "counts": changes}
+    return [entry, *history[:HISTORY_LIMIT - 1]]
+
+
+def recent_events(previous, report):
+    history = previous.get("events", [])
+    delta = {}
+    for key in WATCHED:
+        count = report.get(key, 0)
+        if type(count) is not int or count < 0:
+            raise ValueError("Invalid audio counter.")
+        difference = count - previous.get(key, 0)
+        if difference > 0:
+            delta[key] = difference
+    return incident(history, delta) if delta else history
+
+
+def mute_pending(desired, status):
+    return (status.get("muted") != desired[2]
+            or status.get("muteRevision", 0) != desired[3])
+
+
 class Worker:
     """One supervised session. Writes are off the UI/heartbeat threads.
     The app owns 'desired', a complete immutable tuple. The pipe thread
@@ -159,7 +190,7 @@ class Worker:
     """
     def __init__(self, input_id, output_id, channel, config, muted, simulate=False):
         self.endpoints = (input_id, output_id, channel)
-        self.desired = (1, config, muted)
+        self.desired = (1, config, muted, 0)
         self.wake = threading.Event()
         self.done = threading.Event()
         self.serial = 0
@@ -176,18 +207,21 @@ class Worker:
             threading.Thread(target=fn, name="rust-" + fn.__name__, daemon=True).start()
 
     def update(self, config, muted):
-        seq, prior, before = self.desired
+        seq, prior, before, revision = self.desired
         if config != prior or muted != before:
-            if muted and not before:
-                self.mute_due = time.monotonic()
-            elif not muted:
-                self.mute_due = None
-            self.desired = (seq + int(config != prior), config, muted)
+            if muted != before:
+                # An old report with the same boolean cannot acknowledge a new
+                # request. Do not extend the deadline by repeatedly toggling.
+                if self.mute_due is None or not mute_pending(self.desired, self.status):
+                    self.mute_due = time.monotonic()
+                revision = (revision + 1) & 0xffffffff
+            self.desired = (seq + int(config != prior), config, muted, revision)
             self.wake.set()
 
     def _send(self):
         send = self.proc.stdin
-        seq, cfg, muted = self.desired
+        seq, cfg, muted, _ = self.desired
+        sent_revision = 0
         mic, output, channel = self.endpoints
         try:
             send.write(encode(dict(kind="start", input=mic, output=output, route=channel,
@@ -199,10 +233,10 @@ class Worker:
                 self.wake.clear()
                 if self.stopping:
                     break
-                new_seq, graph_data, new_mute = self.desired
-                if muted != new_mute:
-                    send.write(encode(dict(kind="mute", muted=new_mute)))
-                    muted = new_mute
+                new_seq, graph_data, new_mute, revision = self.desired
+                if sent_revision != revision:
+                    send.write(encode(dict(kind="mute", muted=new_mute, revision=revision)))
+                    sent_revision = revision
                 if seq != new_seq and time.monotonic() - changed >= .20:
                     send.write(encode(dict(kind="update", serial=new_seq, graph=graph_data)))
                     seq, changed = new_seq, time.monotonic()
@@ -228,10 +262,9 @@ class Worker:
                     report = json.loads(line)
                     if not isinstance(report, dict) or type(report.get("serial")) is not int:
                         break
+                    report["events"] = recent_events(self.status, report)
                     self.status, self.serial = report, report["serial"]
                     self.last = time.monotonic()
-                    if report.get("muted"):
-                        self.mute_due = None
             with self.proc.stderr as err:
                 message = err.read(1024).decode("utf8", "replace").strip()
                 if message:
@@ -256,7 +289,7 @@ class Worker:
             return self.fault or "The Rust Live process exited."
         if now - self.last > (3. if self.serial else 8.):
             return "Rust Live stopped responding."
-        if self.mute_due is not None and now - self.mute_due > 1.5:
+        if self.mute_due is not None and now - self.mute_due > 1.5 and mute_pending(self.desired, self.status):
             return "Engine stopped because mute was not confirmed."
         return None
 
@@ -355,8 +388,9 @@ def accumulate(previous, current):
     if previous:
         for key in ("blocks", "elapsedSec", "overBudget", "micGlitches", "missingFrames",
                     "underruns", "renderStarves", "overruns", "resyncs", "late", "invalidFrames", "dspInvalid",
-                    "dspClipped", "clippedFrames", "clicks", "dropouts", "repeats", "crackles", "clipRuns"):
+                    "dspClipped", "clippedFrames", "resampleClips", "clicks", "dropouts", "repeats", "crackles", "clipRuns"):
             result[key] = current.get(key, 0) + previous.get(key, 0)
+        result["events"] = (current.get("events", []) + previous.get("events", []))[:HISTORY_LIMIT]
         result["maxMs"] = max(current.get("maxMs", 0), previous.get("maxMs", 0))
     return result
 
@@ -385,11 +419,13 @@ class Engine:
         w = self.worker
         status = w.status if w else {}
         running = bool(w and w.serial and not w.done.is_set())
+        muting = bool(w and mute_pending(w.desired, status))
         rejected = self.rejection()
         return {**self.settings(), "active": self.active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
-                                        or status.get("muted") != w.desired[2])),
-                "status": accumulate(self.past, status) if w else {},
+                                        or muting)),
+                "mutePending": muting,
+                "status": accumulate(self.past, status) if w else self.past if self.active else {},
                 "lastSession": self.past if not self.active else {}, "check": self.checks.public(),
                 "recoveries": self.recoveries, "error": self.error or rejected,
                 "output": LABEL, "blocked": None if self.active else blocked(app)}
@@ -400,11 +436,14 @@ class Engine:
             return "Keeping the previous sound. " + str(w.status.get("reason", "Check your effects."))[:180]
         return None
 
-    def _retire(self):
+    def _retire(self, interruption=None):
         w, self.worker = self.worker, None
         if w:
             w.stop()
             self.past = accumulate(self.past, w.status)
+            if interruption and self.past:
+                events = incident(self.past.get("events", []), {interruption: 1})
+                self.past = {**self.past, "events": events}
 
     def stop(self, reason=None):
         self.checks.stop()
@@ -489,7 +528,7 @@ class Engine:
             now = time.monotonic()
             if self.missing_since is None:
                 self.missing_since = now
-                self._retire()
+                self._retire("deviceLost")
                 self.error = "Waiting up to 15 seconds for the same microphone and cable."
             if now - self.missing_since < 15.:
                 return False
@@ -516,7 +555,7 @@ class Engine:
                 if now - w.started > 30.:
                     self.failures = 0
                 return
-            self._retire()
+            self._retire("workerLost")
             self.failures += 1
             if self.failures >= 3 or (w.fault and not w.serial and self.failures == 1):
                 self.stop(issue)

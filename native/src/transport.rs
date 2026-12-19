@@ -3,7 +3,7 @@
 //! device fallbacks. The control thread owns the two stop/mute flags.
 use std::{
     ptr, slice,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use windows::{
@@ -47,6 +47,7 @@ pub struct Stats {
     pub missing_frames: u64,
     pub invalid_frames: u64,
     pub clipped_frames: u64,
+    pub resample_clips: u64,
     pub clicks: u64,
     pub dropouts: u64,
     pub repeats: u64,
@@ -66,6 +67,7 @@ pub struct Stats {
     pub rebuffering: bool,
     #[serde(skip)]
     pub mute_applied: bool,
+    pub mute_revision: u32,
     pub pro_audio: bool,
 }
 
@@ -103,6 +105,7 @@ struct Bridge {
     head: usize,
     len: usize,
     phase: f64,
+    interpolation: crate::interpolate::Interpolator,
     correction: f64,
     base: usize,
     target: usize,
@@ -136,6 +139,7 @@ impl Bridge {
             head: 0,
             len: 0,
             phase: 0.0,
+            interpolation: crate::interpolate::Interpolator::new(),
             correction: 0.0,
             base,
             target: base,
@@ -166,6 +170,7 @@ impl Bridge {
         self.anchor = self.previous;
         self.fading = FADE;
         self.phase = 0.0;
+        self.interpolation.reset();
         self.correction = 0.0;
     }
 
@@ -184,6 +189,23 @@ impl Bridge {
             // everything still in flight at the transition before re-priming.
             self.flush_dsp = crate::dsp::FLUSH;
         }
+    }
+
+    // State and sequence travel in one atomic word. A rapid mute and unmute
+    // may be coalesced by either pipe or callback. In that case invalidate
+    // the buffered speech even though the final switch position is identical.
+    fn observe_mute(&mut self, state: u64) -> bool {
+        let on = state & 1 != 0;
+        let revision = (state >> 1) as u32;
+        if revision == self.stats.mute_revision && on == self.muted {
+            return false;
+        }
+        self.stats.mute_revision = revision;
+        if !on && !self.muted {
+            self.mute(true);
+        }
+        self.mute(on);
+        true
     }
 
     fn increase_target(&mut self) {
@@ -292,12 +314,17 @@ impl Bridge {
         }
         let mut y = 0.0;
         if !self.filling {
-            let a = self.data[self.head];
-            let b = self.data[(self.head + 1) % CAPACITY];
-            y = a + (b - a) * self.phase as f32;
+            y = self
+                .interpolation
+                .sample(&self.data, self.head, self.len, self.phase);
+            if y.abs() > 1.0 {
+                self.stats.resample_clips += 1;
+                y = y.clamp(-1., 1.);
+            }
             self.phase += 1.0 + self.correction;
             let advance = self.phase as usize;
             self.phase -= advance as f64;
+            self.interpolation.advanced(advance);
             self.discard(advance);
         }
         if self.fading != 0 {
@@ -729,7 +756,7 @@ pub fn run<const TIMING_ONLY: bool>(
     output: &str,
     route: &str,
     stop: &AtomicBool,
-    muted: &AtomicBool,
+    muted: &AtomicU64,
     mut process: impl FnMut(&[f32], &mut dyn FnMut(&crate::dsp::Frame)),
     mut report: impl FnMut(Stats),
 ) -> Result<(), String> {
@@ -760,7 +787,7 @@ pub fn run<const TIMING_ONLY: bool>(
     let mut bridge = Bridge::new(microphone.period, speaker.period);
     bridge.timing_only = TIMING_ONLY;
     bridge.stats.buffer_ms = ms(speaker.size);
-    bridge.mute(muted.load(Ordering::Acquire));
+    bridge.observe_mute(muted.load(Ordering::Acquire));
     let mut task = 0;
     let priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
         .ok()
@@ -789,6 +816,7 @@ pub fn run<const TIMING_ONLY: bool>(
     let mut last_report = last_capture;
     let mut discard_capture = bridge.muted;
     let period_time = Duration::from_secs_f64(speaker.period as f64 / RATE as f64);
+    let mut reported = bridge.stats.mute_revision;
     report(bridge.status(goal));
 
     while !stop.load(Ordering::Acquire) {
@@ -800,9 +828,7 @@ pub fn run<const TIMING_ONLY: bool>(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        discard_capture |= bridge.muted;
-        bridge.mute(muted.load(Ordering::Acquire));
-        discard_capture |= bridge.muted;
+        discard_capture |= bridge.observe_mute(muted.load(Ordering::Acquire));
         if event != WAIT_TIMEOUT {
             // A coalesced event can represent several packets. Drain a bounded
             // batch, yielding regularly to the render deadline and stop flag.
@@ -827,8 +853,8 @@ pub fn run<const TIMING_ONLY: bool>(
                         break;
                     }
                     process(chunk, &mut |out| {
-                        bridge.mute(muted.load(Ordering::Acquire));
-                        if !silent && !stop.load(Ordering::Acquire) {
+                        discard_capture |= bridge.observe_mute(muted.load(Ordering::Acquire));
+                        if !silent && !discard_capture && !stop.load(Ordering::Acquire) {
                             bridge.enqueue(out);
                         }
                     });
@@ -842,7 +868,7 @@ pub fn run<const TIMING_ONLY: bool>(
             break;
         }
         let padding = unsafe { speaker.client.GetCurrentPadding() }.map_err(os_error)? as usize;
-        bridge.mute(muted.load(Ordering::Acquire));
+        discard_capture |= bridge.observe_mute(muted.load(Ordering::Acquire));
         let available = bridge.refill(goal, padding, speaker.period);
         let mut queued = padding;
         if available > 0 {
@@ -867,10 +893,19 @@ pub fn run<const TIMING_ONLY: bool>(
         if last_render.elapsed() > STALL {
             return Err("CABLE Input stopped accepting audio.".into());
         }
-        if last_report.elapsed() >= Duration::from_millis(250) {
+        if reported != bridge.stats.mute_revision
+            || last_report.elapsed() >= Duration::from_millis(250)
+        {
+            reported = bridge.stats.mute_revision;
             report(bridge.status(queued));
             last_report = Instant::now();
         }
+    }
+    // A stop can arrive between periodic reports. Capture the last counters
+    // before the intentional fade, without including shutdown in timing tests.
+    if !TIMING_ONLY {
+        let queued = unsafe { speaker.client.GetCurrentPadding() }.unwrap_or(0) as usize;
+        report(bridge.status(queued));
     }
     unsafe {
         let _ = microphone.client.Stop();
@@ -914,6 +949,28 @@ mod tests {
         for (name, expected) in [("in1", 0.25), ("in2", 0.75), ("mix", 0.5)] {
             assert_eq!(Route::parse(name, 2).unwrap().mono(&pair), expected);
         }
+    }
+
+    #[test]
+    fn fast_mute_unmute_invalidates_old_voice_once() {
+        let mut b = Bridge::new(480, 480);
+        b.enqueue(&[0.7; 1440]);
+        b.output(&mut [0.; 480], 1);
+        assert_eq!(b.len, 960);
+        assert!(b.observe_mute(2 << 1));
+        assert!(b.filling && !b.muted);
+        assert_eq!(b.len, 0);
+        assert_eq!(b.status(0).mute_revision, 2);
+        b.enqueue(&[-0.6; crate::dsp::FLUSH]);
+        assert_eq!(b.len, 0);
+        b.enqueue(&[0.1; 1440]);
+        assert!(!b.observe_mute(2 << 1));
+        assert_eq!(b.len, 1440);
+        assert!(b.observe_mute((3 << 1) | 1));
+        assert!(b.status(0).mute_applied);
+        assert_eq!(b.len, 0);
+        assert!(b.observe_mute(4 << 1));
+        assert!(!b.status(0).mute_applied);
     }
 
     #[test]
@@ -1078,6 +1135,41 @@ mod tests {
             assert_eq!(b.stats.underruns, 0, "{input}/{output}");
             assert_eq!(b.stats.overruns, 0);
             assert!(!b.filling);
+        }
+    }
+
+    #[test]
+    #[ignore = "long session simulation, run in the release suite"]
+    fn long_session_callback_jitter() {
+        // 30 simulated minutes total. Delay individual capture or render
+        // events, coalesce writes and reverse clock skew halfway through.
+        for drift in [0.00035, -0.0007, 0.00008] {
+            let mut b = Bridge::new(480, 480);
+            let mut pending = 0.0;
+            let goal = 1056;
+            let mut queued = goal;
+            let mut out = [0.; 1056];
+            for tick in 0..60000 {
+                pending += 480. * (1. + if tick < 30000 { drift } else { -drift });
+                if tick % 187 != 179 {
+                    while pending >= 480. {
+                        b.enqueue(&[0.23; 480]);
+                        pending -= 480.;
+                    }
+                }
+                assert!(queued >= 480, "Starved at {tick}, drift {drift}");
+                queued -= 480;
+                if tick % 277 != 193 {
+                    let n = b.refill(goal, queued, 480);
+                    if n > 0 {
+                        b.output(&mut out[..n], 1);
+                        queued += n;
+                    }
+                }
+            }
+            assert_eq!(b.stats.underruns, 0, "drift {drift}");
+            assert_eq!(b.stats.overruns, 0);
+            assert!(b.len < b.base + 960);
         }
     }
 

@@ -1,8 +1,9 @@
-//! Mic Control live worker. Never opens a device without an explicit --live
-//! launch and a complete endpoint-pinned start command. EOF ends the session.
+//! Audio endpoints open only for an explicit, pinned live session or silent
+//! clock check. EOF on the live control pipe ends the session.
 mod diagnostics;
 mod dsp;
 mod gate;
+mod interpolate;
 mod perf;
 mod stream;
 mod transport;
@@ -15,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -60,6 +61,8 @@ enum Command {
     },
     Mute {
         muted: bool,
+        #[serde(default)]
+        revision: u32,
     },
     Stop,
     Ping,
@@ -82,7 +85,7 @@ struct Status {
 #[derive(Default)]
 struct Signals {
     stop: AtomicBool,
-    muted: AtomicBool,
+    muted: AtomicU64,
     bus: Arc<Handoff>,
     beat: AtomicBool,
     // Only command parsing and plugin preparation touch this mutex.
@@ -144,7 +147,7 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
         return Err("Start the engine first".into());
     };
     let shared = Arc::new(Signals::default());
-    shared.muted.store(muted, Ordering::Release);
+    shared.muted.store(u64::from(muted), Ordering::Release);
     let control = shared.clone();
     // Immediate mute and fail-closed shutdown, even when building a new graph.
     thread::spawn(move || {
@@ -155,7 +158,10 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
             };
             match cmd {
                 Command::Stop | Command::Start { .. } => break,
-                Command::Mute { muted } => control.muted.store(muted, Ordering::Release),
+                Command::Mute { muted, revision } => control.muted.store(
+                    (u64::from(revision) << 1) | u64::from(muted),
+                    Ordering::Release,
+                ),
                 Command::Update { serial, graph } => {
                     if let Ok(mut pending) = control.pending.lock() {
                         *pending = Some((serial, graph));
@@ -188,9 +194,10 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
             pending.set(engine.pending());
             latest.set(engine.status());
         };
+        let final_status = Cell::new(None);
         let report = |stats: transport::Stats| {
             let (serial, gate_db, dsp_invalid, dsp_clipped) = latest.get();
-            let _ = audio.status.put(Status {
+            let status = Status {
                 stats,
                 serial,
                 perf: perf.borrow().snapshot(),
@@ -200,10 +207,16 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
                 dsp_clipped,
                 latency_ms: LATENCY as f64 / 48.,
                 muted: stats.mute_applied,
-            });
+            };
+            if audio.stop.load(Ordering::Acquire) {
+                final_status.set(Some(status));
+            } else {
+                let _ = audio.status.put(status);
+            }
         };
         let result = if simulate {
             let mut tick = 0;
+            let mut prev = 0;
             while !audio.stop.load(Ordering::Acquire) {
                 let mut block = [0_f32; 480];
                 for x in &mut block {
@@ -211,14 +224,23 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
                     tick = (tick + 1) % 48000;
                 }
                 process(&block, &mut |_| {});
-                if tick % 4800 == 0 {
+                let state = audio.muted.load(Ordering::Acquire);
+                if tick % 4800 == 0 || state != prev {
+                    prev = state;
                     report(transport::Stats {
-                        mute_applied: audio.muted.load(Ordering::Acquire),
+                        mute_applied: state & 1 != 0,
+                        mute_revision: (state >> 1) as u32,
                         ..Default::default()
                     });
                 }
                 thread::sleep(Duration::from_millis(10));
             }
+            let state = audio.muted.load(Ordering::Acquire);
+            report(transport::Stats {
+                mute_applied: state & 1 != 0,
+                mute_revision: (state >> 1) as u32,
+                ..Default::default()
+            });
             Ok(())
         } else {
             transport::run::<false>(
@@ -232,7 +254,7 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
             )
         };
         // Unload VST instances on their owning control thread after the streams close.
-        (result, engine)
+        (result, engine, final_status.get())
     });
     let mut rejected: Option<(u64, String)> = None;
     let mut heartbeat = Instant::now();
@@ -273,7 +295,12 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
         }
     }
     shared.stop.store(true, Ordering::Release);
-    let (outcome, engine) = worker.join().map_err(|_| "The audio worker stopped")?;
+    let (outcome, engine, last) = worker.join().map_err(|_| "The audio worker stopped")?;
+    if let Some(status) = last.or_else(|| shared.status.take()) {
+        let mut message = serde_json::to_value(status).unwrap_or_default();
+        message["ended"] = true.into();
+        let _ = writeln!(io::stdout().lock(), "{message}");
+    }
     drop(engine);
     if let Some(e) = issue {
         return Err(e);
@@ -293,7 +320,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1.1");
+            println!("Mic Control Rust Live 1.2");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),
