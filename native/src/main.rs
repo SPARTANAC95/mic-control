@@ -3,6 +3,7 @@
 mod adaptive;
 mod diagnostics;
 mod dsp;
+mod focus;
 mod gate;
 mod interpolate;
 mod perf;
@@ -321,7 +322,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1.5");
+            println!("Mic Control Rust Live 1.6");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),

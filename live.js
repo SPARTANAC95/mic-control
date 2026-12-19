@@ -70,7 +70,7 @@ const LiveEngine = (() => {
     try {
       const next=await api('/api/live/status',undefined,1450);
       if (!fresh()) return;
-      if (!next?.active || !next.pulse || next.protected!==prior.protected || next.adaptive!==prior.adaptive || next.distance!==prior.distance ||
+      if (!next?.active || !next.pulse || next.protected!==prior.protected || next.adaptive!==prior.adaptive || next.distance!==prior.distance || next.focus!==prior.focus ||
           typeof next.desiredMute==='boolean' && next.desiredMute!==cur.mute) {
         await ping();
       } else onPing(next);
@@ -253,6 +253,8 @@ const LiveEngine = (() => {
     $('#liveProtect').onclick = () => change({protected:!state.live.protected});
     $('#profileStandard').onclick = () => { if (state.live.adaptive) change({adaptive:false}); };
     $('#profileAdaptive').onclick = () => { if (!state.live.adaptive) change({adaptive:true}); };
+    $('#liveFocus').onclick = () => change({focus:!state.live.focus});
+    $('#focusCompare').onclick = () => VoiceLab.open('focus');
     $('#liveDistance').onclick = () => change({distance:!state.live.distance});
     $('#compareProfiles').onclick = () => VoiceLab.open(true);
     $('#liveSmartGate').onclick = () => change({smartGate:!state.live.smartGate});
@@ -289,7 +291,7 @@ const LiveEngine = (() => {
     updateStrip(next);
     confirmMute();
     CablePreview.sync(state);
-    if (!prior || prior.active !== next.active || prior.protected !== next.protected || prior.adaptive !== next.adaptive || prior.distance !== next.distance) syncAll();
+    if (!prior || prior.active !== next.active || prior.protected !== next.protected || prior.adaptive !== next.adaptive || prior.distance !== next.distance || prior.focus !== next.focus) syncAll();
     else if (prior.running !== next.running || prior.pending !== next.pending || prior.mutePending !== next.mutePending ||
         prior.error !== next.error || prior.status?.rebuffering !== next.status?.rebuffering) renderStatus();
     else {
@@ -569,7 +571,8 @@ const LiveEngine = (() => {
     const apo = micConnected();
     const sound = l.protected ? state.applied : cur;
     const raw = !sound.enabled || bypass || state.voiceMeasuring;
-    const engine = active ? (l.adaptive ? 'Rust Live \u00b7 Adaptive' : 'Rust Live') : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
+    const focusActive=l.adaptive && l.focus && sound.denoise?.on && !raw && !l.error && !pending;
+    const engine = active ? (focusActive ? 'Rust Live \u00b7 Neural Focus' : l.adaptive ? 'Rust Live \u00b7 Adaptive' : 'Rust Live') : apo ? 'Equalizer APO' : state.apo.detached ? 'Disconnected' : 'Check setup';
     const detail = active && (!l.running || l.pulse?.link==='stale') ? ' · '+s.label : active && l.mutePending ? ' · '+s.label :
       (active || apo) ? cur.mute ? ' · Muted' : raw ? ' · Bypassed' : '' : '';
     set($('#liveOutput'), engine + detail);
@@ -587,6 +590,14 @@ const LiveEngine = (() => {
       'Hold edits until Apply and pause automatic reloads on either engine.'));
     const profileLock = lock || (!l.available ? 'Rust Live is unavailable.' :
       active && l.protected ? 'Turn off protected mode to switch profiles while live.' : '');
+    $('#focusRow').hidden = !l.adaptive;
+    const focusReady = cur.enabled && cur.denoise?.on;
+    $('#liveFocus').disabled = !!profileLock || (!focusReady && !l.focus);
+    $('#focusCompare').disabled = pending || !focusReady || !l.available;
+    $('#liveFocus').setAttribute('aria-checked', String(!!l.focus));
+    set($('#focusHint'), profileLock || (!focusReady ?
+      (l.focus?'Paused. ':'')+'Enable effects and noise suppression on the Mic page to use Neural Focus.' :
+      'Reduces leftover background noise and helps quiet speech. Compare it on your voice before using it in a call.'));
     $('#distanceRow').hidden = !l.adaptive;
     $('#liveDistance').disabled = !!profileLock || !cur.enabled || !cur.comp?.on;
     $('#liveDistance').setAttribute('aria-checked', String(!!l.distance));

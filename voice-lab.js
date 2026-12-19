@@ -6,7 +6,7 @@ const VoiceLab=(()=>{
   let active=null;
   const waitText='Stay quiet for three seconds. Then speak at your usual distance, ending with a louder phrase.';
   const passage='Brate, je l’ me čuješ kako treba? Evo, pričam kao i svako veče kad smo na Discordu. Sad ću malo tiše, čisto da vidiš čuje li se svaka riječ. Čekaj, stani! S lijeve strane su, iza zida!';
-  const labels={original:'Original',current:'Current',variant:'Adaptive',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
+  const labels={original:'Original',current:'Current',variant:'Adaptive',focus:'Neural Focus',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
   const names=Object.keys(labels);
   const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
   const db=x=>x>0?fmt(20*Math.log10(x))+' dBFS':'−∞ dBFS';
@@ -84,8 +84,8 @@ const VoiceLab=(()=>{
             <p>WAV recommended. The first 20 seconds are used. Without room tone, you can compare sounds but calibration stays off.</p>
             <hr>
             <h4>What you'll hear</h4>
-            <label class="vl-label" id="vlNativeRow"><input id="vlNative" type="checkbox">Compare Standard and Adaptive in Rust Live</label>
-            <p>Original input, your current mic settings, Studio Classic, any saved preset and a mono Opus voice chat simulation.</p>
+            <label class="vl-label" id="vlNativeRow"><input id="vlNative" type="checkbox">Compare Rust Live profiles</label>
+            <p>Compare your mic settings with Studio Classic, saved presets and a mono Opus simulation. Rust Live includes Neural Focus when noise suppression is on.</p>
             <p>Use headphones. The comparison cannot reproduce Discord filters, network loss or another listener’s setup.</p>
           </div>
           <div id="vlResults" hidden>
@@ -122,11 +122,22 @@ const VoiceLab=(()=>{
     const detached=!!state.apo.detached;
     hide('NativeRow',!state.live?.available);
     const adaptive=!!state.live?.adaptive, smartGate=adaptive || !!state.live?.smartGate;
-    el('Native').checked=!!state.live?.available && (compareProfiles===true || !!state.live?.active || adaptive);
+    const focusEnabled=adaptive && !!state.live?.focus;
+    const focusPair=compareProfiles==='focus' || (focusEnabled && compareProfiles!==true);
+    el('Native').checked=!!state.live?.available && (compareProfiles===true || compareProfiles==='focus' || !!state.live?.active || adaptive);
     const compareBoth=()=>el('Native').checked && settings.enabled;
-    const isAdaptive=id=>id==='variant'?!adaptive:adaptive;
-    const soundLabel=id=>compareBoth() && (id==='current'||id==='variant') ?
-      (isAdaptive(id)?'Adaptive':'Standard') : labels[id];
+    const compareFocus=()=>compareBoth() && settings.denoise?.on;
+    const profileIds=['current','variant','focus'];
+    // Keep the current slot tied to the actual profile for calibration and Opus.
+    function renderer(id,profile=settings) {
+      if(!el('Native').checked)return 'current';
+      if(id==='variant')return adaptive?'standard':'adaptive';
+      if(id==='focus')return focusEnabled?'adaptive':'focus';
+      if(!adaptive)return 'standard';
+      return focusEnabled && profile.enabled && profile.denoise?.on?'focus':'adaptive';
+    }
+    const titles={standard:'Standard',adaptive:'Adaptive',focus:'Neural Focus'};
+    const soundLabel=id=>compareBoth() && profileIds.includes(id) ? titles[renderer(id)] : labels[id];
     if(state.live?.protected) {
       el('Preview').textContent='Stage changes';
       el('PreviewHelp').textContent='Protected mode keeps your applied sound live until you choose Apply.';
@@ -465,14 +476,14 @@ const VoiceLab=(()=>{
       const visibleList=names.filter(id=>tracks.has(id));
       for (const id of names) {
         const btn=trackBtn(id), item=tracks.get(id);
-        btn.hidden=id==='variant' && !compareBoth();
+        btn.hidden=(id==='variant' && !compareBoth()) || (id==='focus' && !compareFocus());
         $('b',btn).textContent=soundLabel(id);
         btn.disabled=!item;
         btn.setAttribute('aria-pressed',String(id===selected));
         const sub=jobs.has(id)?'Rendering…':errors.has(id)?'Unavailable':item?item.name:id==='tuned'?'Choose changes':'Waiting';
         $('small',btn).textContent=sub;btn.title=errors.get(id)||sub;
       }
-      const isProfile=compareBoth() && (selected==='current'||selected==='variant');
+      const isProfile=compareBoth() && profileIds.includes(selected);
       el('Caption').textContent=blind?'Blind comparison':isProfile ?
         soundLabel(selected)+' \u00b7 '+track.name : (track?.name||soundLabel(selected));
       hide('Normal',!!blind);hide('Hidden',!blind);
@@ -503,8 +514,13 @@ const VoiceLab=(()=>{
       el('BlindSetup').hidden=!el('BlindSetup').hidden;
       if(!el('BlindSetup').hidden){el('A').replaceChildren();el('B').replaceChildren();}
       display();
-      if(!el('BlindSetup').hidden && tracks.has('current') && tracks.has('variant')) {
-        el('A').value='current';el('B').value='variant';
+      if(!el('BlindSetup').hidden && compareBoth()) {
+        const pair=focusPair && compareFocus() ?
+          ['adaptive','focus'].map(name=>profileIds.find(id=>renderer(id)===name)) :
+          ['current','variant'];
+        if(pair.every(id=>tracks.has(id))){
+          el('A').value=pair[0];el('B').value=pair[1];
+        }
       }
     };
     el('Shuffle').onclick=()=>{
@@ -554,7 +570,7 @@ const VoiceLab=(()=>{
       const request={method:'POST',body:take,signal:deadline,
         headers:{'Content-Type':'application/octet-stream','X-Mic-Control':'1','X-Voice-Settings':b64(profile),
           'X-Mic-Engine':el('Native').checked?'rust':'standard',
-          'X-Mic-Profile':!el('Native').checked?'current':isAdaptive(id)?'adaptive':'standard'}};
+          'X-Mic-Profile':renderer(id,profile)}};
       // After closing a take the previous renderers can still own both slots.
       // A 429 before the upload finishes can also appear as a connection reset.
       const delays=[200,450,900,1300,1500];
@@ -619,7 +635,7 @@ const VoiceLab=(()=>{
     el('Preset').onchange=()=>{hide('BlindSetup');custom(true);};
     el('Retry').onclick=()=>{
       for(const key of [...errors.keys()]) {
-        if(key==='current'||key==='variant')build(key,settings,currentName);
+        if(profileIds.includes(key))build(key,settings,currentName);
         if(key==='classic' && classic)build(key,presetSound(classic),'Studio Classic');
         if(key==='custom')custom();
         if(key==='opus')build(key,null,soundLabel('current')+' \u00b7 32 kbps');
@@ -735,7 +751,9 @@ const VoiceLab=(()=>{
       }).catch(e=>{if(!closed && version===mark)el('Advice').textContent=e.message;});
       else el('Advice').textContent='Comparison only. Record three quiet seconds before speaking to measure room noise and calibrate.';
       build('current',settings,settings.enabled?currentName:'Effects off');
+      if(compareFocus() && focusPair)build('focus',settings,currentName);
       if(compareBoth())build('variant',settings,currentName);
+      if(compareFocus() && !focusPair)build('focus',settings,currentName);
       if(classic)build('classic',presetSound(classic),'Studio Classic');
       else errors.set('classic','Studio Classic is unavailable.');
       custom();display();el('Play').focus({preventScroll:true});

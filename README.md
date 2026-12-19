@@ -67,7 +67,7 @@ The highlighted name follows the last matching preset you chose, even if several
 
 Rust Live is an optional Windows x64 engine. It runs the selected mic through the installed voice effects and sends mono audio to VB-Audio **CABLE Input**. Discord receives **CABLE Output**. Normal startup keeps your existing engine and saved mix. Rust Live never starts automatically on launch. **Settings → Rust Live** shows the selected microphone, its processing path and which input to choose in Discord. This is guidance. Mic Control cannot see Discord’s current selection.
 
-1. To audition it first, open **Voice Lab**, check **Compare Standard and Adaptive in Rust Live** and load a dry recording. This processes the take locally without changing the live route. The Opus track approximates voice chat.
+1. To audition it first, open **Voice Lab**, check **Compare Rust Live profiles** and load a dry recording. This processes the take locally without changing the live route. The Opus track approximates voice chat.
 2. Mute yourself in the call. Choose a 48 kHz microphone in Settings and use input 1, input 2 or a mono mix. With Guitar enabled, mute Guitar to use input 1. Turn off Monitor and any Soundboard mic feed. Clips alone can still play.
 3. Apply or revert pending edits. In **Settings → Equalizer APO** choose **Disconnect**. This removes Mic Control processing and mute from the physical input and disables Sound modes. Other applications can hear the physical mic.
 4. In **Settings → Rust Live** select **Start Rust Live**. Wait for a running status. In Discord select **CABLE Output** as the input device and use Mic Test before unmuting. The cable playback endpoint must be the standard VB-Audio CABLE Input at 48 kHz, mono or stereo.
@@ -77,7 +77,11 @@ Rust Live is an optional Windows x64 engine. It runs the selected mic through th
 
 **Distance assist** is an optional Adaptive control for changes in speaking level when you lean away or move closer. It requires Compressor. Start by speaking at your normal distance. It learns a reference from the first 1.2 seconds of qualifying speech, adjusts up to 4.5 dB before compression and learns again after eight seconds without qualifying speech. It estimates voice level and cannot measure physical distance. New processing chains start with a fresh reference. Standard ignores the switch.
 
-Use **Compare in Voice Lab** to audition both profiles on the same take without switching the live sound. Enable effects first. **Match levels** is on by default and **Blind test** preselects the pair. The voice chat simulation follows the selected Rust profile at the time you opened the lab. To test a different profile with Opus, switch profiles and reopen the lab.
+**Neural Focus** is an optional switch under Adaptive. Turn on effects and noise suppression on the Mic page first. Focus works alongside RNNoise to reduce residual noise and preserve softer speech. It uses existing audio buffers and runs locally. Its model was trained on synthetic sounds. It may still soften quiet syllables or leave keyboard taps audible. The switch starts off and is remembered separately from presets. Standard ignores it. Switching off noise suppression pauses Focus.
+
+Select **Compare** beside Neural Focus to try it without enabling it. Import a dry take with a few seconds of room noise, normal speech and a quiet line. **Blind test** selects Adaptive and Neural Focus when both are available. Listen for the ends of quiet words before deciding.
+
+Use **Compare in Voice Lab** to audition Rust profiles on the same take without switching the live sound. Enable effects first. **Match levels** is on by default and **Blind test** preselects the pair. The voice chat simulation follows the selected Rust profile at the time you opened the lab. To test a different profile with Opus, switch profiles and reopen the lab.
 
 **Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Leave it off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
 
@@ -360,6 +364,7 @@ The render check needs FFmpeg and installed plugins. Benchmarks exercise individ
 - Rebuild with `.\native\build.ps1` on a Windows x64 MSVC Rust toolchain with edition 2024 support. Add `-Offline` when Cargo dependencies are cached and `-WithPlugins` for all installed VST integration tests. Run `python tools/test_native_live.py` for the server, recovery and native process tests.
 
 - `voice-lab.js`, `voice-capture.js` and `voice-worker.js` manage the reference, audio-thread capture and worker-based analysis and Opus encoding. `voice-analysis.js` is dependency-free.
+- Rust Live embeds `native/src/focus.bin` at build time. Normal builds use the checked-in weights. For model development only, `python tools/train_focus.py` generates synthetic examples with NumPy and replaces the weights. Rebuild Rust Live and run the audio checks before using a new model.
 - `voice_render.py` runs the installed VSTs in an isolated, timeout-bounded child process. The standard system route uses Equalizer APO. Rust Live has its own VST host. The optional Windows x64 Rust library `voice/bin/VoiceCore.dll` accelerates gain and EQ in offline comparisons. Without it the renderer uses Python. Rebuild with `.\voice\build.ps1` using the x64 Windows MSVC Rust toolchain with edition 2024 support. No external crates are needed.
 
 - `server.py`: the engine (local web server on port 47820, writes Equalizer APO's config, runs the monitor and tray)

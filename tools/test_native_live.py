@@ -203,6 +203,35 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.launch.call_args.args[:3], ("usb", "cable", "in1"))
         self.assertTrue(self.launch.call_args.args[-1])
 
+    def test_focus_is_optional_and_cannot_enable_processing_on_its_own(self):
+        with self.assertRaisesRegex(ValueError, "Adaptive"):
+            self.change(focus=True)
+        self.change(adaptive=True)
+        with self.assertRaisesRegex(ValueError, "noise suppression"):
+            self.change(focus=True)
+        self.assertNotIn("focus", self.e.live.settings())
+        for s in (self.e.current, self.e.applied):
+            s["denoise"]["on"] = True
+        with patch.object(self.e.lib, "usable", return_value=True):
+            self.assertTrue(self.change(focus=True)["focus"])
+            self.assertTrue(live.Engine(json.loads(server.STATE_FILE.read_bytes())["live"]).focus)
+            self.assertFalse(self.e.live.active)
+            normal = live.graph(self.e.current, self.e.lib)
+            self.assertEqual(normal, live.graph(self.e.current, self.e.lib, focus=True))
+            cfg = live.graph(self.e.current, self.e.lib, adaptive=True, focus=True)
+            self.assertTrue(any(x.get("focus") and x["params"] for x in cfg["stages"]))
+            self.assertFalse(live.graph(dict(self.e.current, enabled=False), self.e.lib,
+                                        adaptive=True, focus=True)["stages"])
+            off = live.graph(dict(self.e.current, denoise={"on": False}), self.e.lib, adaptive=True, focus=True)
+            self.assertFalse(any(x.get("focus") for x in off["stages"]))
+            self.change(protected=True)
+            self.start()
+            with self.assertRaisesRegex(ValueError, "protected"):
+                self.change(focus=False)
+        self.e.lib.disabled.add("rnnoise")
+        with self.assertRaisesRegex(ValueError, "Noise suppression"):
+            live.graph(self.e.current, self.e.lib, adaptive=True, focus=True)
+
     def test_invalid_controls_and_drafts_cannot_start(self):
         for body in ({}, {"start": 1}, {"foo": True}, {"protected": True, "start": True}, {"start": True}):
             with self.assertRaises(ValueError):

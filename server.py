@@ -1519,7 +1519,7 @@ class MicControl:
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
                 "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached}
-        if self.live.protected or self.live.smart or self.live.adaptive or self.live.distance:
+        if self.live.protected or self.live.smart or self.live.adaptive or self.live.distance or self.live.focus:
             data["live"] = self.live.settings()
         keep_history()
         text = json.dumps(data, indent=1)
@@ -1680,7 +1680,7 @@ class MicControl:
         return format(hash((self._generation, self._environment, self.notice, self.update_problem,
                             self.error, self.mic_connected(), self.bypass, bool(self.voice_hold), self.held, self.sound, self.sound_crash,
                             self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
-                            self.live.active, self.live.protected, self.live.smart, self.live.adaptive, self.live.distance,
+                            self.live.active, self.live.protected, self.live.smart, self.live.adaptive, self.live.distance, self.live.focus,
                             self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
                             tray.alive(), tray.gave_up, self.monitor.on, self.monitor.output_generation)), "x")
 
@@ -1812,7 +1812,7 @@ class MicControl:
                 if self.live.active:
                     if new["route"] != self.current["route"]:
                         raise ValueError("Stop Rust Live before switching inputs.")
-                    live_engine.graph(new, self.lib, self.live.smart, self.live.adaptive, self.live.distance)
+                    live_engine.graph(new, self.lib, self.live.smart, self.live.adaptive, self.live.distance, self.live.focus)
                 if new != self.current:
                     self._generation += 1
                 ended_voice = self.release_voice(write=False)
@@ -2282,11 +2282,18 @@ class Handler(BaseHTTPRequestHandler):
                 smart = native and getattr(getattr(app, "live", None), "smart", False)
                 distance = native and getattr(getattr(app, "live", None), "distance", False)
                 profile = self.headers.get("X-Mic-Profile", "current")
-                if profile not in ("current", "standard", "adaptive") or len(self.headers.get_all("X-Mic-Profile", [])) > 1:
+                if profile not in ("current", "standard", "adaptive", "focus") or len(self.headers.get_all("X-Mic-Profile", [])) > 1:
                     raise ValueError("Invalid Rust Live profile.")
                 if not native and profile != "current":
                     raise ValueError("Voice profiles require Rust Live.")
-                adaptive = getattr(getattr(app, "live", None), "adaptive", False) if profile == "current" else profile == "adaptive"
+                if profile == "current":
+                    adaptive = native and getattr(getattr(app, "live", None), "adaptive", False)
+                    focus = adaptive and getattr(app.live, "focus", False)
+                else:
+                    adaptive = profile in ("adaptive", "focus")
+                    focus = profile == "focus"
+                    if focus and not (settings["enabled"] and settings["denoise"]["on"]):
+                        raise ValueError("Enable noise suppression to preview Neural Focus.")
             finally:
                 app.lock.release()
 
@@ -2296,7 +2303,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if native:
                         result["audio"], result["warnings"] = live_engine.preview(
-                            samples, settings, disabled, smart, adaptive=adaptive, distance=distance)
+                            samples, settings, disabled, smart, adaptive=adaptive, distance=distance, focus=focus)
                     else:
                         import voice_render
                         result["audio"], result["warnings"] = voice_render.render(samples, settings, disabled, rate=rate)

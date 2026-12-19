@@ -75,6 +75,7 @@ pub struct Cleanup {
     // RNNoise buffers two complete frames. Use aligned dry samples, never
     // a mixture of the current frame and a delayed copy of the voice.
     denoiser: Option<Box<Plugin>>,
+    focus: Option<Box<crate::focus::Focus>>,
     history: [Frame; 2],
     cursor: usize,
     floor: f32,
@@ -86,9 +87,10 @@ pub struct Cleanup {
 }
 
 impl Cleanup {
-    pub fn new(denoiser: Option<Box<Plugin>>) -> Self {
+    pub fn new(denoiser: Option<Box<Plugin>>, focus: bool) -> Self {
         Self {
             denoiser,
+            focus: focus.then(|| Box::new(crate::focus::Focus::new())),
             history: [[0.; BLOCK]; 2],
             cursor: 0,
             floor: -70.,
@@ -114,6 +116,9 @@ impl Cleanup {
             }
         }
         self.shape(&dry, block, self.denoiser.is_some());
+        if let Some(focus) = &mut self.focus {
+            focus.process(&dry, &self.history[self.cursor], block);
+        }
         invalid
     }
 
@@ -338,7 +343,7 @@ mod tests {
     }
     #[test]
     fn rejects_silence_without_leaking_dry_samples() {
-        let mut cleaner = Cleanup::new(None);
+        let mut cleaner = Cleanup::new(None, false);
         for _ in 0..30 {
             let mut strong = [0.2; BLOCK];
             cleaner.shape(&[0.2; BLOCK], &mut strong, true);
@@ -366,7 +371,7 @@ mod tests {
     #[test]
     fn breath_attenuation_spares_bright_fricatives_and_vowels() {
         for (freq, min, max) in [(220., 0.99, 1.01), (2400., 0.58, 0.69), (7600., 0.99, 1.01)] {
-            let mut cleaner = Cleanup::new(None);
+            let mut cleaner = Cleanup::new(None, false);
             let dry = std::array::from_fn(|i| {
                 (i as f32 * std::f32::consts::TAU * freq / 48000.).sin() * 0.001
             });

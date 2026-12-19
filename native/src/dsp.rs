@@ -30,6 +30,8 @@ pub struct Spec {
 pub enum StageSpec {
     Repair,
     Cleanup {
+        #[serde(default)]
+        focus: bool,
         params: Option<Vec<(usize, f32)>>,
     },
     Distance,
@@ -150,7 +152,7 @@ impl Spec {
                     delay += LOOK;
                     Stage::Repair(Repair::default())
                 }
-                StageSpec::Cleanup { params } => {
+                StageSpec::Cleanup { params, focus } => {
                     let denoiser = if let Some(values) = params {
                         let effect = Plugin::open_indexed(&dir.join("rnnoise-mono.dll"), &values)?;
                         if effect.latency() != 2 * BLOCK {
@@ -161,7 +163,10 @@ impl Spec {
                     } else {
                         None
                     };
-                    Stage::Cleanup(Box::new(Cleanup::new(denoiser)))
+                    if focus && denoiser.is_none() {
+                        return Err("Neural Focus requires noise suppression".into());
+                    }
+                    Stage::Cleanup(Box::new(Cleanup::new(denoiser, focus)))
                 }
                 StageSpec::Distance => Stage::Distance(Distance::default()),
                 StageSpec::Leveler => Stage::Leveler(Leveler::default()),

@@ -20,7 +20,7 @@ LABEL = "CABLE Input (VB-Audio Virtual Cable)"
 LATENCY = 32.0  # 1536 frames. The partial input packet is measured separately.
 
 
-def graph(settings, lib, smart=False, adaptive=False, distance=False):
+def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=False):
     """Build a new immutable native graph. Paths never come from the client."""
     s = chain.sanitize(settings, lib)
     if not s["enabled"]:
@@ -56,7 +56,10 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False):
     if adaptive:
         # Use the same validated RNNoise controls, inside the aligned wet/dry stage.
         params = stages.pop()["params"] if s["denoise"]["on"] else None
-        stages.append(dict(kind="cleanup", params=params))
+        cleanup = dict(kind="cleanup", params=params)
+        if focus and params is not None:
+            cleanup["focus"] = True
+        stages.append(cleanup)
     g = s["gate"]
     if g["on"]:
         if smart or adaptive:
@@ -99,11 +102,11 @@ def encode(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
 
 
-def preview(samples, settings, disabled, smart=False, adaptive=False, distance=False):
+def preview(samples, settings, disabled, smart=False, adaptive=False, distance=False, focus=False):
     """Exercise the complete Rust block stream without opening either device."""
     lib = chain.Library()
     lib.disabled = set(disabled)
-    packet = encode(graph(settings, lib, smart, adaptive, distance))
+    packet = encode(graph(settings, lib, smart, adaptive, distance, focus))
     if len(samples) % 4 or not 19200 * 4 <= len(samples) <= 22 * 48000 * 4:
         raise ValueError("The audio length is outside Voice Lab limits.")
     try:
@@ -477,7 +480,7 @@ class Checks:
                 if not target or target.get("rate") != 48000 or target.get("channels") not in (1, 2):
                     raise ValueError("Choose a single 48 kHz mono or stereo VB-Audio CABLE Input.")
                 command = [str(EXE), "--check-io", "8", source["id"], target["id"]]
-            data = encode(graph(app.applied, app.lib, app.live.smart, app.live.adaptive, app.live.distance))
+            data = encode(graph(app.applied, app.lib, app.live.smart, app.live.adaptive, app.live.distance, app.live.focus))
         else:
             if not settings_path.is_file():
                 raise ValueError("Save a sound before comparing the renderers.")
@@ -543,6 +546,7 @@ class Engine:
         self.smart = saved.get("smartGate") is True
         self.adaptive = saved.get("adaptive") is True
         self.distance = saved.get("distance") is True
+        self.focus = saved.get("focus") is True
         self.last_tick = None
         self.available = EXE.is_file()
         self.checks = Checks()
@@ -563,6 +567,8 @@ class Engine:
             settings["adaptive"] = True
         if self.distance:
             settings["distance"] = True
+        if self.focus:
+            settings["focus"] = True
         return settings
 
     def public(self, app):
@@ -575,7 +581,8 @@ class Engine:
         pulse = w.pulse.public(status, now, now - w.last, muting) if w and isinstance(w.pulse, Pulse) else {}
         rejected = self.rejection()
         return {"pulse": pulse, "game": self.game.public(), "desiredMute": app.current["mute"], "reconnectSec": waiting,
-                **self.settings(), "adaptive": self.adaptive, "distance": self.distance, "active": self.active, "available": self.available, "running": running,
+                **self.settings(), "adaptive": self.adaptive, "distance": self.distance, "focus": self.focus,
+                "active": self.active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
                                         or muting)),
                 "mutePending": muting,
@@ -622,7 +629,7 @@ class Engine:
         self.error = reason
 
     def _launch(self, app):
-        config = graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance)
+        config = graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance, self.focus)
         self.worker = Worker(*self.request, config, app.current["mute"])
         self.worker.observe = self.game.observe
         self.last_tick = time.monotonic()
@@ -666,6 +673,13 @@ class Engine:
         if "start" in body:
             self.start(app)
             return
+        if "focus" in body:
+            if not self.adaptive or not self.available:
+                raise ValueError("Neural Focus requires Adaptive voice.")
+            if self.active and self.protected:
+                raise ValueError("Turn off protected mode before changing Neural Focus.")
+            if body["focus"] and not (app.applied["enabled"] and app.applied["denoise"]["on"]):
+                raise ValueError("Enable effects and noise suppression before using Neural Focus.")
         if "distance" in body:
             if not self.adaptive or not self.available:
                 raise ValueError("Distance assist requires Adaptive voice.")
@@ -680,14 +694,15 @@ class Engine:
             raise ValueError("Adaptive voice already uses Smart gate when the gate is enabled.")
         if "smartGate" in body and self.active and self.protected:
             raise ValueError("Turn off protected mode before changing the live gate.")
-        attr = {"protected": "protected", "smartGate": "smart", "adaptive": "adaptive", "distance": "distance"}.get(next(iter(body)))
+        attr = {"protected": "protected", "smartGate": "smart", "adaptive": "adaptive", "distance": "distance",
+                "focus": "focus"}.get(next(iter(body)))
         if not attr:
             raise ValueError("Unknown live control.")
         prev = getattr(self, attr)
         setattr(self, attr, next(iter(body.values())))
         try:
-            if self.active or ("adaptive" in body and self.adaptive):
-                graph(app.applied, app.lib, self.smart, self.adaptive, self.distance)
+            if self.active or body.get("adaptive") or body.get("focus"):
+                graph(app.applied, app.lib, self.smart, self.adaptive, self.distance, self.focus)
             app.save()
         except Exception:
             setattr(self, attr, prev)
@@ -701,7 +716,7 @@ class Engine:
             return
         try:
             if self.worker:
-                self.worker.update(graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance), app.current["mute"])
+                self.worker.update(graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance, self.focus), app.current["mute"])
         except ValueError as e:
             self.stop(str(e))
 

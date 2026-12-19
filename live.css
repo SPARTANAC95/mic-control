@@ -133,8 +133,14 @@
   #gameStats { grid-template-columns:repeat(8,minmax(0,1fr)) }
 }
 
-#distanceRow {margin-top:12px; padding:12px 0 0; border-top:1px solid var(--line)}
-#distanceHint {line-height:1.5}
+#focusRow,#distanceRow {margin-top:12px; padding:12px 0 0; border-top:1px solid var(--line)}
+#focusHint,#distanceHint {line-height:1.5}
+#focusCompare {font-size:12px; height:30px}
+@container(max-width:480px) {
+  #focusRow {display:grid; grid-template-columns:1fr auto; gap:10px}
+  #focusRow .txt {grid-column:1/-1}
+  #focusCompare {justify-self:start}
+}
 .health-head,.health-legend,.health-axis {display:flex; align-items:center; flex-wrap:wrap; gap:6px 15px}
 .health-head {margin-bottom:14px}
 .health-head h3 {font-weight:550; font-size:16px; color:var(--text); margin:0}

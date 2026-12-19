@@ -289,6 +289,20 @@ class VoiceRenderTests(unittest.TestCase):
         self.assertTrue(self.engine.live.adaptive)
         self.assertFalse(self.engine.live.active)
 
+    def test_focus_audition_is_independent_and_requires_noise_suppression(self):
+        self.engine.live.adaptive = self.engine.live.focus = True
+        original = self.engine.revision()
+        with patch.object(server.live_engine, "preview", return_value=(self.pcm, [])) as preview:
+            for name, focus in (("focus", True), ("adaptive", False), ("current", True), ("standard", False)):
+                result = self.post(settings={"denoise": {"on": True}},
+                                   **{"X-Mic-Engine": "rust", "X-Mic-Profile": name})
+                self.assertEqual(result.args[0], 200)
+                self.assertIs(preview.call_args.kwargs["focus"], focus)
+            self.assertEqual(self.post(**{"X-Mic-Engine": "rust", "X-Mic-Profile": "focus"}).args[0], 400)
+            self.assertEqual(preview.call_count, 4)
+        self.assertEqual(self.engine.revision(), original)
+        self.assertFalse(self.engine.live.active)
+
     def test_approved_import_still_renders_without_hardware(self):
         self.devices.clear()
         self.engine.refresh_devices()
