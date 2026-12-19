@@ -1,5 +1,9 @@
 # Mic Control
 
+Open **Home** to see your microphone EQ and active effects. Star a voice preset to pin it to Favorites. Selecting a preset opens it in the microphone editor and uses the current preview mode. **Apply** saves the sound. **Revert** returns to the saved settings.
+
+Tabs share one audio session. Closing a tab leaves the sound and pending edits in place. Use **Alt + Left/Right** for navigation, **Ctrl + K** or **Ctrl + P** to find tools and presets, and **F9** to hide the sidebar in a wide window. Tabs and favorites are stored in the local window profile.
+
 Pro-level processing for your microphone (and a guitar on Input 2) that works in **every app**:
 Discord, OBS, games, browsers. It runs inside Windows' own audio engine through
 [Equalizer APO](https://sourceforge.net/projects/equalizerapo/), so apps get the finished sound,

@@ -1,6 +1,6 @@
 // The studio surface shares the app's preview, undo and mute paths. It never opens a second audio device.
 const Studio = (() => {
-  const colors = ['#60d9c7','#6db5ff','#b29aff','#f2a0c3','#f4c67a'];
+  const colors = ['#61dfbf','#71b6ff','#bf9bff','#ff94ac','#ffc377'];
   const labels = ['Bass','Low mids','Presence','Sibilance','Air'];
   const sections = {eqPanel:'EQ', inputPanel:'Input', cleanupPanel:'Cleanup', dynamicsPanel:'Dynamics', tonePanel:'Tone', effectsPanel:'Effects'};
   const fragments = new Map();
@@ -27,14 +27,18 @@ const Studio = (() => {
       if (!item || rail.querySelector('.rename')) return;
       const view = rail.getBoundingClientRect(), rect = item.getBoundingClientRect();
       if (rect.top < view.top) rail.scrollTop += rect.top - view.top - 10;
-      else if (rect.bottom > view.bottom) rail.scrollTop += rect.bottom - view.bottom + 10;
+      else {
+          const save = $('.presets:not([hidden]) .save-row',rail);
+          const bottom = Math.min(view.bottom, save?.getBoundingClientRect().top ?? view.bottom);
+          if (rect.bottom > bottom) rail.scrollTop += rect.bottom - bottom + 5;
+        }
     });
   }
   function showPage(name) {
     placeLibrary();
     tuner?.setVisible(name === 'guitar' && !document.hidden);
     if (name !== 'mic' && expanded) expand(false);
-    $('#deviceQuick').hidden = !['mic','guitar'].includes(name);
+    $('#deskDeviceArrow').hidden = $('#deviceQuick').hidden = !['mic','guitar','home'].includes(name);
     if (name === 'mic') requestAnimationFrame(() => { if (cur) draw(); });
   }
   function jump(id) {
@@ -148,7 +152,7 @@ const Studio = (() => {
         const a = 225 + 270 * i / 72;
         marks += `<path transform="rotate(${a} 110 110)" d="M110 20v${i%6 ? 4 : 9}" stroke="${i%6 ? '#39404c' : '#8692a1'}" stroke-width="${i%6 ? 1 : 1.8}"/>`;
       }
-      el.insertAdjacentHTML('afterbegin',`<defs><linearGradient id="${id}Bevel" x2="0" y2="1"><stop stop-color="#353b49"/><stop offset="1" stop-color="#171a23"/></linearGradient></defs>
+      el.insertAdjacentHTML('afterbegin',`<defs><linearGradient id="${id}Bevel" x2="0" y2="1"><stop stop-color="#38383b"/><stop offset="1" stop-color="#202023"/></linearGradient></defs>
         <circle cx="110" cy="110" r="75" fill="url(#${id}Bevel)" stroke="#0b0c10" stroke-width="3"/>${marks}`);
     }
   }
@@ -395,12 +399,14 @@ const Studio = (() => {
 
   function palette() {
     if (!state || actionBusy || $('.modal')) return;
+    $('#pageList:popover-open')?.hidePopover();
     const el = document.createElement('div');
     el.className = 'modal action-finder';
     el.innerHTML = `<div class="modal-panel" role="dialog" aria-label="Find controls" aria-modal="true">
       <div class="search-row">${svg('M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0zm-1 4 5 5',21)}
       <input aria-label="Search controls" placeholder="Find a preset, setting or page…" autocomplete="off" role="combobox" aria-controls="results" aria-expanded="true"><kbd>Esc</kbd></div>
-      <div id="results" role="listbox" aria-label="Results"></div></div>`;
+      <div id="results" role="listbox" aria-label="Results"></div>
+      <div class="deskCommandFoot"><span>Mic Control</span><span>Navigate</span><kbd>↑</kbd><kbd>↓</kbd><span>Open</span><kbd>↵</kbd></div></div>`;
     let rows, index;
     const previousFocus = document.activeElement, input = $('input', el), list = $('#results',el);
     const close = () => {
@@ -441,7 +447,7 @@ const Studio = (() => {
     const search = () => {
       const parts = input.value.toLowerCase().trim().split(/\s+/);
       rows = commands.filter(([name,kind])=>parts.every(word => (name+' '+kind).toLowerCase().includes(word)));
-      list.innerHTML = rows.map(([name,kind],i)=>`<button id="cmd${i}" tabindex="-1" data-index="${i}" role="option" class="command"><span>${esc(name)}</span><small>${esc(kind)}</small></button>`).join('') || '<p class="empty">No matches. Try a preset or effect name.</p>';
+      list.innerHTML = rows.map(([name,kind],i)=>`<button id="cmd${i}" tabindex="-1" data-index="${i}" role="option" class="command">${Desk.commandIcon(name,kind)}<span>${esc(name)}</span><small>${esc(kind)}</small></button>`).join('') || '<p class="empty">No matches. Try a preset or effect name.</p>';
       select(0);
     };
     function keydown(e) {
@@ -468,7 +474,7 @@ const Studio = (() => {
     for (const el of $$('.presets')) fragments.set(el.closest('[data-page]').dataset.page, {el,parent:el.parentElement});
     matchMedia('(min-width:1101px)').addEventListener('change',placeLibrary);
     const nav = $('#signalPath');
-    nav.innerHTML = Object.entries(sections).map(([id,title])=>`<button data-target="${id}">${title}</button>`).join('');
+    nav.innerHTML = Object.entries(sections).map(([id,title],i)=>`<button data-target="${id}">${Desk.sectionIcon(i)}${title}</button>`).join('');
     let currentPanel;
     const mark = panel => {
       if (!panel || currentPanel === panel.id) return;
@@ -505,7 +511,7 @@ const Studio = (() => {
     document.addEventListener('keydown', e => {
       if (capturingHotkey || actionBusy || !state || $('.modal') || e.defaultPrevented || e.repeat) return;
       if (e.key==='Escape' && expanded) { expand(false); return; }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase()==='k') { e.preventDefault(); palette(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && ['k','p'].includes(e.key.toLowerCase())) { e.preventDefault(); palette(); return; }
       if (page==='mic' && e.altKey && !e.ctrlKey && !e.metaKey && ['KeyA','KeyB'].includes(e.code) && !e.target.closest('input, textarea, select, [contenteditable]')) {
         e.preventDefault(); snapshot(e.code.slice(-1),e.shiftKey);
       }
@@ -530,5 +536,5 @@ const Studio = (() => {
   }
   function stopTuner() { tuner?.stop(true); }
   function resetTuner() { ownsMeter=false; tuner?.stop(); }
-  return {init,showPage,revealPreset,refresh,voicePresets,buildBands,selectBand,colors,decorateDials,resetTuner,stopTuner,get selected(){return selected;}};
+  return {init,showPage,jump,revealPreset,refresh,voicePresets,buildBands,selectBand,colors,decorateDials,resetTuner,stopTuner,get selected(){return selected;}};
 })();

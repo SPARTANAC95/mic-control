@@ -452,41 +452,55 @@
 <link rel="stylesheet" href="/voice-lab.css">
 <link rel="stylesheet" href="/live.css">
 <link rel="stylesheet" href="/cable-preview.css">
+<link rel="stylesheet" href="/workspace.css">
 </head>
 <body>
 <div class="app" inert aria-busy="true">
-  <nav class="rail" aria-label="Pages">
-    <div class="logo" aria-hidden="true"><span class="mark-bg">
-      <svg width="34" height="34" viewBox="0 0 32 32" fill="none" stroke="var(--green)" stroke-width="3.3" stroke-linecap="round">
-        <path d="M4 14v4m6-9v14m6-19v24m6-17v10m6-7v4"/>
-      </svg></span>
-      <span>Mic Control</span>
+  <div class="deskChrome">
+    <div class="deskTop">
+      <button id="deskBrand" aria-label="Mic Control home" title="Mic Control"><span data-glyph="wave"></span></button>
+      <div id="deskTabs" aria-label="Open pages" role="navigation"></div>
+      <button class="deskBtn" id="openPage" title="Open a page" aria-label="Open a page" popovertarget="pageList" data-glyph="plus"></button>
+      <div id="pageList" popover="auto"></div>
+      <div class="grow"></div>
+      <button class="deskBtn" id="deskFocus" title="Focus mode (F9)" aria-label="Focus mode" aria-pressed="false" data-glyph="focus"></button>
+      <button class="deskBtn" id="deskCommands" title="Commands (Ctrl+P)"><span data-glyph="command"></span>Commands</button>
+      <button class="deskBtn" id="deskSettings" title="Open settings" aria-label="Open settings" data-glyph="settings"></button>
     </div>
-    <button id="findAction" title="Find a preset, setting or action (Ctrl+K)" aria-label="Find controls"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>Find controls<kbd>Ctrl K</kbd></button>
+    <div class="deskBar">
+      <button id="deskBack" class="deskBtn" aria-label="Go back" title="Back (Alt+Left)" data-glyph="back" disabled></button>
+      <button id="deskForward" class="deskBtn" aria-label="Go forward" title="Forward (Alt+Right)" data-glyph="forward" disabled></button>
+      <div class="deskPath">
+        <button id="deskRoot" title="Go to Home" aria-label="Go to Home"><span data-glyph="wave"></span>Mic Control</button>
+        <span data-glyph="chevron"></span><span id="deskPage"></span>
+        <span id="deskDeviceArrow" data-glyph="chevron"></span>
+        <button id="deviceQuick" title="Choose audio input in Settings"><span></span><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none"><path d="m3 4 3 3 3-3"/></svg></button>
+      </div>
+      <button id="findAction" title="Find a preset, setting or action (Ctrl+K)" aria-label="Find controls"><span data-glyph="search"></span><span class="deskPlaceholder">Search presets, effects or commands</span><kbd>Ctrl K</kbd></button>
+    </div>
+  </div>
+  <nav class="rail" aria-label="Pages">
+    <button class="nav" data-go="home" aria-label="Home"><span class="tip">Home</span></button>
+    <div class="deskGroup">Studio</div>
     <button class="nav" data-go="mic" aria-label="Mic">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
       <span class="tip">Microphone</span><span class="dot" id="micDot" hidden></span>
     </button>
     <button class="nav" data-go="guitar" aria-label="Guitar">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10l6-6M18 2l4 4"/><path d="M11.5 9.5c-1.6-1.2-4-1-5.5.6-1 1-1.2 2.3-.9 3.4-1.6.4-2.6 1.6-2.6 3.1 0 2.1 1.8 3.4 3.6 3.4 1.5 0 2.7-1 3.1-2.6 1.1.3 2.4.1 3.4-.9 1.6-1.5 1.8-3.9.6-5.5z"/><circle cx="8.5" cy="15.5" r="1.3"/></svg>
       <span class="tip">Guitar</span>
     </button>
     <button class="nav" data-go="soundboard" aria-label="Soundboard">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
       <span class="tip">Soundboard</span>
     </button>
     <button class="nav" data-go="sound" aria-label="Sound modes">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
       <span class="tip">Sound modes</span><span class="dot" id="soundDot" hidden></span>
     </button>
     <div id="railLibrary"></div>
+    <div id="railPins" hidden></div>
     <div class="spacer"></div>
     <button class="nav" data-go="settings" aria-label="Settings">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
       <span class="tip">Settings</span><span class="dot" id="setDot" hidden></span>
     </button>
     <button class="nav" data-go="help" aria-label="Help">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8M12 17.2v.1"/></svg>
       <span class="tip">Help</span>
     </button>
   </nav>
@@ -494,7 +508,7 @@
   <div class="main">
     <header class="head">
       <div class="page-intro"><h1 id="title">Mic</h1>
-        <button id="deviceQuick" title="Choose audio input in Settings"><span></span><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none"><path d="m3 4 3 3 3-3"/></svg></button>
+
       </div>
       <span id="saveState" role="status">Connecting…</span>
       <span class="chip" id="latChip" title="Estimated delay reported by active plugins. Device and wireless delays are additional.">0 ms</span>
@@ -507,6 +521,36 @@
     <div class="scroll" id="scroll">
       <div id="banners"></div>
 
+      <section class="page" data-page="home" id="deskHome">
+        <div class="homePanels">
+          <div class="homePanel shortcuts">
+            <h2>Quick access</h2>
+            <button data-tool="voiceLabBtn"><i data-badge="lab"></i>Voice Lab<span data-glyph="open"></span></button>
+            <button data-tool="voiceCheckBtn"><i data-badge="check"></i>Voice check<span data-glyph="open"></span></button>
+            <button data-tool="liveBtn"><i data-badge="engine"></i>Rust Live<span data-glyph="open"></span></button>
+            <button id="deskDevice"><i data-badge="settings"></i>Audio devices<span data-glyph="open"></span></button>
+          </div>
+          <button class="homePanel homeSound" id="deskSound" title="Open the microphone equalizer">
+            <span class="homeCaption">Microphone EQ<span data-glyph="open"></span></span>
+            <strong id="deskTone"></strong>
+            <svg id="deskCurve" viewBox="0 0 300 70" preserveAspectRatio="none" aria-hidden="true">
+              <defs><linearGradient id="miniFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#65b6ff" stop-opacity=".45"/><stop offset="1" stop-color="#65b6ff" stop-opacity=".02"/></linearGradient></defs>
+              <path d="M0 35H300" stroke="#ffffff20" stroke-dasharray="3 3"/>
+              <path id="deskArea" fill="url(#miniFill)"/><path id="deskLine" stroke="#73baff" stroke-width="2" vector-effect="non-scaling-stroke" fill="none"/>
+            </svg>
+            <span class="homeAxis"><span>20 Hz</span><span>200 Hz</span><span>2 kHz</span><span>20 kHz</span></span>
+          </button>
+          <button class="homePanel homeFX" id="deskFX" title="Open microphone processing">
+            <span class="homeCaption">Voice processing<span data-glyph="open"></span></span>
+            <span class="homeRingRow"><span id="deskRing"><i data-glyph="wave"></i></span><span><strong id="deskCount"></strong><small>effects enabled</small></span></span>
+            <span id="deskEngine"></span>
+          </button>
+        </div>
+        <div id="homeLinks"></div>
+        <div class="homeTools"><h2>Voice presets</h2><div id="deskFilters" aria-label="Show presets" role="group"><button data-filter="all" aria-pressed="true">All</button><button data-filter="star" aria-pressed="false">Favorites</button><button data-filter="custom" aria-pressed="false">Saved</button></div></div>
+        <div class="deskColumns" aria-hidden="true"><span>Name</span><span>Type</span><span>Bass</span><span>Presence</span><span></span></div>
+        <div id="deskRows"></div>
+      </section>
       <!-- ===================== MIC ===================== -->
       <section class="page" data-page="mic">
         <div id="studioBar">
@@ -757,6 +801,7 @@
       <!-- ===================== HELP ===================== -->
       <section class="page" data-page="help">
         <div class="grid">
+          <section class="card" style="--i:0"><h2>Home and favorites</h2><p class="desc">Open <b>Home</b> to see the mic EQ and compare presets. Select the star beside a preset to pin it. Selecting its name previews the sound. Tabs share your edits, so you can switch pages or close a tab without losing a draft.</p></section>
           <section class="card" style="--i:0"><h2>How it works</h2><p class="desc"><b>Equalizer APO</b> processes your Windows mic for every app. <b>Rust Live</b> sends your sound to a virtual cable. Choose <b>CABLE Output</b> as the input in each app that should hear it. Apps using the physical mic hear it raw, even if the cable is muted.</p></section>
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Edits preview while you tweak. Choose <b>Apply</b> to save or <b>Revert</b> to undo your edits. Turn on <b>Protected mode</b> in Settings to hold edits until Apply and pause A/B, Auto level and automatic reloads. Mute remains immediate.</p></section>
           <section class="card" style="--i:1"><h2>Start Rust Live</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. If Guitar is enabled, mute it first. Apply or revert edits and stop Monitor. In <b>Settings → Equalizer APO</b>, choose <b>Disconnect</b>. Then <b>Start Rust Live</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
@@ -768,7 +813,9 @@
           <section class="card" style="--i:4"><h2>Auto level and presets</h2><p class="desc"><b>Auto level</b> on the Mic page listens to your room and your voice for a few seconds, then sets the Mic boost so your voice sits where the presets expect it, and the noise gate just above your room's noise. The built-in presets are measured to be equally loud at that level, so switching between them changes the sound, not the volume. They keep your boost and gate threshold; your own saved sounds restore everything.</p></section>
           <section class="card" style="--i:4"><h2>Keyboard</h2>
             <div class="keys">
-              <span><kbd>Ctrl</kbd> <kbd>K</kbd></span><span>Search pages, effects and presets</span>
+              <span><kbd>Ctrl</kbd> <kbd>K</kbd> or <kbd>P</kbd></span><span>Search pages, effects and presets</span>
+              <span><kbd>Alt</kbd> <kbd>&larr;</kbd> / <kbd>&rarr;</kbd></span><span>Go back or forward through pages</span>
+              <span><kbd>F9</kbd></span><span>Hide or show the sidebar in wide windows</span>
               <span><kbd>Alt</kbd> <kbd>A</kbd> / <kbd>B</kbd></span><span>Capture or recall a mic snapshot. Add Shift to replace it. Snapshots last until the window closes.</span>
               <span><kbd>Ctrl</kbd> <kbd>S</kbd></span><span>Apply your changes</span>
               <span><kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Ctrl</kbd> <kbd>Y</kbd></span><span>Undo and redo an edit</span>
@@ -804,6 +851,7 @@
 
 <script src="/meter-engine.js"></script>
 <script src="/tuner.js"></script>
+<script src="/workspace.js"></script>
 <script src="/studio.js"></script>
 <script src="/voice-lab.js"></script>
 <script src="/cable-preview.js"></script>
@@ -1351,7 +1399,7 @@ function presetList(kind) {
         const b = document.createElement('button');
         b.className = 'pitem'; b.title = p.hint || p.name; buttons.set(p,b);
         b.setAttribute('aria-pressed', String(active(p)));
-        b.innerHTML = `<span>${esc(p.name)}</span>`;
+        b.innerHTML = Desk.presetIcon(p, kind, buttons.size-1) + `<span>${esc(p.name)}</span>`;
         b.addEventListener('click', () => use(p));
         if (!builtin) {
           const row = document.createElement('div');
@@ -1389,6 +1437,7 @@ function presetList(kind) {
                 if (list().some(other => other.name === to)) throw Error('That name is already in use.');
                 input.readOnly = true;
                 const next = await api('/api/presets/rename', { name: p.name, to, kind });
+                if (kind === 'mic') Desk.rename(p.name, to);
                 took(next, selected === p ? to : null);
                 if (focused && document.activeElement === document.body) [...buttons].find(([item]) => !item.builtin && item.name === to)?.[1].focus({preventScroll:true});
                 toast(`Renamed to "${to}".`);
@@ -1402,10 +1451,15 @@ function presetList(kind) {
               async () => { took(await api('/api/presets/save', { name: p.name, kind, settings: cur }), p.name); toast(`"${p.name}" updated.`); }),
             tool('', 'Rename preset', '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>', rename),
             tool('del', 'Delete preset', '<path d="M6 6l12 12M18 6L6 18"/>',
-              async () => { const wasSelected = selected === p; took(await api('/api/presets/delete', { name: p.name, kind })); toast(`Deleted "${p.name}".`, 5000, async () => {
+              async () => { const wasSelected = selected === p; const remaining = await api('/api/presets/delete', { name: p.name, kind });
+                const starred = kind === 'mic' && Desk.forget(p.name);
+                took(remaining);
+                toast(`Deleted "${p.name}".`, 5000, async () => {
                 if (list().some(item => item.name === p.name)) throw Error('That preset name is already in use.');
                 const settings = kind === 'guitar' ? { ...clone(cur), guitar: p.settings } : p.settings;
-                took(await api('/api/presets/save', { name: p.name, kind, settings }), wasSelected ? p.name : null);
+                const restored = await api('/api/presets/save', { name: p.name, kind, settings });
+                if (starred) Desk.restore(p.name);
+                took(restored, wasSelected ? p.name : null);
                 toast(`Restored "${p.name}".`);
               }); }));
           el.appendChild(row);
@@ -1481,21 +1535,21 @@ function renderChart(w,h,dpr) {
   chart.width = canvas.width; chart.height = canvas.height;
   const g = chart.getContext('2d');
   g.scale(dpr,dpr);
-  g.font = '11px Lexend, Segoe UI, sans-serif';
+  g.font = '11px Inter Local, Segoe UI, sans-serif';
   g.lineWidth = 1;
   for (const db of [-12,-6,0,6,12]) {
     const y = Math.round(yOf(db,h)) + .5;
-    g.strokeStyle = db ? '#242a35' : '#404855';
+    g.strokeStyle = db ? '#28282a' : '#4c4c50';
     g.beginPath(); g.moveTo(0,y); g.lineTo(w,y); g.stroke();
-    g.fillStyle = '#8893a6'; g.fillText((db>0?'+':'')+db,9,y-5);
+    g.fillStyle = '#929299'; g.fillText((db>0?'+':'')+db,9,y-5);
   }
   g.textAlign = 'center';
   for (const f of [30,40,50,60,80,100,150,200,300,400,500,600,800,1000,1500,2000,3000,4000,5000,6000,8000,10000,15000]) {
     const x = Math.round(xOf(f,w)) + .5;
     const major = (w<420?[100,500,1000,5000,10000]:[50,100,200,500,1000,2000,5000,10000]).includes(f);
-    g.strokeStyle = major ? '#272c39' : '#181d27';
+    g.strokeStyle = major ? '#29292c' : '#1d1d20';
     g.beginPath(); g.moveTo(x,0); g.lineTo(x,h-22); g.stroke();
-    if (major) { g.fillStyle = '#99a4b8'; g.fillText(f>=1000?f/1000+'k':String(f),x,h-7); }
+    if (major) { g.fillStyle = '#a2a2a9'; g.fillText(f>=1000?f/1000+'k':String(f),x,h-7); }
   }
   const trace = new Path2D();
   const last = Math.min(w,xOf(FS*.49999,w));
@@ -1506,10 +1560,10 @@ function renderChart(w,h,dpr) {
   const area = new Path2D(trace);
   area.lineTo(last,h); area.lineTo(0,h); area.closePath();
   const fill = g.createLinearGradient(0,0,0,h);
-  fill.addColorStop(0,'#9196ff66'); fill.addColorStop(.6,'#899aff22'); fill.addColorStop(1,'#758aff00');
+  fill.addColorStop(0,'#499afa88'); fill.addColorStop(.6,'#429fff39'); fill.addColorStop(1,'#379aff03');
   g.fillStyle = fill; g.fill(area);
   const line = g.createLinearGradient(0,0,w,0);
-  line.addColorStop(0,'#79dcdf'); line.addColorStop(.46,'#abb4ff'); line.addColorStop(1,'#d2b4ff');
+  line.addColorStop(0,'#74c6ff'); line.addColorStop(.46,'#63a8ff'); line.addColorStop(1,'#8abaff');
   g.lineWidth = 2.3; g.lineJoin='round'; g.strokeStyle = line; g.stroke(trace);
 }
 function draw() {
@@ -1556,7 +1610,7 @@ function draw() {
     g.lineWidth=1.25; g.strokeStyle=Studio.colors[i]+'bb'; g.stroke();
     g.beginPath(); g.arc(hd.x,y,2.5,0,2*Math.PI); g.fillStyle=Studio.colors[i]; g.fill();
   });
-  g.textAlign='center'; g.textBaseline='middle'; g.font='600 11px Lexend, Segoe UI, sans-serif';
+  g.textAlign='center'; g.textBaseline='middle'; g.font='600 11px Inter Local, Segoe UI, sans-serif';
   const focus=drag?.key || Studio.selected;
   const paint = (hd,i) => {
     const selected=hd.key===focus, color=Studio.colors[i];
@@ -1822,6 +1876,7 @@ function renderStatus() {
   renderLevel();
   renderHotkey();
   Studio.refresh();
+  Desk.sync();
   $('#abBtn').disabled = native || state.live?.protected || a.detached || (!connected && !bypass);
   $('#abBtn').title = state.live?.protected ? 'Turn off protected mode to bypass effects.' : native ? 'Stop Rust Live to use A/B.' : a.detached ? 'Mic Control is disconnected' : 'Temporarily bypass processing for all apps. Quit restores the saved sound (Ctrl+B).';
   $('#abBtn').classList.toggle('on', bypass);
@@ -1981,10 +2036,11 @@ $('#fineTg').addEventListener('click', () => { const on = !document.body.classLi
 if (store.get('fine', false)) { document.body.classList.add('fine'); $('#fineTg').setAttribute('aria-checked', 'true'); }
 
 // ============================================================== pages
-const TITLES = { mic: 'Microphone', guitar: 'Guitar', soundboard: 'Soundboard', sound: 'Sound modes', settings: 'Settings', help: 'Help' };
+const TITLES = { home:'Home', mic: 'Microphone', guitar: 'Guitar', soundboard: 'Soundboard', sound: 'Sound modes', settings: 'Settings', help: 'Help' };
 let page = store.get('page', 'mic');
 if (typeof page !== 'string' || !Object.hasOwn(TITLES,page)) page='mic';
 function go(p) {
+  Desk.visit(p);
   page = p; store.set('page', p);
   if (p !== 'settings') CablePreview.sync(state);
   for (const el of $$('.page')) el.classList.toggle('on', el.dataset.page === p);
@@ -1997,8 +2053,7 @@ function go(p) {
   if (p === 'sound' && state) renderSound();
   // Refresh the route before the first paint, including keyboard navigation.
   if (p === 'settings' && state && cur) LiveEngine.render();
-  for (const id of ['saveState', 'latChip', 'undoBtn', 'redoBtn', 'abBtn', 'revertBtn', 'applyBtn']) $('#'+id).hidden = p === 'soundboard' || p === 'sound';
-  $('#scroll').scrollTop = 0;
+  Desk.arrive(p);
   if (cur) requestAnimationFrame(syncAll);
 }
 for (const n of $$('.nav[data-go]')) n.addEventListener('click', () => go(n.dataset.go));
@@ -2702,6 +2757,7 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
   try {
     const initialState = api('/api/state').catch(() => null);
     catalog = await api('/api/catalog');
+    Desk.init();
     Studio.init();
     CablePreview.init();
     LiveEngine.init();
