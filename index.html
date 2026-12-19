@@ -450,6 +450,7 @@
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/tuner.css">
 <link rel="stylesheet" href="/voice-lab.css">
+<link rel="stylesheet" href="/live.css">
 </head>
 <body>
 <div class="app" inert aria-busy="true">
@@ -509,7 +510,9 @@
       <section class="page" data-page="mic">
         <div id="studioBar">
           <div id="signalPath" aria-label="Jump to processing controls"></div>
-          <div class="lab-tools"><button class="btn" id="voiceLabBtn" title="Calibrate your microphone and compare a single take across presets"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>Voice Lab</button>
+          <div class="lab-tools">
+            <button class="btn" id="liveBtn" title="Set up Rust Live and protect your sound"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 11v2m3-4v6m3-4v2"/></svg>Rust Live</button>
+            <button class="btn" id="voiceLabBtn" title="Calibrate your microphone and compare a single take across presets"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>Voice Lab</button>
           <div class="snapshots" aria-label="Compare preview settings"><span>Snapshots</span>
             <div id="snapA"></div><div id="snapB"></div>
           </div></div>
@@ -651,9 +654,37 @@
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="sound">Windows sound settings</button></div>
           </section>
           <section class="card" style="--i:1">
-            <h2>Equalizer APO</h2><p class="desc" style="margin-bottom:16px">The Windows audio engine that runs everything for every app.</p>
+            <h2>Equalizer APO</h2><p class="desc" style="margin-bottom:16px">Applies your mix to the Windows mic for all apps. Stop Rust Live before reconnecting.</p>
             <div class="kv" id="apoInfo"></div>
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="setup">Open Device Selector</button><button class="btn" data-act="hook">Reconnect</button><button class="btn ghost" id="detachBtn" data-act="detach" title="Switch Mic Control off everywhere: every app gets your untouched mic until you reconnect">Disconnect</button></div>
+          </section>
+          <section class="card span2" style="--i:2" id="liveEngine" tabindex="-1" aria-labelledby="liveTitle">
+            <div class="live-head">
+              <h2 id="liveTitle">Rust Live</h2>
+              <span id="liveStatus" role="status">Off</span>
+              <button class="btn" id="liveSetup" hidden>Find Disconnect</button>
+              <button class="btn white" id="liveStart" aria-describedby="liveHint liveRail" disabled>Start Rust Live</button>
+              <button class="btn" id="liveStop" hidden>Stop Rust Live</button>
+            </div>
+            <p id="liveProblem" role="alert" hidden></p>
+            <p id="liveHint" class="desc" hidden></p>
+            <div class="live-path" aria-label="Rust Live signal path">
+              <div><small>Microphone</small><b id="liveSource"></b></div>
+              <div><small>Rust · 48 kHz</small><b id="liveOutput">CABLE Input</b></div>
+              <div><small>Discord input</small><b>CABLE Output</b></div>
+            </div>
+            <p id="liveRail" class="desc">With Rust Live, mute affects only <b>CABLE Output</b>. Apps using your physical mic still hear it. Quitting stops Rust Live. After a brief USB interruption the same devices can resume within 15 seconds.</p>
+            <div class="live-options">
+              <div class="row"><div class="txt"><b>Protected mode</b><span id="liveProtectHelp">Hold edits until Apply. Mute still works immediately.</span></div><button class="tg" id="liveProtect" role="switch" aria-label="Protected mode" aria-describedby="liveProtectHelp" aria-checked="false"></button></div>
+              <div class="row"><div class="txt"><b>Smart gate</b><span id="liveGateHelp">Adapt to room noise in Rust Live.</span></div><button class="tg" id="liveSmartGate" role="switch" aria-label="Smart gate" aria-describedby="liveGateHelp" aria-checked="false"></button></div>
+            </div>
+            <div id="liveTelemetry" hidden>
+              <dl class="live-measures" id="liveSummary"></dl>
+              <details><summary>Engine diagnostics</summary>
+                <p class="desc">Estimated processing and transfer delays exclude Discord and network time. Clicks are suspected transients.</p>
+                <dl class="live-measures" id="liveDetails"></dl>
+              </details>
+            </div>
           </section>
           <section class="card" style="--i:2">
             <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Monitor plays the local Windows mic signal before Discord processes it. Use headphones and turn off direct monitoring on your interface to avoid hearing two copies.</p>
@@ -664,12 +695,12 @@
             <div class="kv" style="margin-top:14px" id="monInfo"></div>
           </section>
           <section class="card" style="--i:3">
-            <h2>App</h2><p class="desc" style="margin-bottom:12px">Mic Control lives in the tray, next to the clock. Minimize or close this window and it keeps running: your sound, mute and monitor stay on. Right-click the tray icon to quit. <b>Quit and keep saved sound</b> leaves Windows processing active. <b>Disconnect and quit</b> also removes mic processing, Mic Control mute and Sound modes until you reconnect.</p>
-            <div class="row" style="border:0"><div class="txt"><b>Start with Windows</b><span>Starts quietly in the tray when you log in. Your sound works in every app either way.</span></div><button class="tg" id="autoTg" role="switch" aria-label="Start with Windows"></button></div>
+            <h2>App</h2><p class="desc" style="margin-bottom:12px">Closing this window keeps Mic Control in the tray. Quitting stops Rust Live and monitoring. <b>Quit and keep saved sound</b> keeps Equalizer APO processing if connected. <b>Disconnect and quit</b> also removes Windows processing, mute and Sound modes.</p>
+            <div class="row" style="border:0"><div class="txt"><b>Start with Windows</b><span>Starts quietly in the tray when you log in. Rust Live always starts manually.</span></div><button class="tg" id="autoTg" role="switch" aria-label="Start with Windows"></button></div>
             <div class="row" style="padding-bottom:0"><div class="txt"><b>Something not working?</b><span>Copies the recent log and what is installed, to paste where you ask for help.</span></div><button class="btn" id="diagBtn">Copy diagnostics</button></div>
           </section>
           <section class="card" style="--i:4">
-            <h2>Mute from anywhere</h2><p class="desc" style="margin-bottom:16px">A keyboard shortcut that mutes and unmutes your mic in every app and game. A small label on screen confirms it.</p>
+            <h2>Mute from anywhere</h2><p class="desc" style="margin-bottom:16px">Use a keyboard shortcut to mute and unmute. With Rust Live, the shortcut controls only the cable.</p>
             <div class="btn-row"><button class="btn" id="hkBtn">Set shortcut</button><button class="btn ghost" id="hkClear" hidden>Remove</button></div>
             <p class="desc" style="margin-top:12px;font-size:12.5px" id="hkInfo" role="status"></p>
           </section>
@@ -685,7 +716,7 @@
             <p class="desc">For guitar with zero delay, your interface's <b>Direct Monitor</b> button plays the dry inputs straight to its headphone jack. Turn it off while using Monitor here, or you hear both. Wired headphones beat wireless ones, which add their own delay.</p>
           </section>
           <section class="card span2" style="--i:4">
-            <h2>Plugins</h2><p class="desc" style="margin-bottom:16px">Free, top-tier plugins, all running inside Windows.</p>
+            <h2>Plugins</h2><p class="desc" style="margin-bottom:16px">Effects available to your processing engine.</p>
             <div class="plug-list" id="plugList"></div>
           </section>
         </div>
@@ -694,10 +725,11 @@
       <!-- ===================== HELP ===================== -->
       <section class="page" data-page="help">
         <div class="grid">
-          <section class="card" style="--i:0"><h2>How it works</h2><p class="desc">Everything here runs inside Windows' audio engine (Equalizer APO) on your selected input. Discord, OBS, games and every other app get the finished sound, even with this window closed.</p></section>
-          <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Changes play live while you tweak. <b>Apply</b> keeps them. <b>Revert</b> or closing the window without Apply puts back the last applied sound. Mute and the Guitar switch work instantly.</p></section>
-          <section class="card" style="--i:1"><h2>Switching it all off</h2><p class="desc"><b>Settings → Equalizer APO → Disconnect</b> takes Mic Control out of Windows' audio engine: every app gets your untouched mic and the Sound modes stop, while your sound and presets are kept. <b>Reconnect</b> switches everything back on. A regular Quit restores the saved sound, including after A/B. Disconnect also bypasses Mic Control mute. Mute in your call first.</p></section>
-          <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> plays your local Windows input through your headphones. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. Only a listener in a call can check the received audio.</p></section>
+          <section class="card" style="--i:0"><h2>How it works</h2><p class="desc"><b>Equalizer APO</b> processes your Windows mic for every app. <b>Rust Live</b> sends your sound to a virtual cable. Choose <b>CABLE Output</b> as the input in each app that should hear it. Apps using the physical mic hear it raw, even if the cable is muted.</p></section>
+          <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Edits preview while you tweak. Choose <b>Apply</b> to save or <b>Revert</b> to undo your edits. Turn on <b>Protected mode</b> in Settings to hold edits until Apply and pause A/B, Auto level and automatic reloads. Mute remains immediate.</p></section>
+          <section class="card" style="--i:1"><h2>Start Rust Live</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. If Guitar is enabled, mute it first. Apply or revert edits and stop Monitor. In <b>Settings → Equalizer APO</b>, choose <b>Disconnect</b>. Then <b>Start Rust Live</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
+          <section class="card" style="--i:1"><h2>Stop or switch engines</h2><p class="desc"><b>Disconnect</b> stops Windows processing, Sound modes and Mic Control mute. <b>Stop live</b> or quitting stops the cable feed. Your presets stay saved. To restore Windows processing after using Rust Live, stop it, select your physical mic in your chat app and choose <b>Reconnect</b>. Stay muted in the call while switching.</p></section>
+          <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> plays your local Windows input through your headphones. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. With Rust Live, Test and Voice check capture the raw mic. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
           <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
           <section class="card" style="--i:4"><h2>Voice Lab</h2><p class="desc">Use headphones and mute yourself in calls. On the Mic page, choose <b>Voice Lab</b> to import a dry take or record three quiet seconds followed by speech. Recording temporarily bypasses effects across apps if connected. Compare one take with several presets, try a blind test, then listen to the checked suggestions. <b>Save original WAV</b> gives you a reusable reference. <b>Save preset</b> keeps the settings without changing your live sound.</p></section>
@@ -721,7 +753,8 @@
 
   <footer class="status">
     <span class="st" id="stDevice" title="Microphone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Microphone</span></span>
-    <span class="st" id="stLive" title="Quit keeps the saved sound active. Choose Disconnect and quit in the tray to remove Mic Control processing."><i class="lamp"></i><span>Mic processing on</span></span>
+    <button class="st" id="stLive" title="Open audio engine settings"><i class="lamp"></i><span>Mic processing on</span></button>
+    <button class="st" id="stStopLive" hidden title="Stop Rust Live"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>Stop live</button>
     <button class="st" id="stMute" title="Mute the mic for every app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Mute Off</span></button>
     <button class="st" id="stGuitar" title="Guitar on Input 2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10l6-6M18 2l4 4"/><path d="M11.5 9.5c-1.6-1.2-4-1-5.5.6-1 1-1.2 2.3-.9 3.4-1.6.4-2.6 1.6-2.6 3.1 0 2.1 1.8 3.4 3.6 3.4 1.5 0 2.7-1 3.1-2.6 1.1.3 2.4.1 3.4-.9 1.6-1.5 1.8-3.9.6-5.5z"/></svg><span>Guitar Off</span></button>
     <button class="st" id="stSound" title="Sound mode for what you hear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Sound Off</span></button>
@@ -741,6 +774,7 @@
 <script src="/tuner.js"></script>
 <script src="/studio.js"></script>
 <script src="/voice-lab.js"></script>
+<script src="/live.js"></script>
 <script>
 'use strict';
 // ============================================================== basics
@@ -952,8 +986,8 @@ const BANDS = {
 function buildMic() {
   dial($('#boostDial'), { path: 'gain', min: -12, max: 24, step: 0.5, center: 0, def: 0, fmt: fmtDb, label: 'Mic boost' });
   switchFor($('[data-switch="enabled"]'), 'enabled');
-  segmented($('#routeSeg'), ROUTES, () => (cur.route === 'guitar' ? 'in1' : cur.route), (v) => { cur.route = v; }, { vertical: false, disabled: () => cur.route === 'guitar' });
-  syncers.push(() => { $('#routeHint').textContent = cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Select one input or mix both to centre your voice. Stereo keeps left and right separate.'; });
+  segmented($('#routeSeg'), ROUTES, () => (cur.route === 'guitar' ? 'in1' : cur.route), (v) => { cur.route = v; }, { vertical: false, disabled: () => cur.route === 'guitar' || !!state?.live?.active });
+  syncers.push(() => { $('#routeHint').textContent = state.live?.active ? 'Stop Rust Live before changing the input.' : cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Select one input or mix both to centre your voice. Stereo keeps left and right separate.'; });
   segmented($('#denoiseSeg'), [{ value: 'off', label: 'Off' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }],
     () => (cur.denoise.on ? cur.denoise.strength : 'off'), (v) => { cur.denoise.on = v !== 'off'; if (v !== 'off') cur.denoise.strength = v; }, { vertical: false });
   switchFor($('[data-switch="lowcut.on"]'), 'lowcut.on');
@@ -1023,6 +1057,7 @@ function buildGuitar() {
 }
 
 async function toggleGuitar(force) {
+  if (state?.live?.active) return toast('Stop Rust Live to change the guitar input.');
   const on = force ?? cur.route !== 'guitar';
   await mixer({ guitarOn: on });
   if (on && cur.route === 'guitar') {
@@ -1619,6 +1654,7 @@ async function submitPreview() {
   previewFailure = r.error || '';
   bypass = state.bypass = false; state.current = JSON.parse(sent); state.apo.error = r.error; state.latency = r.latency; state.guitarLatency = r.guitarLatency;
   if (typeof r.micConnected === 'boolean') state.apo.micConnected = r.micConnected;
+  if (r.live) state.live = r.live;
   if (mergeLiveSwitches(r)) syncAll(); else renderStatus();
   if (r.error) throw new Error(r.error);
 }
@@ -1683,9 +1719,15 @@ function micConnected() {
 
 function renderStatus() {
   if (!state) return;
-  const a = state.apo, dev = currentDevice();
+  const a = state.apo, dev = currentDevice(), native = !!state.live?.active;
   let lamp = '', text = 'Mic processing on', banner = null;
-  if (!a.installed) { lamp = 'bad'; text = 'Equalizer APO missing'; banner = ['bad', 'Equalizer APO isn\'t installed', 'Install it from sourceforge.net/projects/equalizerapo, then reopen Mic Control.', null]; }
+  if (native) {
+    const status = LiveEngine.status();
+    lamp = status.lamp;
+    text = 'Rust Live · ' + status.label;
+    if (page !== 'settings' || state.live.error) banner = [state.live.error ? 'bad' : 'native', 'Rust Live · CABLE Output',
+      state.live.error ? esc(state.live.error) : 'Choose CABLE Output in Discord. Mute controls the cable only. Your physical mic stays live.', ['live', 'Engine settings']];
+  } else if (!a.installed) { lamp = 'bad'; text = 'Equalizer APO missing'; banner = ['bad', 'Equalizer APO isn\'t installed', 'Install it from sourceforge.net/projects/equalizerapo, then reopen Mic Control.', null]; }
   else if (a.detached) { lamp = 'warn'; text = 'Switched off'; banner = ['', 'Mic Control is switched off', 'It is disconnected from Equalizer APO: every app gets your untouched mic, and Sound modes are off. Your sound and presets are kept.', ['hook', 'Reconnect']]; }
   else if (!dev) { lamp = 'warn'; text = 'Mic not found'; banner = ['', 'Your microphone isn\'t connected', 'Reconnect it or choose an available microphone in Settings.', null]; }
   else if (!a.onDevice) { lamp = 'warn'; text = 'Setup needed'; banner = ['', 'One-time setup', `Open Device Selector, tick ${esc(dev.name)} under Capture devices, OK, then restart your PC.`, ['setup', 'Open Device Selector']]; }
@@ -1700,6 +1742,7 @@ function renderStatus() {
   else if (!cur.enabled) { lamp = 'warn'; text = 'Effects off'; }
   const mono = dev && dev.channels === 1 && (cur.route === 'guitar' || page === 'guitar');
   const html = [banner && `<div class="banner ${banner[0]}"><div><b>${banner[1]}</b><p>${banner[2]}</p></div>${banner[3] ? `<button class="btn white" data-act="${banner[3][0]}">${banner[3][1]}</button>` : ''}</div>`,
+    !native && state.live?.error && `<div class="banner bad" role="alert"><div><b>Rust Live stopped</b><p>${esc(state.live.error)}</p></div><button class="btn white" data-act="live">Engine settings</button></div>`,
     dev?.rate && dev.rate !== 48000 && cur.denoise.on && cur.enabled && !a.detached && `<div class="banner"><div><b>Noise suppression is paused at ${dev.rate / 1000} kHz</b><p>It only works at 48 kHz. Windows sound settings → Recording → your mic → Properties → Advanced → 48000 Hz.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`,
     previewFailure && !a.error && `<div class="banner bad" role="alert"><div><b>Preview could not be confirmed</b><p>${esc(previewFailure)} The controls still show your edits.</p></div><button class="btn white" data-act="retry-preview">Retry preview</button></div>`,
     state.updateProblem && `<div class="banner"><div><b>An update of Mic Control couldn't be switched on</b><p>The new files in the app folder don't start, so the version that was already running keeps going. Copy the update again. What it said: ${esc(state.updateProblem)}</p></div></div>`,
@@ -1716,21 +1759,24 @@ function renderStatus() {
   $('#stDevice').title = dev ? `${dev.name} (${dev.adapter})` : 'No microphone connected';
   $('#stDevice span').textContent = dev ? `${dev.adapter.replace(' USB Audio', '')} · ${dev.name}` : 'No mic';
   const connected = micConnected();
-  $('#stMute').disabled = !!a.detached;
-  $('#stMute span').textContent = a.detached ? 'Mute unavailable' : cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mute Off';
-  $('#stMute').title = !connected ? 'Check the input in Settings before relying on mute.'
+  const routed = connected || (native && state.live.running && !state.live.pending && !state.live.error);
+  $('#stMute').disabled = !!a.detached && !native;
+  $('#stMute span').textContent = native ? cur.mute ? (routed ? 'Cable muted' : 'Mute requested') : 'Mute cable'
+    : a.detached ? 'Mute unavailable' : cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mute Off';
+  $('#stMute').title = native ? 'Mute controls CABLE Output only. Your physical mic stays live.'
+    : !connected ? 'Check the input in Settings before relying on mute.'
     : cur.mute ? 'Unmute the mic' : 'Mute the mic for every app';
-  $('#stMute').classList.toggle('red', connected && !!cur.mute);
-  $('#stMute').setAttribute('aria-pressed', String(connected && cur.mute));
+  $('#stMute').classList.toggle('red', routed && !!cur.mute);
+  $('#stMute').setAttribute('aria-pressed', String((connected || native) && cur.mute));
   const gOn = cur.route === 'guitar';
   $('#stGuitar span').textContent = !gOn ? 'Guitar Off' : !connected ? 'Guitar offline' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
   $('#stGuitar').classList.toggle('hot', connected && gOn && !cur.guitar.mute);
   $('#stGuitar').classList.toggle('red', connected && gOn && !!cur.guitar.mute);
-  $('#micDot').hidden = !cur.mute || !connected;
-  $('#setDot').hidden = !banner;
-  document.body.classList.toggle('mic-inactive', !connected || bypass || !cur.enabled || !!previewFailure);
+  $('#micDot').hidden = !cur.mute || !routed;
+  $('#setDot').hidden = native ? !state.live.error : !banner && !state.live?.error;
+  document.body.classList.toggle('mic-inactive', !routed || bypass || !cur.enabled || !!previewFailure);
   document.body.classList.toggle('guitar-inactive', !connected || bypass || !gOn || !!previewFailure);
-  $('#latChip').textContent = `${Math.round(effectsDelay())} ms delay`;
+  $('#latChip').textContent = native ? LiveEngine.delay() : `${Math.round(effectsDelay())} ms delay`;
   renderMonitor();
   renderSound();
   $('#applyBtn').disabled = !state.dirty;
@@ -1740,15 +1786,16 @@ function renderStatus() {
   renderLevel();
   renderHotkey();
   Studio.refresh();
-  $('#abBtn').disabled = a.detached || (!connected && !bypass);
-  $('#abBtn').title = a.detached ? 'Mic Control is disconnected' : 'Temporarily bypass processing for all apps. Quit restores the saved sound (Ctrl+B).';
+  $('#abBtn').disabled = native || state.live?.protected || a.detached || (!connected && !bypass);
+  $('#abBtn').title = state.live?.protected ? 'Turn off protected mode to bypass effects.' : native ? 'Stop Rust Live to use A/B.' : a.detached ? 'Mic Control is disconnected' : 'Temporarily bypass processing for all apps. Quit restores the saved sound (Ctrl+B).';
   $('#abBtn').classList.toggle('on', bypass);
   $('#abBtn').setAttribute('aria-pressed', String(bypass));
   $('#abBtn').textContent = bypass ? 'Back to processed' : 'A/B original';
-  $('#saveState').textContent = state.dirty ? 'Preview · not saved' : 'Changes saved';
+  $('#saveState').textContent = state.live?.protected ? (state.dirty ? 'Draft · Apply to send' : 'Protected') : state.dirty ? 'Preview · not saved' : 'Changes saved';
   $('#saveState').classList.toggle('dirty', state.dirty);
-  $('#saveState').title = previewFailure ? 'Preview failed. Retry or revert your edits.' : state.dirty ? 'Changes are being previewed. Apply to keep them.' : 'Changes saved';
+  $('#saveState').title = previewFailure ? 'Preview failed. Retry or revert your edits.' : state.live?.protected ? 'Protected mode holds edits until Apply. Mute works immediately.' : state.dirty ? 'Changes are being previewed. Apply to keep them.' : 'Changes saved';
   if (page === 'settings') renderSettings();
+  LiveEngine.render();
 }
 function renderSound() {
   const snd = state?.sound;
@@ -1816,6 +1863,7 @@ function renderSettings() {
 }
 $('#deviceSel').addEventListener('change', (e) => {
   const id = e.target.value;
+  if (state.live?.active) { renderDevices(); toast('Stop Rust Live before changing the input.'); return; }
   if (recorder || micOpening) { renderDevices(); toast('Finish the mic test before switching inputs.'); return; }
   action(async () => {
     try {
@@ -1827,7 +1875,7 @@ $('#deviceSel').addEventListener('change', (e) => {
 });
 // Connection controls can finish while a slider is still moving.
 function updateConnection(snapshot) {
-  for (const key of ['apo', 'crashGuard', 'sound', 'devices', 'deviceId', 'latency', 'guitarLatency'])
+  for (const key of ['apo', 'crashGuard', 'sound', 'devices', 'deviceId', 'latency', 'guitarLatency', 'live'])
     state[key] = snapshot[key];
   renderDevices();
   renderStatus();
@@ -1836,6 +1884,8 @@ document.addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   try {
+    if (act === 'live') return LiveEngine.open();
+    if (act === 'hook' && state.live?.active) return toast('Stop Rust Live before reconnecting.');
     if (act === 'retry-preview') return action(async () => { cancelPreview(); await sendPreview(); });
     if (act === 'setup') { await api('/api/open-setup', {}); toast('Device Selector opened. It may be behind this window.'); }
     if (act === 'hook') { updateConnection(await api('/api/hook', {})); toast('Reconnected.'); }
@@ -2095,7 +2145,8 @@ function renderMonitor() {
     shared: 'Goes through the Windows mixer, so other apps keep playing on this output. About 10 ms more delay.',
   }[m.mode];
   const k = (a, b) => `<span>${a}</span><div>${b}</div>`;
-  $('#monInfo').innerHTML = !m.on ? k('Status', 'Off. Click Monitor in the bottom bar.')
+  $('#monInfo').innerHTML = state.live?.active ? k('Status', 'Stop Rust Live to use Monitor. To check the cable, select CABLE Output in Discord’s Mic Test.')
+    : !m.on ? k('Status', 'Off. Click Monitor in the bottom bar.')
     : m.error ? k('Status', `<b style="color:var(--red)">${esc(m.error)}</b>`)
     : !live ? k('Status', 'Starting...')
     : k('Estimated delay', `<b>${Math.round(total)} ms</b> before device and wireless delay`)
@@ -2131,12 +2182,12 @@ slider($('#monVolCtl'), { label: 'Monitor volume', min: 0, max: 1.5, step: 0.05,
     }, 60);
   } });
 $('#stMonitor').addEventListener('click', async () => {
-  if (!state?.monitor) return;
+  if (!state?.monitor || state.live?.active) return;
   const btn = $('#stMonitor');
   if (btn.disabled) return;
   btn.disabled = true;
   const m = await monitorApi({ on: !state.monitor.on });
-  btn.disabled = false;
+  btn.disabled = !!state.live?.active;
   if (m?.error) { toast(m.error, 6000); return; }
   if (m?.on) { toast('Monitoring. Use headphones, or speakers will feed back.'); setTimeout(ping, 1300); }
 });
@@ -2239,7 +2290,7 @@ function takeNote() {
   return `Your take: voice at ${fmtDb(voice)}, loudest moment ${fmtDb(loudest)}. That is ${verdict}.`;
 }
 player.addEventListener('play', () => { $('#stTest span').textContent = 'Playing'; $('#stTest').classList.add('hot'); });
-const resetTest = () => { $('#stTest span').textContent = 'Test'; $('#stTest').classList.remove('hot', 'red'); };
+const resetTest = () => { $('#stTest span').textContent = state?.live?.active ? 'Raw test' : 'Test'; $('#stTest').classList.remove('hot', 'red'); };
 function finishPlayback() {
   if (recorder || !player.paused) return;
   resetTest();
@@ -2255,10 +2306,13 @@ player.addEventListener('error', finishPlayback);
 const LEVEL_TEXT = 'The quick brown fox jumps over the lazy dog. I am talking the way I normally do, at my usual distance from the microphone.';
 function renderLevel() {
   const l = state.level;
-  $('#levelInfo').textContent = l ? `Last measurement · voice ${fmtDb(l.speech)}FS · room ${fmtDb(l.noise)}FS · suggested ${fmtDb(l.gain)} · current ${fmtDb(cur.gain)}`
+  $('#levelInfo').textContent = state.live?.active ? 'Meter, Test and Voice check use the raw mic. Choose CABLE Output in Discord’s Mic Test to hear Rust Live.'
+    : state.live?.protected ? 'Turn off protected mode to run Auto level.'
+    : l ? `Last measurement · voice ${fmtDb(l.speech)}FS · room ${fmtDb(l.noise)}FS · suggested ${fmtDb(l.gain)} · current ${fmtDb(cur.gain)}`
     : 'Measure your room and voice in 9 seconds to set boost and gate.';
 }
 function autoLevel() {
+  if (state?.live?.active || state?.live?.protected) return toast('Auto level requires Equalizer APO with protected mode off.');
   if (!state || actionBusy || $('.modal')) return;
   if (recorder || $('#stTest').disabled || !player.paused) return toast('Finish your mic test first.');
   if (cur.mute) { toast('Unmute the mic first, so it can be heard.'); return; }
@@ -2428,7 +2482,7 @@ function renderHotkey() {
   const [text, color] = !h.mute ? ['No shortcut set. Ctrl + M mutes while this window is in front.', '']
     : !h.tray ? ['Works while the tray icon is running.', 'var(--yellow)']
     : h.ok === false ? ['Another app already uses this shortcut. Pick a different one.', 'var(--red)']
-    : h.ok ? ['Active in every app.', 'var(--green)'] : ['Switching it on…', ''];
+    : h.ok ? [state.live?.active ? 'Controls CABLE Output only.' : state.apo.detached ? 'Mute unavailable while disconnected.' : 'Active in every app.', state.apo.detached && !state.live?.active ? 'var(--yellow)' : 'var(--green)'] : ['Switching it on…', ''];
   info.textContent = text; info.style.color = color;
 }
 $('#hkBtn').addEventListener('click', () => {
@@ -2467,6 +2521,7 @@ $('#restoreBtn').addEventListener('click', () => $('#restoreFile').click());
 $('#restoreFile').addEventListener('change', () => {
   const file = $('#restoreFile').files[0];
   $('#restoreFile').value = '';
+  if (state.live?.protected) return toast('Turn off protected mode to restore a backup.');
   if (file) action(async () => {
     let data = null;
     try { if (file.size <= 4 * 1024 * 1024) data = JSON.parse(await file.text()); } catch {}
@@ -2489,6 +2544,7 @@ $('#diagBtn').addEventListener('click', async () => {
       `Connected ${a.hooked}, plugins copied ${a.plugins}, missing ${a.missingPlugins?.join(', ') || 'none'}, restart needed ${a.restartNeeded}, error: ${a.error || 'none'}`,
       `Monitor program ${d.monitorExe}, tray program ${d.trayExe}, tray running ${d.tray}, ffmpeg ${d.ffmpeg}`,
       `Sound mode ${state.sound?.mode}, input ${cur.route}, effects ${cur.enabled ? 'on' : 'off'}, delay ${state.latency} ms`,
+      `Rust Live ${JSON.stringify(state.live || {})}`,
       '', 'Recent log:', d.log].join('\n');
     await navigator.clipboard.writeText(text);
     toast('Diagnostics copied. Paste them where you ask for help.');
@@ -2583,12 +2639,13 @@ async function ping() {
         (state.monitor.on || r.monitor.on || state.monitor.error !== r.monitor.error)) {
       Object.assign(state.monitor, r.monitor); renderMonitor();
     }
+    if (atStart === state && !actionBusy && r.live) LiveEngine.onPing(r.live);
     VoiceLab.onPing(r);
     if (atStart === state && state?.hotkeys && typeof r.muteHotkey === 'string') { Object.assign(state.hotkeys, { mute: r.muteHotkey, ok: r.hotkeyOk, tray: r.tray }); renderHotkey(); }
     // Updated: pick it up, but only once two checks in a row saw the same new version. A page that is still
     // being written (a copy in progress) must not be loaded half-finished.
     const v = `${r.engine}|${r.page}`;
-    if (versions && v !== versions && !state?.dirty && !previewFailure && !previewPending && !previewTimer && !pendingVolume && !actionBusy && !$('.modal') && !micOpening && !recorder && !stream && player.paused && !capturingHotkey && !document.activeElement?.matches('input,select,textarea')) { if (v === newVersion) location.reload(); newVersion = v; }
+    if (versions && v !== versions && !state?.live?.active && !state?.live?.protected && !state?.dirty && !previewFailure && !previewPending && !previewTimer && !pendingVolume && !actionBusy && !$('.modal') && !micOpening && !recorder && !stream && player.paused && !capturingHotkey && !document.activeElement?.matches('input,select,textarea')) { if (v === newVersion) location.reload(); newVersion = v; }
     else newVersion = null;
     versions = versions || v;
   } catch { if (++misses >= 2) $('#offline').hidden = false; }
@@ -2606,6 +2663,7 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
     const initialState = api('/api/state').catch(() => null);
     catalog = await api('/api/catalog');
     Studio.init();
+    LiveEngine.init();
     resetReadout();
     buildMic();
     buildGuitar();

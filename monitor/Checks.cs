@@ -106,6 +106,124 @@ sealed partial class Monitor
     }
 
 #if !ORIGINAL_MONITOR
+    static void CheckAdaptive()
+    {
+        var m = Synthetic(48000, 2, 96);
+        var src = new float[192]; var dst = new float[192];
+        Array.Fill(src, .375f);
+        m.Push(src, 96);
+        void Window(int first, int second)
+        {
+            int prior = m.margin;
+            for (int i = 0; i < 250; i++)
+            {
+                int lag = i == 80 ? first : i == 155 ? second : 0;
+                m.QueueCapture(src, 96, 0, (ulong)m.writePos, 0, 2 + lag);
+                Require(m.Pull(dst, 96, 0) == 96, "adaptive trim caused dropout");
+                for (int c = 0; c < dst.Length; ++c)
+                    Require(dst[c] == .375f, "volume gap during adaptive splice");
+            }
+            Require(Math.Abs(prior - m.margin) <= m.minMargin && m.margin >= m.minMargin &&
+                m.margin <= m.maxMargin && m.targetMargin <= m.maxMargin, "adaptive bounds");
+        }
+        Window(23, 0);
+        Require(m.margin == 96 && m.targetMargin == 96, "single late packet inflated target");
+        Window(7, 5);
+        Require(m.margin == 144 && m.targetMargin == 288, "did not react to recurring jitter");
+        using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+        {
+            var status = doc.RootElement;
+            Require(status.GetProperty("pressure").GetString() == "guarding" &&
+                status.GetProperty("targetMs").GetDouble() == 6 &&
+                status.GetProperty("cushionMs").GetDouble() == 3 &&
+                status.GetProperty("jitterMs").GetDouble() == 23,
+                "jitter/target telemetry");
+        }
+        for (int i = 0; i < 15; i++) Window(47, 50);
+        Require(m.margin == 576 && m.writePos - m.readPos == m.margin &&
+            m.underruns == 0 && m.suspectedClicks == 0, "bounded automatic cushion growth");
+        for (int i = 0; i < 9; i++) Window(0, 0);
+        Require(m.margin == 576, "reduced cushion too soon");
+        Window(0, 0);
+        Require(m.margin == 528, "did not relax after five clean seconds");
+        for (int i = 0; i < 120; i++) Window(0, 0);
+        Require(m.margin == m.minMargin && m.writePos - m.readPos == m.margin && m.underruns == 0,
+            "did not return to low latency");
+        using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+            Require(doc.RootElement.GetProperty("pressure").GetString() == "stable", "stuck in guarding");
+        Require(m.Pull(dst, 96, 0) == 48 && m.underruns == 1 && m.margin == 192, "emergency cushion");
+        using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+            Require(doc.RootElement.GetProperty("pressure").GetString() == "recovering" &&
+                doc.RootElement.GetProperty("jitterMs").GetDouble() == 0, "recovery status or stale jitter");
+        var tiny = Synthetic(48000, 2, 48);
+        for (int i = 0; i <= 500; i++)
+        {
+            tiny.Push(src, 48);
+            Require(tiny.Pull(dst, 48, 0) == 48, "short 1 ms output");
+        }
+        Require(tiny.stretched == 96 && tiny.writePos - tiny.readPos == 96 && tiny.fadeLeft == 0,
+            "short period prevented cushion growth");
+        tiny.Push(src, 48);
+        tiny.pending = 96;
+        Require(tiny.Pull(dst, 48, 0) == 48 && tiny.trimmed == 96 && tiny.fadeLeft == 0,
+            "short period prevented trim");
+        for (int c = 0; c < 96; ++c)
+            Require(Math.Abs(dst[c] - .375f) < 1e-6f, "short period gain jump");
+        Console.WriteLine("PASS: proactive jitter response, bounded splices, calm recovery and pressure telemetry");
+    }
+
+    static void CheckDetection()
+    {
+        foreach (int hz in new[] { 44100, 48000, 96000, 192000 })
+        {
+            var m = Synthetic(hz, 2, 96);
+            var block = new float[192];
+            // The edge ends in a different packet. A stereo click counts only once.
+            block[^1] = .54f; block[^2] = -.63f;
+            m.QueueCapture(block, 96, 0, 0, 0);
+            Require(m.suspectedClicks == 0, "early click classification");
+            Array.Clear(block);
+            block[20] = 1; block[21] = -1; // same burst, full scale in both channels
+            block[38] = 32767 / 32768f;
+            m.QueueCapture(block, 96, 0, 96, 0);
+            Require(m.suspectedClicks == 1 && m.inputClippedFrames == 2 && m.clippedFrames == 0,
+                "missed split impulse or double-counted stereo event");
+            Require(block[20] == 1 && block[21] == -1, "detector altered audio");
+            Array.Clear(block);
+            for (int i = 0; i < 24; i++) m.InspectCapture(block, 96);
+            block[40] = -.5f; block[42] = -.48f;
+            m.InspectCapture(block, 96);
+            Require(m.suspectedClicks == 2, "missed second impulse");
+            using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+                Require(doc.RootElement.GetProperty("suspectedClicks").GetInt32() == 2 &&
+                    doc.RootElement.GetProperty("inputClippedFrames").GetInt32() == 2, "input status counters");
+
+            var tones = Synthetic(hz, 2, 96);
+            for (int i = 0; i < 300; i++)
+            {
+                for (int f = 0; f < 96; f++)
+                {
+                    double t = Math.Tau * (i * 96 + f) / hz;
+                    block[2 * f] = (float)(.4 * Math.Sin(145 * t) + .26 * Math.Sin(437 * t));
+                    block[2 * f + 1] = (float)(.85 * Math.Sin(6100 * t));
+                }
+                tones.InspectCapture(block, 96);
+            }
+            Require(tones.suspectedClicks == 0 && tones.inputClippedFrames == 0, "sine mistaken for impulse");
+            Array.Clear(block);
+            var gap = Synthetic(hz, 2, 96);
+            block[^1] = .7f;
+            gap.QueueCapture(block, 96, 0, 0, 0);
+            Array.Clear(block);
+            gap.QueueCapture(block, 96, 1, 192, 0);
+            Require(gap.suspectedClicks == 0 && gap.micGlitches == 1, "gap also flagged as an impulse");
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++) gap.InspectCapture(block, 96);
+            Require(GC.GetAllocatedBytesForCurrentThread() == bytes, "allocated in realtime input detector");
+        }
+        Console.WriteLine("PASS: isolated impulses, packet boundaries, input clipping, tones, gaps, allocation-free detection");
+    }
+
     static unsafe void CheckSignal()
     {
         foreach (int sampleRate in new[] { 44100, 48000, 96000, 192000 })
@@ -210,6 +328,8 @@ sealed partial class Monitor
     {
 #if !ORIGINAL_MONITOR
         CheckSignal();
+        CheckAdaptive();
+        CheckDetection();
 #endif
         foreach (int channels in new[] { 1, 2, 6, 8 }) CheckPackets(channels);
         CheckSplice(72);
@@ -257,6 +377,9 @@ sealed partial class Monitor
             var dst = new float[src.Length];
             // Leave the target cushion queued to measure normal steady-state transfer.
             m.margin = m.minMargin;  // reached after sustained glitch-free playback
+#if !ORIGINAL_MONITOR
+            m.targetMargin = m.margin;
+#endif
             m.Push(Input(0, m.margin, 2), m.margin);
             int iterations = 4_800_000 / packet;
             var runs = new double[9];

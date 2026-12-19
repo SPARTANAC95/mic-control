@@ -15,14 +15,18 @@ const VoiceLab=(()=>{
   function monitorStats(s,k) {
     if(!Number.isFinite(s.queueMs)) return '';
     const drop=Number(s.underruns||0), glitches=Number(s.micGlitches||0), clipped=Number(s.clippedFrames||0), invalid=Number(s.invalidFrames||0);
-    const warn=drop||glitches||clipped||invalid||s.resyncs;
+    const clicks=Number(s.suspectedClicks||0), inputClips=Number(s.inputClippedFrames||0);
+    const warn=drop||glitches||clipped||invalid||s.resyncs||inputClips||clicks;
     return k('Audio stream',s.rebuffering?'<b class="vl-warn">Refilling buffer</b>':warn?'<b class="vl-warn">Check events below</b>':'<b class="vl-ok">Stable so far</b>')
       + k('Buffer',fmt(s.queueMs)+' ms queued · '+Number(s.resyncs||0)+' resets')
       + (Number.isFinite(s.transferMs)?k('Capture to submit',fmt(s.transferMs)+' ms observed'):'')
+      + (Number.isFinite(s.targetMs)?k('Adaptive buffer',fmt(s.targetMs)+' ms target · '+fmt(s.cushionMs)+' ms cushion'):'')
+      + (Number.isFinite(s.jitterMs)?k('Timing',fmt(s.jitterMs)+' ms jitter · '+({stable:'Stable',recovering:'Recovering',guarding:'Guarding'}[s.pressure]||'Measuring')):'')
+      + k('Input events',inputClips+' clipped frames · '+clicks+' possible clicks')
       + k('Output level',db(s.rms)+' RMS · '+db(s.peak)+' peak')
       + k('Capture gaps',glitches+' events · '+fmt(s.micMissingMs||0)+' ms missing')
       + k('Output events',clipped+' clipped frames · '+invalid+' invalid frames')
-      + k('Since start',Number(s.late||0)+' late buffers');
+      + k('Since start',Number(s.late||0)+' late buffers · '+drop+' underruns');
   }
   function markup(){
     return `<div class="modal-panel vl" role="dialog" aria-modal="true" aria-labelledby="vlTitle">
@@ -79,7 +83,8 @@ const VoiceLab=(()=>{
             <label class="vl-label"><input id="vlRoom" type="checkbox" checked>First 3 seconds are room tone</label>
             <p>WAV recommended. The first 20 seconds are used. Without room tone, you can compare sounds but calibration stays off.</p>
             <hr>
-            <h4>What you’ll hear</h4>
+            <h4>What you'll hear</h4>
+            <label class="vl-label" id="vlNativeRow"><input id="vlNative" type="checkbox">Preview with Rust Live</label>
             <p>Original input, your current mic settings, Studio Classic, any saved preset and a mono Opus voice chat simulation.</p>
             <p>Use headphones. The comparison cannot reproduce Discord filters, network loss or another listener’s setup.</p>
           </div>
@@ -92,7 +97,7 @@ const VoiceLab=(()=>{
             <div id="vlActions" hidden>
               <button class="btn white" id="vlAudition">Listen to suggestions</button>
               <button class="btn" id="vlPreview">Preview on live mic</button>
-              <p>Preview sends the checked changes to other apps. Use Apply in the mixer to keep them or Revert to undo.</p>
+              <p id="vlPreviewHelp">Preview sends the checked changes to other apps. Use Apply in the mixer to keep them or Revert to undo.</p>
               <div class="vl-profile"><input id="vlName" maxlength="40" aria-label="New calibrated preset" placeholder="Profile name"><button class="btn" id="vlSave">Save preset</button></div>
             </div>
           </div>
@@ -115,8 +120,15 @@ const VoiceLab=(()=>{
     const alert=text=>{el('Alert').textContent=text;hide('Alert',!text);if(text) $('.vl',modal).scrollTop=0;};
     const settings=clone(cur), dev=currentDevice(), device=state.deviceId;
     const detached=!!state.apo.detached;
+    hide('NativeRow',!state.live?.available);
+    el('Native').checked=!!state.live?.active;
+    if(state.live?.protected) {
+      el('Preview').textContent='Stage changes';
+      el('PreviewHelp').textContent='Protected mode keeps your applied sound live until you choose Apply.';
+    }
     const input=detached && dev?.channels!==1 ? ['guitar','in1'].includes(settings.route)?1:settings.route==='in2'?2:0 : 0;
-    el('Notice').textContent=detached?
+    el('Notice').textContent=state.live?.active?
+      'This records the physical microphone. Rust Live keeps sending audio to the cable. Mute your call and use headphones first.':detached?
       'Mic Control is disconnected. Recording uses the Windows input'+(input?' (Input '+input+')':'')+' and keeps processing disconnected. Use headphones and mute yourself in calls first.':
       'Mute yourself in calls first. Recording temporarily bypasses Mic Control effects in every app. Keep your usual mic gain and distance.';
     const config=Studio.voicePresets(state.presets).filter(p=>!p.fixedLevel||p.name!=='Studio Classic');
@@ -138,6 +150,7 @@ const VoiceLab=(()=>{
     };
     const issue=()=>{
       if(!dev || device!==state.deviceId || (!detached && !micConnected())) return 'Connect your selected mic in Settings before recording.';
+      if(!detached && state.live?.protected) return 'Protected mode keeps processing on. Import a dry recording or turn off protection to record.';
       if(!detached && cur.mute) return 'Unmute the microphone before recording.';
       if(!detached && cur.route==='guitar' && !cur.guitar.mute) return 'Mute Guitar in the bottom bar to isolate your voice.';
       if(state.monitor?.on) return 'Turn off Monitor in the bottom bar before recording.';
@@ -272,7 +285,7 @@ const VoiceLab=(()=>{
         run.recording=true;
         el('Prompt').textContent='Stay quiet';
         el('Guide').textContent='Measuring the room. Wait for the speech cue.';
-        el('Caption').textContent='Room tone';say(detached?'Mic Control stays disconnected.':'Original input is active for other apps.');
+        el('Caption').textContent='Room tone';say(state.live?.active?'Recording the raw mic. Rust Live is still active.':detached?'Mic Control stays disconnected.':'Original input is active for other apps.');
         result=await new Promise((resolve,reject)=>{
           run.reject=reject;
           run.limit=setTimeout(()=>reject(Error('Audio clock stalled. Check the device and retry.')),25500);
@@ -518,7 +531,8 @@ const VoiceLab=(()=>{
     const b64=obj=>btoa(Array.from(new TextEncoder().encode(JSON.stringify(obj)),c=>String.fromCharCode(c)).join(''));
     async function render(profile, signal) {
       const res=await fetch('/api/voice/render',{method:'POST',body:take,signal:AbortSignal.any([signal,AbortSignal.timeout(27000)]),
-        headers:{'Content-Type':'application/octet-stream','X-Mic-Control':'1','X-Voice-Settings':b64(profile)}});
+        headers:{'Content-Type':'application/octet-stream','X-Mic-Control':'1','X-Voice-Settings':b64(profile),
+          'X-Mic-Engine':el('Native').checked?'rust':'standard'}});
       if(!res.ok)throw Error((await res.json().catch(()=>({}))).error||'Effects could not be rendered.');
       const info=res.headers.get('X-Voice-Warnings');
       const warnings=info?JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(info),c=>c.charCodeAt(0)))):[];
@@ -596,7 +610,7 @@ const VoiceLab=(()=>{
       forget('tuned');el('RevealText').textContent='';
       const next=suggestions(), changed=toneKey(next)!==toneKey(settings);
       for(const id of ['Preview','Audition','Save']) el(id).disabled=!changed||saving;
-      el('Preview').disabled ||= detached;
+      el('Preview').disabled ||= detached && !state.live?.active;
       for(const [i,rec] of analysis.recommendations.entries()) {
         const check=$('[data-choice="'+i+'"]',modal);
         const val=check.checked?getPath(next,rec.path):rec.value;
@@ -614,7 +628,7 @@ const VoiceLab=(()=>{
       warn();
       if(!a.valid || !a.recommendations.length || !settings.enabled)return;
       el('Options').innerHTML=a.recommendations.map((r,i)=>`<label><input type="checkbox" data-choice="${i}" ${r.selected?'checked':''}><span><strong>${esc(r.title)}</strong><b data-value="${i}"></b><small>${esc(r.reason)}</small></span></label>`).join('');
-      if(detached){
+      if(detached && !state.live?.active){
         hide('Preview');
         $('p',el('Actions')).textContent='You can save a profile while disconnected. Reconnect in Settings to use it on your live mic.';
       }
@@ -630,14 +644,14 @@ const VoiceLab=(()=>{
       try {
         const latest=await api('/api/state');
         if(closed)return;
-        if(!latest.apo.micConnected || latest.deviceId!==device || latest.voiceMeasuring || latest.bypass || latest.monitor.on)
+        if((!latest.apo.micConnected && !latest.live?.active) || latest.deviceId!==device || latest.voiceMeasuring || latest.bypass || latest.monitor.on)
           throw Error('Check your selected mic. End A/B and monitoring before previewing live.');
         if(toneKey(cur)!==toneKey(settings)||toneKey(latest.current)!==toneKey(settings)||!latest.current.enabled)
           throw Error('Your active sound changed during this comparison. Reopen Voice Lab to use the new settings.');
         const before=clone(cur);
         await close();
         cur={...proposed,route:before.route,guitar:before.guitar,mute:before.mute,enabled:before.enabled};
-        changed();toast('Previewing the checked changes. Apply to keep them or Revert to undo.',6000);
+        changed();toast(latest.live?.protected?'Changes staged. Choose Apply to hear them.':'Previewing the checked changes. Apply to keep them or Revert to undo.',6000);
       } catch(e) {if(!closed)alert(e.message);}
       finally {saving=false;el('Preview').disabled=false;}
     };
@@ -668,6 +682,7 @@ const VoiceLab=(()=>{
       let peak=0;
       for(const x of samples)peak=Math.max(peak,Math.abs(x));
       if(!Number.isFinite(peak)||peak>8||peak<.00001){reset();alert('No usable audio detected. Check the input and record again.');return;}
+      el('Device').textContent=[dev?.adapter,dev?.name,currentName,el('Native').checked?'Rust Live':''].filter(Boolean).join('  ·  ');
       take=samples;duration=samples.length/rate;offset=room?3:0;selected='original';
       el('Seek').max=duration;el('Seek').disabled=false;hide('Chapters');
       hide('Prep');hide('Start');hide('Compare',false);hide('Transport',false);

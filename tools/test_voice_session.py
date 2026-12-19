@@ -263,6 +263,18 @@ class VoiceRenderTests(unittest.TestCase):
         self.assertEqual(warnings, self.render.return_value[1])
         self.assertEqual(original, (e.mic_file.read_bytes(), e.current, e.revision()))
 
+    def test_rust_preview_uses_local_gate_without_starting_live_audio(self):
+        self.engine.live.smart = True
+        self.devices.clear()
+        self.engine.refresh_devices()
+        with patch.object(server.live_engine, "preview", return_value=(self.pcm, [])) as preview:
+            reply = self.post(settings={"route": "guitar", "mute": True}, **{"X-Mic-Engine": "rust"})
+        self.assertEqual(reply.args, (200, self.pcm, "application/octet-stream"))
+        self.render.assert_not_called()
+        self.assertEqual(preview.call_args.args[1]["route"], "in1")
+        self.assertIs(preview.call_args.args[-1], True)
+        self.assertFalse(self.engine.live.active)
+
     def test_approved_import_still_renders_without_hardware(self):
         self.devices.clear()
         self.engine.refresh_devices()

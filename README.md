@@ -59,6 +59,22 @@ The highlighted name follows the last matching preset you chose, even if several
 - **Spectrum** opens the same input as **Meter**. **Freeze** holds the graph while the input meter continues. The two bars show RMS levels. Click the peak readout to clear the 1.5-second hold and the overload count. These are sample peaks. The graph uses a separate scale for the live spectrum and the filter response.
 - On **Guitar**, start the tuner and pluck one string at a time. It listens to the processed mix, so stay quiet and turn off pitch effects. Leaving the page stops tuning. A meter already running stays on.
 
+## Rust Live for Discord
+
+Rust Live is an optional Windows x64 engine. It runs the selected mic through the installed voice effects and sends mono audio to VB-Audio **CABLE Input**. Discord receives **CABLE Output**. Normal startup keeps your existing engine and saved mix. Rust Live never starts automatically on launch.
+
+1. To audition it first, open **Voice Lab**, check **Preview with Rust Live** and load a dry recording. This processes the take locally without changing the live route. The Opus track approximates voice chat.
+2. Mute yourself in the call. Choose a 48 kHz microphone in Settings and use input 1, input 2 or a mono mix. With Guitar enabled, mute Guitar to use input 1. Turn off Monitor and any Soundboard mic feed. Clips alone can still play.
+3. Apply or revert pending edits. In **Settings → Equalizer APO** choose **Disconnect**. This removes Mic Control processing and mute from the physical input and disables Sound modes. Other applications can hear the physical mic.
+4. In **Settings → Rust Live** select **Start Rust Live**. Wait for a running status. In Discord select **CABLE Output** as the input device and use Mic Test before unmuting. The cable playback endpoint must be the standard VB-Audio CABLE Input at 48 kHz, mono or stereo.
+5. **Mute cable** and the tray shortcut mute only this voice feed. The raw microphone and independent audio such as Soundboard clips stay available. Closing to the tray leaves the session running. **Stop Rust Live** or Quit ends it. To return to the original setup, mute the call, stop Rust Live, choose **Reconnect** and select the physical mic in Discord again.
+
+**Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Leave it off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
+
+The DSP uses 480-sample blocks and aligns effects to 1,536 samples for smooth switching. That totals 42 ms at 48 kHz. Device queues, the cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
+
+The diagnostics distinguish captured gaps, underruns, clipped frames and possible clicks. A possible click is an estimate. The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints and limits repeated process retries. A different device ID requires a manual start.
+
 ## Install
 
 1. **Equalizer APO**: install it from <https://sourceforge.net/projects/equalizerapo/>. In its
@@ -290,8 +306,11 @@ The render check needs FFmpeg and installed plugins. Benchmarks exercise individ
 
 ## For developers
 
+- `live_engine.py` supervises `native/bin/MicLive.exe`. The Rust process owns WASAPI, buffering and DSP. Its control pipes carry settings and diagnostic counters. The live path keeps all audio inside the native worker. The separate `--render` mode accepts an offline take. `--simulate` exercises stream updates with a generated tone and no devices.
+- Rebuild with `.\native\build.ps1` on a Windows x64 MSVC Rust toolchain with edition 2024 support. Add `-Offline` when Cargo dependencies are cached and `-WithPlugins` for all installed VST integration tests. Run `python tools/test_native_live.py` for the server, recovery and native process tests.
+
 - `voice-lab.js`, `voice-capture.js` and `voice-worker.js` manage the reference, audio-thread capture and worker-based analysis and Opus encoding. `voice-analysis.js` is dependency-free.
-- `voice_render.py` runs the installed VSTs in an isolated, timeout-bounded child process. Live system processing remains in Equalizer APO. The optional Windows x64 Rust library `voice/bin/VoiceCore.dll` accelerates gain and EQ in offline comparisons. Without it the renderer uses Python. Rebuild with `.\voice\build.ps1` using the x64 Windows MSVC Rust toolchain with edition 2024 support. No external crates are needed.
+- `voice_render.py` runs the installed VSTs in an isolated, timeout-bounded child process. The standard system route uses Equalizer APO. Rust Live has its own VST host. The optional Windows x64 Rust library `voice/bin/VoiceCore.dll` accelerates gain and EQ in offline comparisons. Without it the renderer uses Python. Rebuild with `.\voice\build.ps1` using the x64 Windows MSVC Rust toolchain with edition 2024 support. No external crates are needed.
 
 - `server.py`: the engine (local web server on port 47820, writes Equalizer APO's config, runs the monitor and tray)
 - `chain.py`: settings and the Equalizer APO config it generates

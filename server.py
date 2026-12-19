@@ -23,6 +23,8 @@ import time
 import traceback
 import webbrowser
 import winreg
+import xml.etree.ElementTree as ET
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NamedTuple
@@ -30,6 +32,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlsplit, parse_qs
 
 import chain
+import live_engine
 import player
 import soundboard
 
@@ -46,7 +49,7 @@ PORT = 47820
 URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
-PAGE_FILES = ("index.html", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
+PAGE_FILES = ("index.html", "live.js", "live.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
               "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js",
               "voice-lab.js", "voice-lab.css", "voice-analysis.js", "voice-capture.js", "voice-worker.js")
 PAGE_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
@@ -405,6 +408,10 @@ class Monitor:
     output with the least delay Windows allows. It stops by itself if this process goes away (its stdin
     closes), and is restarted here if it ever dies while it should be on (e.g. a USB dropout)."""
 
+    START_TIMEOUT = 15  # opening a driver can take longer than an ordinary callback
+    STATUS_TIMEOUT = 6  # one status per second, even for a silent input
+    STABLE_AFTER = 15
+
     def __init__(self, saved):
         saved = saved if isinstance(saved, dict) else {}
         self.output = str(saved.get("output") or "default")[:200]
@@ -417,6 +424,9 @@ class Monitor:
         self.error = None
         self.failures = 0
         self.retry_at = 0
+        self.started_at = self.last_status_at = None
+        self.recoveries = 0
+        self._recovering = False
         self.outputs = []
         self.outputs_at = None    # when the outputs were last listed (None = never). Timers here use the
         self.output_generation = 0
@@ -485,18 +495,28 @@ class Monitor:
             want = self.target(capture_guid) if self.on and capture_guid and MONITOR_EXE.exists() else None
             if want != self.running_for:
                 self.failures, self.retry_at = 0, 0  # reconnect immediately on a route change
+            if not self.on:
+                self._recovering = False
+                self.error = None
+            elif not want:
+                self._recovering = True
             alive = self.proc is not None and self.proc.poll() is None
             if alive and self.running_for == want:
+                # WASAPI can stop returning from a driver call while its process stays alive.
+                # A heartbeat measures helper health, never the loudness of a user's mic.
+                last = self.last_status_at
+                deadline = (self.started_at + self.START_TIMEOUT if last is None
+                            else last + self.STATUS_TIMEOUT)
+                if time.monotonic() >= deadline:
+                    self._stop(force=True)
+                    self._failed("Monitor stopped responding.")
                 return
             if alive:
                 self._stop()
             elif self.proc is not None:  # it exited on its own
-                self.proc = None
+                self.proc, self.status = None, {}
                 if want and self.running_for == want:
-                    self.failures += 1
-                    delay = min(30, 2 ** min(self.failures, 5))
-                    self.retry_at = time.monotonic() + delay
-                    log(f"monitor stopped: {self.error or 'exited'}; retrying in {delay} s")
+                    self._failed(self.error or "Monitor exited unexpectedly.")
             if self.on and not MONITOR_EXE.exists():
                 self.error = "The monitor program is missing (monitor\\bin\\MicMonitor.exe)."
             elif self.on and not capture_guid:
@@ -508,6 +528,13 @@ class Monitor:
             elif time.monotonic() >= self.retry_at:
                 self._start(want)
 
+    def _failed(self, reason):
+        self._recovering = True
+        self.failures += 1
+        delay = min(30, 2 ** min(self.failures - 1, 5))
+        self.retry_at, self.error = time.monotonic() + delay, reason
+        log(f"monitor stopped: {reason} Retrying in {delay} s.")
+
     def _start(self, want):
         cap, out, exclusive = want
         args = [str(MONITOR_EXE), "--capture", cap, "--render", out, "--volume", f"{self.volume:.3f}"]
@@ -517,12 +544,11 @@ class Monitor:
             self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          text=True, bufsize=1, creationflags=NO_WINDOW)
         except OSError as e:
-            self.error = f"Couldn't start the monitor: {e}"
             self.running_for = want
-            self.failures += 1
-            self.retry_at = time.monotonic() + min(30, 2 ** min(self.failures, 5))
+            self._failed(f"Couldn't start the monitor: {e}")
             return
         self.running_for, self.status, self.error = want, {}, None
+        self.started_at, self.last_status_at, self.retry_at = time.monotonic(), None, 0
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
 
     def _read(self, proc):
@@ -531,26 +557,42 @@ class Monitor:
                 msg = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(msg, dict) or proc is not self.proc:
+            if not isinstance(msg, dict):
                 continue
-            if "error" in msg:
-                err = str(msg["error"])
-                hint = next((h for code, h in MONITOR_ERRORS.items() if code in err), None)
-                self.error = hint or f"Monitor: {err}"
-            elif "latencyMs" in msg:
-                self.status = msg
-                if msg.get("underruns", 0) == 0:
-                    self.failures = 0
+            with self.lock:
+                # A dying helper must never update the replacement's heartbeat or error.
+                if proc is not self.proc:
+                    return
+                if "error" in msg:
+                    err = str(msg["error"])
+                    hint = next((h for code, h in MONITOR_ERRORS.items() if code in err), None)
+                    self.error = hint or f"Monitor: {err}"
+                elif (type(msg.get("latencyMs")) in (float, int) and msg["latencyMs"] >= 0
+                      and all(not isinstance(v, float) or math.isfinite(v) for v in msg.values())):
+                    self.status = msg
+                    self.last_status_at = time.monotonic()
+                    if self._recovering:
+                        self.recoveries += 1
+                        self._recovering = False
+                    # One good block between crashes cannot defeat exponential backoff.
+                    if self.last_status_at - self.started_at >= self.STABLE_AFTER:
+                        self.failures = 0
 
-    def _stop(self):
-        proc, self.proc, self.status = self.proc, None, {}
+    def _stop(self, force=False):
+        proc = self.proc
         if proc and proc.poll() is None:
-            try:
-                proc.stdin.write("q\n")
-                proc.stdin.flush()
-                proc.wait(2)
-            except (OSError, ValueError, subprocess.TimeoutExpired):
+            if not force:
+                try:
+                    proc.stdin.write("q\n")
+                    proc.stdin.flush()
+                    proc.wait(2)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    pass
+            if proc.poll() is None:
                 proc.kill()
+                proc.wait(timeout=1)
+        self.proc, self.status = None, {}
+        self.started_at = self.last_status_at = None
 
     def set_volume(self, v):
         self.volume = clamp_volume(v, self.volume)
@@ -565,12 +607,17 @@ class Monitor:
     def shutdown(self):
         with self.lock:
             self.on = False
+            self._recovering = False
+            self.failures, self.retry_at, self.error = 0, 0, None
             self._stop()
+            self.running_for = None
 
     def activity(self):
         proc = self.proc
         running = proc is not None and proc.poll() is None
         return {"on": self.on, "running": running, "status": self.status if running else {},
+                "retryInMs": max(0, round((self.retry_at - time.monotonic()) * 1000)) if self.on and self.retry_at else 0,
+                "failures": self.failures, "recoveries": self.recoveries,
                 "error": self.error if self.on else None}
 
     def public(self):
@@ -683,27 +730,38 @@ def set_autostart(on):
 
 
 def audio_crashes(since):
-    """(time, faulting module) for every crash of the Windows audio service (audiodg.exe) logged after
-    `since` (epoch seconds), newest first. Reads the Application log's "Application Error" events."""
+    """(epoch seconds, module) for audiodg crashes. None means the log could not be read."""
     minutes = max(1, int((time.time() - since) / 60) + 1)
     query = f"*[System[(EventID=1000) and TimeCreated[timediff(@SystemTime) <= {minutes * 60000}]]]"
     try:
-        out = subprocess.run(["wevtutil", "qe", "Application", f"/q:{query}", "/f:text", "/rd:true", "/c:20"],
-                             capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+        # Structured event data keeps working with localized Windows installations.
+        result = subprocess.run(["wevtutil", "qe", "Application", f"/q:{query}", "/f:xml", "/uni:true",
+                                 "/rd:true", "/c:20"], capture_output=True, timeout=5, creationflags=NO_WINDOW)
+        if result.returncode:
+            return None
+        raw = result.stdout
+        encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") or b"\x00" in raw[:8] else "utf-8"
+        xml = raw.decode(encoding).lstrip("\ufeff")
+        xml = re.sub(r"<\?xml[^?]*\?>", "", xml)
+        events = ET.fromstring("<events>" + xml + "</events>")
+    except (OSError, subprocess.SubprocessError, UnicodeError, ET.ParseError):
+        return None
     found = []
-    for event in out.split("Event[")[1:]:
-        if "audiodg.exe" not in event.lower():
+    for event in events.findall(".//{*}Event"):
+        stamp = event.find("{*}System/{*}TimeCreated")
+        fields = event.findall("{*}EventData/{*}Data")
+        data = {f.get("Name"): (f.text or "").strip() for f in fields}
+        # Older Application Error records use unnamed fields in the same order.
+        app_name = data.get("AppName") or (fields[0].text if fields else None)
+        module = data.get("ModuleName") or (fields[3].text if len(fields) > 3 else None)
+        if not module or stamp is None or Path(app_name or "").name.lower() != "audiodg.exe":
             continue
-        module = re.search(r"Faulting module name:\s*([^,\r\n]+)", event)
-        when = re.search(r"Date:\s*(\S+)", event)
         try:
-            t = time.mktime(time.strptime(when.group(1)[:19], "%Y-%m-%dT%H:%M:%S")) if when else time.time()
-        except ValueError:
-            t = time.time()
-        if module and t > since:
-            found.append((t, module.group(1).strip()))
+            t = datetime.fromisoformat(stamp.get("SystemTime", "").replace("Z", "+00:00")).timestamp()
+        except (OSError, OverflowError, ValueError):
+            continue
+        if t > since:
+            found.append((t, Path(module).name))
     return found
 
 
@@ -827,6 +885,7 @@ class MicControl:
         self.lock = WatchedLock()
         self.lib = chain.Library()
         data, restored = load_settings()
+        self.live = live_engine.Engine(data.get("live") if isinstance(data.get("live"), dict) else {})
         # shown once in the window, then dismissed
         self.notice = "Your settings file was damaged. Mic Control restored the last good copy." if restored else None
         self.applied = chain.sanitize(data.get("applied"), self.lib)
@@ -854,6 +913,7 @@ class MicControl:
         self.crash_checked = time.time()
         self.crashes_seen = set()  # (time, module) already handled: the log is read with a few seconds of overlap
         self.crash_cooldown = {}   # module -> when it was last acted on
+        self._pending_recovery_save = False
         # The off-switch (Settings > Equalizer APO > Disconnect): config.txt no longer pulls Mic Control in, so
         # mic and outputs are untouched in every app, and the self-repair leaves it that way until Reconnect.
         self.detached = data.get("detached") is True
@@ -894,20 +954,23 @@ class MicControl:
     def poll_devices(self, now, changed):
         """A hotplug wakes the next watchdog tick. Recheck periodically even if Windows misses one."""
         active = self.last_window is not None and now - self.last_window < 12
-        interval = 3 if active and changed is None else 15
+        waiting = ((not self.detached and self.device_id and not self.device())
+                   or (self.live.active and not self.live.worker))
+        interval = 2 if waiting else 3 if active and changed is None else 15
         if not changed and 0 <= now - self._last_scan < interval:
             return
         previous = self.outputs
         self.refresh_devices()
         # Even a tray-only session needs fresh mic status on unplug, replug or APO changes.
         self._environment = self.connection_state()
-        if active or self.monitor.on:
+        if active or getattr(self.monitor, "on", False):
             # The native helper also reports the Windows default and chat roles. Check those
             # occasionally even when the list itself is stable, and immediately on replug.
             max_age = 3 if changed else 10
             self.monitor.list_outputs(max_age=0 if self.outputs != previous else max_age)
 
     def refresh_devices(self):
+        old_route = self.device_id if self.device() else None
         devices, outputs = capture_devices(), playback_devices()
         self._last_scan = time.monotonic()
         if devices != self.devices or outputs != self.outputs:
@@ -924,6 +987,8 @@ class MicControl:
                 self.device_id = same[0]["id"]
                 log(f"the saved microphone has a new Windows id; following it ({same[0]['name']}, {same[0]['adapter']})")
         self.config_device()
+        if self.live.active:
+            self.live.check_route(self)
         if self.voice_hold and self.device() != self.voice_hold.device:
             # Unplug, endpoint reassignment, APO removal or format change invalidates this take.
             self.release_voice()
@@ -933,10 +998,12 @@ class MicControl:
             if self.last_text is not None:
                 self.write_mic(now=True)
             if self.last_text is not None or previous:
-                try:
-                    self.save()
-                except OSError as e:
-                    log(f"couldn't save the new microphone yet: {e}")
+                self._save_recovery()
+        route = self.device_id if self.device() else None
+        if old_route != route and getattr(self.monitor, "on", False):
+            # Stop a vanished route even if the helper still has an open stream.
+            # A replug can reuse the GUID, so do not inherit its old retry delay.
+            self.monitor.sync(route)
 
     def device(self):
         return next((d for d in self.devices if d["id"] == self.device_id), None)
@@ -1017,6 +1084,21 @@ class MicControl:
                 log(f"installed {dst.name}")
             except OSError as e:  # updated plugin still in use: the old copy keeps working until the next restart
                 log(f"couldn't update {dst.name} yet: {e}")
+
+    def capture_attached(self):
+        """Even a partial Mic Control include would double-process a Rust input."""
+        if not self.config_dir:
+            return False
+        try:
+            _, cfg = self.config_text(self.config_dir / "config.txt")
+        except OSError:
+            return True
+        selector = INCLUDE_LINE.split(":", 1)[1].strip().casefold()
+        for line in cfg.splitlines():
+            key, _, path = line.strip().partition(":")
+            if key.strip().casefold() == "include" and path.strip().strip('"').replace("/", "\\").casefold().endswith(selector):
+                return True
+        return False
 
     def is_hooked(self):
         if not self.config_dir:
@@ -1102,6 +1184,8 @@ class MicControl:
             raise ValueError("Equalizer APO is not installed.")
         self.release_voice()
         if detached:
+            # Stop monitoring before removing the processing that enforces mute.
+            self.monitor.shutdown()
             self.unhook()
         else:
             # Have both chains ready before reconnecting the user's config to them.
@@ -1139,7 +1223,7 @@ class MicControl:
         count as written."""
         try:
             if self.mic_file:
-                text = chain.render(self.current, self.lib, device_pattern(self.config_device()), self.plugin_dir, self.bypass)
+                text = chain.render(self.audible(), self.lib, device_pattern(self.config_device()), self.plugin_dir, self.bypass)
                 if self.config_matches(self.mic_file, text):
                     self.last_text = text
             if self.sound_file:
@@ -1149,16 +1233,25 @@ class MicControl:
         except Exception:  # noqa: BLE001 - then the normal write happens and reports whatever is wrong
             pass
 
+    def audible(self):
+        """Keep protected drafts out of all audio writes, including a mute or repair."""
+        return self.applied if self.live.protected else self.current
+
     def write_mic(self, now=False):
         """Write mic.txt. Every write makes Equalizer APO restart every plugin (a tiny audible gap, and
         each restart is a chance for a plugin to misbehave inside the audio service), so identical
         writes are skipped and changes closer together than RELOAD_GAP are merged into one trailing
         write. `now` skips the wait: mutes, closing, repairs."""
+        if self.live.active:
+            self.live.sync(self)
+            self._live_mixer = self.mixer_switches()
+            self.mic_error = None
+            return
         if not self.mic_file:
             self.mic_error = "Equalizer APO is not installed."
             return
         try:
-            text = chain.render(self.current, self.lib, device_pattern(self.config_device()), self.plugin_dir, self.bypass)
+            text = chain.render(self.audible(), self.lib, device_pattern(self.config_device()), self.plugin_dir, self.bypass)
             while self.lib.failures:
                 log("plugin state failed, using its defaults: " + self.lib.failures.pop())
             if text == self.last_text and self.config_matches(self.mic_file, text):
@@ -1325,9 +1418,14 @@ class MicControl:
     def find_crashes(self):
         """New crashes of the Windows audio service. Reading the Windows log can take a moment, so this runs
         without the settings lock; the log is read with a few seconds of overlap and repeats are dropped."""
-        since, self.crash_checked = self.crash_checked, time.time()
+        now = time.time()
+        since = max(self.crash_checked, now - 300)
+        crashes = audio_crashes(since - 5)
+        if crashes is None:
+            return []  # keep the watermark so the next poll retries this interval
+        self.crash_checked = now
         fresh = []
-        for crash in audio_crashes(since - 5):
+        for crash in crashes:
             module = crash[1].lower()
             # the same crash read again, or the same module again within two minutes (a crash loop, or an event
             # whose time couldn't be read): acting once is enough
@@ -1341,23 +1439,39 @@ class MicControl:
     def check_crashes(self, crashes=None):
         """Crash guard: if a bundled plugin crashed the Windows audio service, switch it off so the sound
         can't keep breaking; the rest of the chain keeps working. Called every CRASH_CHECK_EVERY seconds."""
+        mic_changed = sound_changed = False
         for when, module in self.find_crashes() if crashes is None else crashes:
             if module.lower() in {f.lower() for f in chain.SOUND_FILES.values()}:
                 log(f"Windows audio crashed in {module} (Sound modes); switching the sound mode off")
                 self.sound_crash = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
-                self.set_sound("off", crash=True)
+                self.sound = "off"
+                sound_changed = True
                 continue
             pid = self.lib.pid_for_file(module)
             log(f"Windows audio crashed in {module} at {time.strftime('%H:%M:%S', time.localtime(when))}"
                 + (f"; switching {pid} off" if pid and pid not in self.crashed else ""))
             if pid and pid not in self.crashed:
                 self.crashed[pid] = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
-                self._generation += 1  # remains disabled even when saving fails
-                self.lib.disabled = set(self.crashed)
-                self.release_voice(write=False)
-                self.last_text = None  # rewrite without it
-                self.write_mic(now=True)
-                self.save()
+                mic_changed = True
+        # Act on the complete batch before persisting it. A locked settings file must
+        # never leave the next faulting plugin active or cause repeated APO reloads.
+        if mic_changed:
+            self.lib.disabled = set(self.crashed)
+            self.release_voice(write=False)
+            self.write_mic(now=True)
+        if sound_changed:
+            self.write_sound()
+        if mic_changed or sound_changed:
+            self._generation += 1
+            self._save_recovery()
+
+    def _save_recovery(self):
+        try:
+            self.save()
+        except OSError as e:
+            if not self._pending_recovery_save:
+                log(f"Couldn't save recovered audio settings yet, retrying: {e}")
+            self._pending_recovery_save = True
 
     def _flush(self):
         with self.lock:
@@ -1367,6 +1481,8 @@ class MicControl:
     def heal(self):
         """Fix what other programs break: Peace or the Equalizer APO editor rewriting config.txt,
         a plugin file deleted, mic.txt removed. Runs every few seconds; cheap when all is fine."""
+        if self._pending_recovery_save:
+            self._save_recovery()
         if not self.config_dir or self.detached:  # disconnected on purpose: nothing to keep in place
             return
         try:
@@ -1403,9 +1519,12 @@ class MicControl:
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
                 "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached}
+        if self.live.protected or self.live.smart:
+            data["live"] = self.live.settings()
         keep_history()
         text = json.dumps(data, indent=1)
         write_atomic(STATE_FILE, text, durable=True)
+        self._pending_recovery_save = False
         self._generation += 1
         keep_backup(text)
 
@@ -1503,6 +1622,7 @@ class MicControl:
     def finalize(self):
         """Drop any preview that was never applied."""
         with self.lock:
+            self.live.stop()
             # The last slider move may return exactly to the applied value while the previous
             # preview is still on disk. Cancelling its trailing write must not strand that sound.
             self.voice_hold = None
@@ -1551,7 +1671,7 @@ class MicControl:
 
     def mixer_status(self):
         # Pings are deliberately lock-free. Never report a pending mute before the file was replaced.
-        muted, guitar_on, guitar_mute = self._live_mixer or self.mixer_switches()
+        muted, guitar_on, guitar_mute = self.mixer_switches() if self.live.active else (self._live_mixer or self.mixer_switches())
         return {"micConnected": self.mic_connected(), "muted": muted, "guitarOn": guitar_on, "guitarMute": guitar_mute}
 
     def revision(self):
@@ -1560,6 +1680,7 @@ class MicControl:
         return format(hash((self._generation, self._environment, self.notice, self.update_problem,
                             self.error, self.mic_connected(), self.bypass, bool(self.voice_hold), self.held, self.sound, self.sound_crash,
                             self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
+                            self.live.active, self.live.protected, self.live.smart,
                             self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
                             tray.alive(), tray.gave_up, self.monitor.on, self.monitor.output_generation)), "x")
 
@@ -1570,7 +1691,7 @@ class MicControl:
         if player:
             self.last_player = self.last_ping
         return {"ok": True, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
-                **self.mixer_status(), "detached": self.detached, "tray": tray.alive(),
+                **self.mixer_status(), "live": self.live.public(self), "detached": self.detached, "tray": tray.alive(),
                 "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
                 "soundMode": self.sound, "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
@@ -1600,6 +1721,7 @@ class MicControl:
                             "channels": o["channels"], "restartNeeded": restart})
         return {
             "revision": self.revision(),
+            "live": self.live.public(self),
             "engine": self.engine_version,
             "notice": self.notice,
             "hotkeys": {"mute": self.mute_hotkey, "ok": self.hotkey_ok, "tray": tray.alive()},
@@ -1647,6 +1769,26 @@ class MicControl:
             threading.Thread(target=reveal, daemon=True, name='show-window').start()
             return {'ok': True}
         with self.lock:
+            if path == "/api/live":
+                if body.get("start") is True and board is not None:
+                    # Serialize both microphone senders to avoid double voice or a mute bypass.
+                    with board.lock:
+                        if board.route_input:
+                            raise ValueError("Turn off the Soundboard microphone before starting Rust Live.")
+                        self.live.change(self, body)
+                else:
+                    self.live.change(self, body)
+                return self.snapshot()
+            if path in ("/api/quit", "/api/disconnect-and-quit", "/api/detach"):
+                self.live.stop()
+            if self.live.active and (
+                    path in ("/api/bypass", "/api/level", "/api/device", "/api/hook", "/api/restore",
+                             "/api/restart", "/api/voice/begin", "/api/crash-guard/clear")
+                    or (path == "/api/monitor" and body.get("on"))
+                    or (path == "/api/mixer" and ("guitarOn" in body or "guitarMute" in body))):
+                raise ValueError("Stop Rust Live before changing this control.")
+            if self.live.protected and path in ("/api/bypass", "/api/level", "/api/voice/begin", "/api/restore"):
+                raise ValueError("Turn off protected mode before changing this control.")
             if path == "/api/voice/begin":
                 return self.begin_voice(body)
             if path == "/api/voice/end":
@@ -1662,22 +1804,37 @@ class MicControl:
                 if "guitar" in (new["route"], self.current["route"]):
                     new["route"] = self.current["route"]
                 new["guitar"]["on"] = new["route"] == "guitar"
+                if self.live.active:
+                    if new["route"] != self.current["route"]:
+                        raise ValueError("Stop Rust Live before switching inputs.")
+                    live_engine.graph(new, self.lib, self.live.smart)
                 if new != self.current:
                     self._generation += 1
                 ended_voice = self.release_voice(write=False)
                 self.current = new
                 self.bypass, self.level_hold = False, None
                 self.write_mic(now=ended_voice)
-                return {**self.mixer_status(), "dirty": self.current != self.applied, "error": self.mic_error or self.config_error,
+                return {**self.mixer_status(), "live": self.live.public(self), "dirty": self.current != self.applied, "error": self.mic_error or self.config_error,
                         "latency": chain.chain_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000),
                         "guitarLatency": chain.guitar_latency_ms(self.current, self.lib, (self.device() or {}).get("rate") or 48000)}
             if path == "/api/apply":
+                reason = self.live.rejection()
+                if reason:
+                    raise ValueError(reason)
                 self.release_voice(write=False)
                 self.bypass, self.level_hold = False, None
-                self.write_mic(now=True)
-                if self.mic_error or self.config_error:
-                    raise ValueError(self.mic_error or self.config_error)
-                self.save_changes(applied=copy.deepcopy(self.current))
+                previous = self.applied
+                self.applied = copy.deepcopy(self.current)
+                try:
+                    self.write_mic(now=True)
+                    if self.mic_error or self.config_error:
+                        raise ValueError(self.mic_error or self.config_error)
+                    self.save()
+                except (OSError, ValueError):
+                    self.applied = previous
+                    if self.live.protected:
+                        self.write_mic(now=True)
+                    raise
             elif path in ("/api/revert", "/api/bypass"):
                 if path == "/api/bypass":
                     if not isinstance(body.get("on"), bool):
@@ -1794,11 +1951,11 @@ class MicControl:
                         except OSError:
                             m.output, m.mode, m.volume = previous["output"], previous["mode"], previous["volume"]
                             raise
+                    if "on" in body and m.on != body["on"]:
+                        m.on = body["on"]
+                        m.failures, m.retry_at, m.error = 0, 0, None
                 if m.volume != previous["volume"]:
                     m.set_volume(m.volume)
-                if "on" in body:
-                    m.on = bool(body["on"])
-                    m.failures, m.retry_at, m.error = 0, 0, None
                 m.sync(self.device_id if self.device() else None)
                 return {"monitor": m.public()}
             elif path in ("/api/presets/save", "/api/presets/delete", "/api/presets/rename"):
@@ -1934,6 +2091,7 @@ class MicControl:
 
 
 app = None
+board = None
 server = None
 
 
@@ -1950,6 +2108,15 @@ def voice_settings(encoded):
         return chain.sanitize(dict(raw, route="in1", mute=False, guitar={}), app.lib)
     except (ValueError, TypeError, OverflowError, RecursionError):
         raise ValueError("Invalid Voice Lab settings.") from None
+
+
+def soundboard_action(action, body):
+    if action == "route" and body.get("on") and body.get("mic"):
+        with board.lock:
+            if app.live.active:
+                raise ValueError("Rust Live already sends the mic. Choose clips only or stop Rust Live.")
+            return board.handle(action, body)
+    return board.handle(action, body)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2101,6 +2268,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 rate = (app.device() or {}).get("rate") or 48000
                 disabled = sorted(app.lib.disabled)
+                native = self.headers.get("X-Mic-Engine") == "rust"
+                smart = native and getattr(getattr(app, "live", None), "smart", False)
             finally:
                 app.lock.release()
 
@@ -2108,8 +2277,11 @@ class Handler(BaseHTTPRequestHandler):
 
             def process():
                 try:
-                    import voice_render
-                    result["audio"], result["warnings"] = voice_render.render(samples, settings, disabled, rate=rate)
+                    if native:
+                        result["audio"], result["warnings"] = live_engine.preview(samples, settings, disabled, smart)
+                    else:
+                        import voice_render
+                        result["audio"], result["warnings"] = voice_render.render(samples, settings, disabled, rate=rate)
                 except ValueError as error:
                     result["error"] = str(error)[:200]
                 except Exception:  # Avoid putting take data or renderer internals in the log.
@@ -2170,7 +2342,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Request must be a JSON object.")
             if self.path.startswith('/api/soundboard/'):
-                result = board.handle(self.path.removeprefix('/api/soundboard/'), body)
+                result = soundboard_action(self.path.removeprefix('/api/soundboard/'), body)
             elif self.path.startswith('/api/player/') and self.path != '/api/player/listen':
                 result = players.handle(self.path.removeprefix('/api/player/'), body)
             else:
@@ -2193,10 +2365,11 @@ use_tray = False
 
 
 def current_engine_version():
-    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name, "voice_render.py")
+    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name, "voice_render.py", "live_engine.py")
     # A standalone tray/monitor upgrade also requires a clean handover. Optional helpers
     # may be absent on a minimal install, so their absence must not prevent Python updates.
     native = [code_version(path.with_suffix(".dll")) or "absent" for path in (TRAY_EXE, MONITOR_EXE)]
+    native.append(code_version(live_engine.EXE) or "absent")
     return "|".join([app_versions(names), code_version(SOUNDBOARD_FILES[1]) or "-", *native])
 
 
@@ -2292,6 +2465,7 @@ def watchdog(signals=()):
     if nothing is unapplied, otherwise when asked."""
     global restart_after_shutdown
     last_tick, ticks, problems = time.monotonic(), 0, 0
+    crashes = []
     updates = UpdateWatch(app.engine_version)
     while True:
         time.sleep(1)
@@ -2314,20 +2488,26 @@ def watchdog(signals=()):
             app.monitor.sync(app.device_id if app.device_id and app.device() else None)
             closed = not background and app.window_closed(now)
             # reading the Windows crash log can take a moment: do it before taking the settings lock
-            crashes = app.find_crashes() if ticks % CRASH_CHECK_EVERY == 0 else []
+            if not crashes and ticks % CRASH_CHECK_EVERY == 0:
+                crashes = app.find_crashes()
             if app.lock.acquire(timeout=5):
                 try:
+                    # find_crashes() advances the event cursor. Carry the batch across
+                    # busy ticks and quarantine faulty plugins before attempting repair.
+                    if crashes:
+                        app.check_crashes(crashes)
+                        crashes = []
                     events = [signal.changed() for signal in signals]
                     changed = True if any(events) else None if not events or None in events else False
                     app.poll_devices(now, changed)
+                    app.live.tick(app)
                     if ticks % 5 == 0:
                         app.heal()
-                    if crashes:
-                        app.check_crashes(crashes)
                     app.check_hold()
                     version = current_engine_version()
                     candidate = updates.ready(version, time.monotonic())
-                    restart = app.restart_requested or bool(candidate and app.current == app.applied and not app.bypass and not app.held)
+                    restart = not app.live.active and (app.restart_requested or bool(
+                        candidate and not app.live.protected and app.current == app.applied and not app.bypass and not app.held))
                 finally:
                     app.lock.release()
             if restart:  # outside the lock: the check takes a few seconds
@@ -2341,8 +2521,9 @@ def watchdog(signals=()):
                     # During preflight another app window can start editing, or the update can change again.
                     with app.lock:
                         _code_cache.clear()  # revalidate the actual contents before handing over
-                        restart = (not app.quit_requested and current_engine_version() == version
-                                   and (app.restart_requested or (app.current == app.applied and not app.bypass and not app.held)))
+                        restart = (not app.quit_requested and not app.live.active and current_engine_version() == version
+                                   and (app.restart_requested or (not app.live.protected and app.current == app.applied
+                                                                 and not app.bypass and not app.held)))
         except Exception:  # noqa: BLE001 - the watchdog must outlive anything: it repairs, restarts and quits
             problems += 1
             if problems <= 5 or problems % 300 == 0:  # the same failure every second must not flood the log

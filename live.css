@@ -1,0 +1,60 @@
+/* Native engine. Keep the Windows input and Discord endpoint visually distinct. */
+#liveBtn {height:31px; padding-inline:11px; font-size:12.5px; color:#c8cfff; background:#252d47; border:1px solid #424e75}
+#liveBtn:hover:enabled {color:var(--text); background:#333f62}
+#liveBtn.running {color:var(--green); border-color:#396962}
+#liveBtn.running::after {content:""; width:6px; height:6px; border-radius:50%; background:currentColor}
+.banner.native {background:#161e31; border-color:#313e60}
+.banner.native b {color:#c7d0ff}
+#stStopLive, #liveStop {color:var(--red)}
+#stStopLive:hover {color:#ffb9c2}
+#liveStop {border-color:#6e3d4c; background:#39212c}
+#liveStop:hover:enabled {background:#482833}
+#liveEngine {scroll-margin-top:12px; overflow-wrap:anywhere; container-type:inline-size}
+#liveEngine:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+#liveEngine button:disabled {opacity:.55; cursor:not-allowed}
+.live-head {display:flex; align-items:center; flex-wrap:wrap; gap:10px}
+.live-head h2 {margin:0}
+#liveStatus {margin-right:auto; color:var(--dim); display:flex; gap:7px; align-items:center; font-size:12.5px}
+#liveStatus::before {content:""; width:6px; height:6px; border-radius:50%; background:currentColor}
+#liveStatus.running {color:var(--green)}
+#liveStatus.warn, .live-alert {color:var(--yellow)}
+#liveStatus.bad, #liveProblem {color:var(--red)}
+#liveHint, #liveProblem, #liveRail {margin:10px 0 0; font-size:13px; line-height:1.55}
+#liveRail b {font-weight:500; color:var(--text-2)}
+.live-path {display:grid; grid-template-columns:1.2fr 1fr 1fr; background:var(--well); border:1px solid var(--line); border-radius:10px; margin-top:16px; padding:14px 17px; gap:40px}
+.live-path div {display:flex; flex-direction:column; gap:5px; min-width:0; position:relative}
+.live-path small, .live-measures dt {font-size:12px; color:var(--dim)}
+.live-path b {font-size:13.5px; font-weight:500; line-height:1.4}
+.live-path div:last-child b {color:var(--accent)}
+.live-path div+div::before, .live-path div+div::after {position:absolute; content:""; color:var(--accent); top:50%}
+.live-path div+div::before {width:18px; height:1px; background:currentColor; left:-31px}
+.live-path div+div::after {width:6px; height:6px; left:-21px; border:solid currentColor; border-width:1px 1px 0 0; transform:translateY(-44%) rotate(45deg)}
+.live-options {display:grid; grid-template-columns:1fr 1fr; column-gap:32px; margin-top:16px}
+.live-options .row, .live-options .row:first-child {border-top:1px solid var(--line); padding:14px 0 0; align-items:center}
+.live-options .txt span {display:block; line-height:1.5; margin-top:4px}
+#liveTelemetry {margin-top:17px; border-top:1px solid var(--line); font-variant-numeric:tabular-nums}
+#liveTelemetry summary {color:var(--muted); font-weight:500; cursor:pointer; font-size:13px}
+#liveTelemetry summary:focus-visible {outline:2px solid var(--accent); outline-offset:3px}
+#liveTelemetry .desc {font-size:12px; margin:10px 0 0}
+.live-measures {display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:14px; margin:16px 0}
+.live-measures dd {margin:5px 0 0; font-size:15px; font-weight:500}
+#liveDetails {margin-bottom:0}
+#liveDetails dd {font-size:13px}
+.live-protected #saveState:not(.dirty) {color:var(--green)}
+@container (max-width:685px) {
+  .live-measures {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .live-options {grid-template-columns:1fr; row-gap:13px}
+}
+@container (max-width:520px) {
+  .live-head {display:grid; grid-template-columns:1fr auto}
+  #liveStatus {margin-right:0; justify-self:end}
+  #liveStart, #liveStop, #liveSetup {grid-column:1/-1; justify-content:center}
+  .live-path {grid-template-columns:1fr; gap:10px; padding:12px}
+  .live-path div {display:grid; grid-template-columns: 100px 1fr; align-items:baseline}
+  .live-path div+div::before, .live-path div+div::after {display:none}
+  .live-measures {grid-template-columns:1fr 1fr}
+}
+@media(max-width:520px) {
+  .live-protected #saveState::after {content:"Protected"}
+  .live-protected #saveState.dirty::after {content:"Draft"}
+}

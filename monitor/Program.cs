@@ -2,8 +2,8 @@
 //
 // Captures the mic endpoint in shared mode (includes active Equalizer APO effects,
 // before any extra processing by the chat app) and plays it to an output endpoint. A capture thread and a render thread, each woken by Windows
-// when its device needs data, share an adaptive jitter buffer: it keeps only a small cushion (grown after a
-// dropout, shrunk again when things are calm) and trims or stretches it with short crossfades, so two
+// when its device needs data, share an adaptive jitter buffer: it grows a small cushion for repeated late
+// packets, relaxes when things are calm, and trims or stretches with short crossfades, so two
 // devices with different clocks never drift into extra delay. The output gets exactly one period at a time.
 // Both threads run as "Pro Audio" (MMCSS). The output can run in exclusive mode at the hardware's minimum
 // period (skips the Windows mixer).
@@ -103,14 +103,20 @@ sealed partial class Monitor
 
     // jitter buffer: aim for `margin` frames left over at the low point of each half-second window
     const int XF = 64;             // crossfade length for trims/stretches (1.3 ms)
-    int margin, minMargin, maxMargin;
+    int margin, targetMargin, minMargin, maxMargin;
+    int longestLag, secondLag;     // two highest capture timing errors in the current window, in frames
+    long lastUnderruns, lastResyncs, lastMicGlitches;
     long minFill = long.MaxValue, windowFrames, calmFrames, framesOut;
     bool playing, rebuffering;
-    int fadeLeft; long fadeOld;    // after a splice: frames still fading out from the old continuation
+    int fadeLeft, fadeSpan; long fadeOld; // frames fading out from the old continuation
     long pending;                  // splice decided by Adapt, done at the next pull (+ skip ahead, - replay)
     long trimmed, stretched, underruns, late;
     // mic-side health: packets Windows flagged as broken, frames missing from the stream, longest wait for a packet
     long micGlitches, micMissing; ulong nextPos; double micMaxWait;
+    double jitterMs;
+    long suspectedClicks, inputClippedFrames;
+    int clickCooldown;
+    ImpulseWatch[] impulseWatches;
     double padSum, lowSum; long padCount, lowCount;
     // Capture and render use separate clocks. This anchor belongs to the ring, never to the wall clock.
     long anchorFrame, firstValidFrame, resyncs, invalidFrames;
@@ -252,12 +258,13 @@ sealed partial class Monitor
                         Audio.Check(capSvc.GetBuffer(out IntPtr data, out uint n, out uint flags, out ulong pos, out ulong qpc), "mic buffer");
                         lastCapture = Environment.TickCount64;
                         long nowTick = Stopwatch.GetTimestamp();
-                        if (lastPacket != 0) micMaxWait = Math.Max(micMaxWait, (nowTick - lastPacket) * 1000.0 / Stopwatch.Frequency);
+                        double waitMs = lastPacket == 0 ? 0 : (nowTick - lastPacket) * 1000.0 / Stopwatch.Frequency;
+                        micMaxWait = Math.Max(micMaxWait, waitMs);
                         lastPacket = nowTick;
                         if (tmp.Length < n * outCh) tmp = new float[n * outCh];
                         ReadCapture(tmp, data, (int)n, inCh, inFloat, inBits, (flags & 2) != 0);
                         Audio.Check(capSvc.ReleaseBuffer(n), "release mic");
-                        QueueCapture(tmp, (int)n, flags, pos, qpc);
+                        QueueCapture(tmp, (int)n, flags, pos, qpc, waitMs);
                     }
                 }
                 // Device removal can silence the event handle without delivering an HRESULT.
@@ -294,7 +301,7 @@ sealed partial class Monitor
         }
     }
 
-    void QueueCapture(float[] src, int frames, uint flags, ulong pos, ulong qpc)
+    void QueueCapture(float[] src, int frames, uint flags, ulong pos, ulong qpc, double waitMs = 0)
     {
         // The first WASAPI packet is often marked as a discontinuity. It has no predecessor.
         bool trusted = (flags & 4) == 0;
@@ -306,7 +313,78 @@ sealed partial class Monitor
             micMissing += (long)(pos - nextPos);
         bool reset = gap && (flagged || pos - nextPos >= (ulong)capPacket);
         nextPos = trusted && pos <= ulong.MaxValue - (uint)frames ? pos + (uint)frames : 0;
-        Push(src, frames, trusted ? qpc : 0, reset);
+        // Examine the actual captured mix before monitor volume, padding and drift corrections.
+        // Packet gaps are already counted above. Do not classify an edge across a gap as a click.
+        if (flagged || gap || (flags & 2) != 0) Array.Clear(impulseWatches);
+        if ((flags & 2) == 0) InspectCapture(src, frames);
+        else clickCooldown = Math.Max(0, clickCooldown - frames);
+
+        // A larger packet is expected to take longer. Ignore startup and lost device frames,
+        // which no amount of buffering could restore. Use the host clock, independent of QPC flags.
+        double lagMs = !flagged && !gap && writePos >= rate / 10
+            ? Math.Max(0, waitMs - frames * 1000.0 / rate) : 0;
+        jitterMs = Math.Max(jitterMs, lagMs);
+        int lag = (int)Math.Min(maxMargin, Math.Round(lagMs * rate / 1000.0));
+        Push(src, frames, trusted ? qpc : 0, reset, lag);
+    }
+
+    // Evidence of a short impulse, not proof of a device failure. Look for a sharp edge
+    // out of quiet local slopes, a fast opposite step, and a return to the same baseline.
+    // This history survives packet splits. The detector never edits a sample.
+    struct ImpulseWatch
+    {
+        float last, step1, step2, meanStep, baseline, edge;
+        int seen, state;
+
+        public bool Observe(float value, int width, float smoothing)
+        {
+            float delta = value - last, step = Math.Abs(delta);
+            bool hit = false;
+            if (state > 0)
+            {
+                if (Math.Abs(value - baseline) < Math.Abs(edge) * .2f &&
+                    Math.Abs(delta + edge) < Math.Abs(edge) * .35f) state = -2;
+                else state--;
+            }
+            else if (state < 0)
+            {
+                if (step > Math.Abs(edge) * .2f) state = 0;
+                else if (++state == 0) hit = true;
+            }
+            else if (seen >= 3 && step > .1f && step > 8 * meanStep &&
+                     Math.Max(step1, step2) < step * .2f)
+            {
+                state = width; baseline = last; edge = delta;
+            }
+            if (seen < 3) seen++;
+            meanStep += (step - meanStep) * smoothing;
+            last = value; step2 = step1; step1 = step;
+            return hit;
+        }
+    }
+
+    void InspectCapture(float[] src, int frames)
+    {
+        int width = Math.Max(1, rate / 8000);  // up to 125 microseconds
+        float smoothing = Math.Min(1f, 500f / rate);
+        for (int f = 0; f < frames; f++)
+        {
+            bool clipped = false, click = false;
+            for (int c = 0; c < outCh; c++)
+            {
+                float value = src[f * outCh + c];
+                // Include both rails of signed 16-bit input (+32767 / 32768 and -1).
+                if (Math.Abs(value) >= .99996f) clipped = true;
+                click |= impulseWatches[c].Observe(value, width, smoothing);
+            }
+            if (clipped) inputClippedFrames++;
+            if (clickCooldown > 0) clickCooldown--;
+            if (click && clickCooldown == 0)
+            {
+                suspectedClicks++;
+                clickCooldown = Math.Max(1, rate / 100);   // one event per burst, across channels
+            }
+        }
     }
 
     // Process on the render side so already queued audio responds to volume changes. Keep one
@@ -383,20 +461,23 @@ sealed partial class Monitor
         rampFrames = Math.Max(1, (rate * 8 + 500) / 1000);
         releaseFrames = Math.Max(1, rate * 2 / 1000);
         lastOutputFrame = new float[outCh];
-        minMargin = rate / 1000;
-        maxMargin = rate * 12 / 1000;
-        margin = rate * 2 / 1000;
+        impulseWatches = new ImpulseWatch[outCh];
+        minMargin = Math.Max(1, (rate + 999) / 1000);
+        maxMargin = Math.Max(minMargin, rate * 12 / 1000);
+        margin = targetMargin = Math.Max(minMargin, rate * 2 / 1000);
         // Keep all unread audio through the 100 ms limit, even at 192 kHz. Reserve space for
         // an active crossfade and its previous stream when skipping or replaying a short region.
         ringFrames = Math.Max(Math.Max(16384, capPacket * 16), rate / 10 + maxMargin + XF);
         ring = new float[ringFrames * outCh];
     }
 
-    void Push(float[] src, int frames, ulong qpc = 0, bool gap = false)
+    void Push(float[] src, int frames, ulong qpc = 0, bool gap = false, int lag = 0)
     {
         lock (ringLock)
         {
             if (gap) Resync(writePos);
+            if (lag > longestLag) { secondLag = longestLag; longestLag = lag; }
+            else if (lag > secondLag) secondLag = lag;
             anchorFrame = writePos;
             anchorMs = qpc / 10000.0;
             // Interleaved channels are contiguous. One block copy, or two across the wrap point.
@@ -425,6 +506,7 @@ sealed partial class Monitor
         fadeLeft = 0; pending = 0;
         minFill = long.MaxValue;
         calmFrames = windowFrames = 0;
+        longestLag = secondLag = 0;
         restartPending = true;
         resyncs++;
     }
@@ -445,10 +527,13 @@ sealed partial class Monitor
             }
             if (pending != 0 && fadeLeft == 0)
             {
-                if (pending > 0 ? avail >= pending + Math.Max(XF, frames)
-                                : avail >= XF && readPos + pending >= firstValidFrame && avail - pending < ringFrames)
+                // A 1 ms stream can have only 48 frames here, even with perfect timing.
+                // Fade within both valid continuations instead of rejecting every splice.
+                long overlap = Math.Min(XF, avail - Math.Max(0, pending));
+                if (overlap > 0 && (pending > 0 ? avail >= pending + frames
+                                    : readPos + pending >= firstValidFrame && avail - pending < ringFrames))
                 {
-                    fadeOld = readPos; readPos += pending; fadeLeft = XF;
+                    fadeOld = readPos; readPos += pending; fadeLeft = fadeSpan = (int)overlap;
                     if (pending > 0) trimmed += pending; else stretched -= pending;
                     avail = writePos - readPos;
                 }
@@ -463,7 +548,7 @@ sealed partial class Monitor
             for (int f = 0; f < blend; f++)
             {
                 int at = (int)(readPos % ringFrames) * outCh, o = f * outCh;
-                float g = fadeLeft / (float)XF;
+                float g = fadeLeft / (float)fadeSpan;
                 int old = (int)(fadeOld % ringFrames) * outCh;
                 for (int c = 0; c < outCh; c++) dst[o + c] = ring[at + c] * (1 - g) + ring[old + c] * g;
                 fadeLeft--; fadeOld++; readPos++;
@@ -482,6 +567,8 @@ sealed partial class Monitor
             {
                 underruns++;
                 margin = Math.Min(maxMargin, margin + rate * 3 / 1000);
+                targetMargin = Math.Max(targetMargin, margin);
+                longestLag = secondLag = 0;
                 playing = false; rebuffering = true;
                 firstValidFrame = readPos;
                 fadeLeft = 0; pending = 0;
@@ -498,17 +585,29 @@ sealed partial class Monitor
         }
     }
 
-    // Every half second: move the low point of the buffer to `margin` with one crossfaded splice.
+    // Every half second, guard against recurring scheduling delays before a dropout.
+    // A single delayed packet never inflates the target. Move at most 1 ms per window
+    // and remove 1 ms per five quiet seconds, always within the 1–12 ms bounds.
     void Adapt()
     {
+        int step = minMargin;
+        int needed = secondLag > step / 2 ? Math.Min(maxMargin, step + secondLag) : minMargin;
+        if (needed >= targetMargin) { targetMargin = needed; calmFrames = 0; }
+        else if ((calmFrames += windowFrames) >= rate * 5L)
+        {
+            targetMargin = Math.Max(needed, targetMargin - step);
+            calmFrames = 0;
+        }
+        margin += Math.Clamp(targetMargin - margin, -step, step);
+        longestLag = secondLag = 0;
         if (playing && minFill != long.MaxValue)
         {
             lowSum += minFill; lowCount++;
-            if (minFill > margin + rate / 2000) pending = minFill - margin;       // waiting too long: skip ahead
-            else if (minFill < margin / 2) pending = minFill - margin;            // cutting it close: replay a moment
+            // Never replay more than 2 ms. Trim a large backlog in one splice to
+            // avoid carrying extra latency for seconds after an output stall.
+            long error = minFill - margin;
+            pending = Math.Abs(error) > step / 2 ? Math.Max(error, -2 * step) : 0;
         }
-        calmFrames += windowFrames;
-        if (calmFrames >= rate * 45L && margin > minMargin) { margin = Math.Max(minMargin, margin - rate / 2000); calmFrames = 0; }
         minFill = long.MaxValue; windowFrames = 0;
     }
 
@@ -521,6 +620,7 @@ sealed partial class Monitor
     string Status(long cl, long rl)
     {
         double low, pad; long tr, st, un, resets, queued; bool refilling;
+        int current, target;
         double peakLevel, rms; long clips;
         double averageTransfer;
         lock (meterLock)
@@ -534,6 +634,7 @@ sealed partial class Monitor
         lock (ringLock)
         {
             resets = resyncs; queued = writePos - readPos; refilling = rebuffering;
+            current = margin; target = targetMargin;
             low = lowCount > 0 ? lowSum / lowCount : margin; pad = padCount > 0 ? padSum / padCount : renPeriod;
             // Both latency terms should describe this interval, even after hours of monitoring.
             lowSum = padSum = 0; lowCount = padCount = 0; tr = trimmed; st = stretched; un = underruns;
@@ -545,14 +646,19 @@ sealed partial class Monitor
         double output = mode == "exclusive" ? ms(renPeriod) : ms(pad) + ms(renPeriod);
         double drivers = (cl + rl) / 10000.0;
         double total = ms(capPacket) + ms(low) + output + drivers;
+        string pressure = refilling || un != lastUnderruns || resets != lastResyncs || micGlitches != lastMicGlitches
+            ? "recovering" : target > rate * 2 / 1000 ? "guarding" : "stable";
+        lastUnderruns = un; lastResyncs = resets; lastMicGlitches = micGlitches;
         string transfer = averageTransfer < 0 ? "null" : averageTransfer.ToString("0.00", CultureInfo.InvariantCulture);
         string result = string.Format(CultureInfo.InvariantCulture,
             "{{\"mode\":\"{0}\",\"rate\":{1},\"micPeriodMs\":{2:0.00},\"outputPeriodMs\":{3:0.00},\"bufferMs\":{4:0.00},\"outputMs\":{5:0.00},\"driverMs\":{6:0.0},\"latencyMs\":{7:0.0},\"cushionMs\":{8:0.0},\"trimmedMs\":{9:0},\"stretchedMs\":{10:0},\"underruns\":{11},\"late\":{12},\"peak\":{13:0.000},\"micGlitches\":{14},\"micMissingMs\":{15:0.0},\"micMaxWaitMs\":{16:0.0},\"mmcss\":\"{17}/{18}\"," +
-            "\"rms\":{19:0.000000},\"clippedFrames\":{20},\"invalidFrames\":{21},\"queueMs\":{22:0.00},\"rebuffering\":{23},\"resyncs\":{24},\"transferMs\":{25}}}",
-            mode, rate, ms(capPacket), ms(renPeriod), ms(low), output, drivers, total, ms(margin),
+            "\"rms\":{19:0.000000},\"clippedFrames\":{20},\"invalidFrames\":{21},\"queueMs\":{22:0.00},\"rebuffering\":{23},\"resyncs\":{24},\"transferMs\":{25}," +
+            "\"suspectedClicks\":{26},\"inputClippedFrames\":{27},\"jitterMs\":{28:0.00},\"targetMs\":{29:0.00},\"pressure\":\"{30}\"}}",
+            mode, rate, ms(capPacket), ms(renPeriod), ms(low), output, drivers, total, ms(current),
             ms(tr), ms(st), un, Interlocked.Read(ref late), peakLevel, micGlitches, ms(micMissing), micMaxWait, ProAudio.Granted, ProAudio.Granted + ProAudio.Refused,
-            rms, clips, invalidFrames, ms(queued), refilling ? "true" : "false", resets, transfer);
-        micMaxWait = 0;
+            rms, clips, invalidFrames, ms(queued), refilling ? "true" : "false", resets, transfer,
+            suspectedClicks, inputClippedFrames, jitterMs, ms(target), pressure);
+        micMaxWait = jitterMs = 0;
         return result;
     }
 }

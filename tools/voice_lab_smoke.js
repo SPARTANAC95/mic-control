@@ -124,8 +124,14 @@ async page=>{
   await exit();
   await page.evaluate(async()=>takeState(await api('/api/hook',{})));
   await open();await page.uncheck('#vlRoom');
+  const rust = await page.isVisible('#vlNative');
+  if (rust) await page.check('#vlNative');
   await page.setInputFiles('#vlFile',{name:'Practice.wav',mimeType:'audio/wav',buffer:Buffer.from(wave,'base64')});
   await page.waitForSelector('[data-track=original]:enabled');
+  if (rust) {
+    await page.waitForSelector('[data-track=current]:enabled',{timeout:24000});
+    check((await page.textContent('#vlDevice')).includes('Rust Live'),'Missing Rust renderer indicator');
+  }
   check((await page.textContent('#vlAdvice')).includes('Comparison only'),'Room-free comparison offered live calibration');
   await exit();
 }

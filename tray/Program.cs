@@ -54,7 +54,7 @@ sealed class Tray : IDisposable
         { ("off", "Off"), ("movie", "Movie"), ("night", "Night"), ("game", "Game"), ("competitive", "Competitive"), ("voice", "Voice"), ("music", "Music") };
     readonly SynchronizationContext ui;
     Icon live, muted, liveMon, mutedMon;
-    bool isMuted, monitorOn, busy, disconnected, quitting, micConnected, muting;
+    bool isMuted, monitorOn, busy, disconnected, quitting, micConnected, muting, cable, confirmed;
     int refreshVersion;
     string soundMode = "off";
     IntPtr hiddenWindow;
@@ -120,6 +120,20 @@ sealed class Tray : IDisposable
             var answer = await Post("api/mixer", command);
             if (answer == null) { osd.Flash("Mute change unconfirmed", true); return; }
             using var doc = JsonDocument.Parse(answer);
+            if (doc.RootElement.TryGetProperty("live", out var engine) && engine.GetProperty("active").GetBoolean())
+            {
+                bool wanted = doc.RootElement.GetProperty("current").GetProperty("mute").GetBoolean();
+                // Wait for the audio thread to acknowledge the mute, not just the settings write.
+                for (int attempt = 0; attempt < 6 && cable && (!confirmed || isMuted != wanted); ++attempt)
+                {
+                    await Task.Delay(90);
+                    await Refresh(afterCommand: true);
+                }
+                if (cable && confirmed && isMuted == wanted)
+                    osd.Flash(wanted ? "Cable muted" : "Cable unmuted", wanted);
+                else osd.Flash("Cable mute unconfirmed", true);
+                return;
+            }
             var apo = doc.RootElement.GetProperty("apo");
             if (apo.GetProperty("detached").GetBoolean() || !apo.GetProperty("micConnected").GetBoolean())
             {
@@ -183,12 +197,16 @@ sealed class Tray : IDisposable
             if (version != refreshVersion) return; // a newer command overtook this poll
             var r = doc.RootElement;
             disconnected = r.TryGetProperty("detached", out var off) && off.GetBoolean();
-            quitItem.Text = disconnected ? "Quit (already disconnected)" : "Quit and keep saved sound";
+            cable = r.TryGetProperty("live", out var engine) && engine.GetProperty("active").GetBoolean();
+            confirmed = cable && engine.GetProperty("running").GetBoolean() &&
+                        engine.GetProperty("status").TryGetProperty("muted", out var ack) &&
+                        ack.GetBoolean() == r.GetProperty("muted").GetBoolean();
+            quitItem.Text = cable ? "Stop Rust Live and quit" : disconnected ? "Quit (already disconnected)" : "Quit and keep saved sound";
             disconnectItem.Visible = !disconnected;
-            micConnected = !disconnected && r.TryGetProperty("micConnected", out var connected) && connected.GetBoolean();
+            micConnected = cable || (!disconnected && r.TryGetProperty("micConnected", out var connected) && connected.GetBoolean());
             muteItem.Enabled = micConnected && !muting;
             soundMenu.Enabled = !disconnected;
-            monitorItem.Enabled = true;
+            monitorItem.Enabled = !cable;
             isMuted = micConnected && r.TryGetProperty("muted", out var m) && m.GetBoolean();
             var mon = r.GetProperty("monitor");
             monitorOn = mon.GetProperty("on").GetBoolean();
@@ -212,14 +230,15 @@ sealed class Tray : IDisposable
             foreach (ToolStripMenuItem item in soundMenu.DropDownItems) item.Checked = (string)item.Tag! == soundMode;
             soundMenu.Text = disconnected ? "Sound modes off" : held ? $"Sound paused ({modeName})" : $"Sound mode: {modeName}";
             string snd = soundMode == "off" ? "" : held ? " - sound paused" : $" - {modeName}";
-            icon.Icon = isMuted ? (running ? mutedMon : muted) : (running ? liveMon : live);
+            icon.Icon = isMuted && (!cable || confirmed) ? (running ? mutedMon : muted) : (running ? liveMon : live);
             bool bypass = r.TryGetProperty("bypass", out var bp) && bp.GetBoolean();
-            string state = disconnected ? "disconnected" : !micConnected ? "mute unavailable" :
+            string state = cable ? !confirmed ? "Rust Live waiting" : isMuted ? "cable muted" : "cable live" :
+                disconnected ? "disconnected" : !micConnected ? "mute unavailable" :
                 isMuted ? "mic muted" : bypass ? "effects bypassed" : "mic unmuted";
             icon.Text = Trim($"{Title} - {state}{snd}{lat}");
-            muteItem.Text = micConnected ? "Mute mic" : "Mute unavailable";
-            muteItem.Checked = isMuted;
-            monitorItem.Text = monitorOn && !running ? "Monitor (waiting)" : "Monitor (hear yourself)";
+            muteItem.Text = cable ? confirmed ? "Mute cable only" : "Mute cable only (pending)" : micConnected ? "Mute mic" : "Mute unavailable";
+            muteItem.Checked = isMuted && (!cable || confirmed);
+            monitorItem.Text = cable ? "Monitor off during Rust Live" : monitorOn && !running ? "Monitor (waiting)" : "Monitor (hear yourself)";
             monitorItem.Checked = monitorOn;
             if (mustReport)
             {
@@ -230,7 +249,7 @@ sealed class Tray : IDisposable
         catch
         {
             if (version != refreshVersion) return;
-            micConnected = muteItem.Enabled = monitorItem.Enabled = soundMenu.Enabled = false;
+            cable = confirmed = micConnected = muteItem.Enabled = monitorItem.Enabled = soundMenu.Enabled = false;
             muteItem.Checked = monitorItem.Checked = false;
             muteItem.Text = "Mute unavailable";
             monitorItem.Text = "Monitor unavailable";

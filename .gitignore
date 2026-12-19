@@ -20,6 +20,8 @@ obj/
 **/bin/Debug/
 *.pdb
 
+native/target/
+
 # local validation artifacts
 .playwright-cli/
 output/

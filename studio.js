@@ -72,7 +72,7 @@ const Studio = (() => {
     const kept = memory.get(letter).sound;
     cur = {...clone(kept), route:cur.route, mute:cur.mute, guitar:cur.guitar, enabled:cur.enabled};
     changed();
-    toast(`Previewing ${letter}. Apply to keep this sound.`);
+    toast(state.live?.protected ? `Snapshot ${letter} loaded as a draft.` : `Previewing ${letter}. Apply to keep this sound.`);
   }
   function buildSnapshots() {
     for (const letter of ['A','B']) {
@@ -237,7 +237,7 @@ const Studio = (() => {
     const dev=currentDevice(), level=state.level;
     const profile=$('#micBuiltins [aria-pressed=true], #micCustom [aria-pressed=true]')?.textContent;
     const dry=bypass || !cur.enabled || !micConnected();
-    find('.check-device').textContent=[dev?.adapter,dev?.name,!micConnected()?'Processing unavailable':cur.mute?'Mic muted':dry?'Processing off':profile||'Custom sound'].filter(Boolean).join('  ·  ');
+    find('.check-device').textContent=[dev?.adapter,dev?.name,state.live?.active?'Raw Windows mic · before Rust Live':!micConnected()?'Processing unavailable':cur.mute?'Mic muted':dry?'Processing off':profile||'Custom sound'].filter(Boolean).join('  ·  ');
     if (level && !dry) {
       const info=find('.check-level');
       info.hidden=false;
@@ -412,6 +412,8 @@ const Studio = (() => {
       ...Object.entries(sections).map(([id,name]) => [name, 'Microphone', () => jump(id)]),
       ...Object.entries({'Noise suppression':'cleanupPanel','Noise gate':'cleanupPanel','Hiss cut':'cleanupPanel','Low cut':'cleanupPanel','Compressor':'dynamicsPanel','Limiter':'dynamicsPanel','De-esser':'dynamicsPanel','Warmth':'tonePanel'}).map(([effect,id])=>[effect, 'Microphone', () => jump(id)]),
       ...Object.keys(BANDS).map((key,i)=>[labels[i], 'EQ band', () => {jump('eqPanel'); $('.band-cell[data-key="'+key+'"] input').focus({preventScroll:true});}]),
+      ['Rust Live', 'Audio engine · CABLE Output', LiveEngine.open],
+      ['Protected mode', 'Hold edits until Apply', LiveEngine.open],
       ['Voice Lab', 'Calibrate and compare presets', () => {go('mic'); VoiceLab.open();}],
       ['Voice check','Microphone · Opus', () => {go('mic'); voiceCheck();}],
       ['Auto level','Microphone', () => {go('mic'); autoLevel();}],
