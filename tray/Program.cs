@@ -74,7 +74,10 @@ sealed class Tray : IDisposable
         var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
         menu.Items.Add(new ToolStripMenuItem("Open Mic Control", null, (_, _) => ShowWindow()) { Font = new Font(menu.Font, FontStyle.Bold) });
         muteItem = new ToolStripMenuItem("Mute mic", null, async (_, _) => await ChangeMute(false));
-        monitorItem = new ToolStripMenuItem("Monitor (hear yourself)", null, async (_, _) => await Post("api/monitor", $"{{\"on\":{(!monitorOn).ToString().ToLower()}}}"));
+        monitorItem = new ToolStripMenuItem("Monitor mic", null, async (_, _) => {
+            string source = cable ? "cable" : disconnected ? "preview" : "mic";
+            await Post("api/monitor", monitorOn ? "{\"on\":false}" : JsonSerializer.Serialize(new { on = true, source }));
+        });
         muteItem.Enabled = monitorItem.Enabled = false;
         menu.Items.Add(muteItem);
         menu.Items.Add(monitorItem);
@@ -206,7 +209,6 @@ sealed class Tray : IDisposable
             micConnected = cable || (!disconnected && r.TryGetProperty("micConnected", out var connected) && connected.GetBoolean());
             muteItem.Enabled = micConnected && !muting;
             soundMenu.Enabled = !disconnected;
-            monitorItem.Enabled = !cable;
             isMuted = micConnected && r.TryGetProperty("muted", out var m) && m.GetBoolean();
             var mon = r.GetProperty("monitor");
             monitorOn = mon.GetProperty("on").GetBoolean();
@@ -238,7 +240,9 @@ sealed class Tray : IDisposable
             icon.Text = Trim($"{Title} - {state}{snd}{lat}");
             muteItem.Text = cable ? confirmed ? "Mute cable only" : "Mute cable only (pending)" : micConnected ? "Mute mic" : "Mute unavailable";
             muteItem.Checked = isMuted && (!cable || confirmed);
-            monitorItem.Text = cable ? "Monitor off during Rust Live" : monitorOn && !running ? "Monitor (waiting)" : "Monitor (hear yourself)";
+            monitorItem.Enabled = monitorOn || (cable ? confirmed : disconnected || micConnected);
+            monitorItem.Text = monitorOn ? (running ? "Stop monitor" : "Stop monitor (waiting)") :
+                cable ? "Monitor cable" : disconnected ? "Preview mix in headphones" : "Monitor mic";
             monitorItem.Checked = monitorOn;
             if (mustReport)
             {

@@ -42,6 +42,97 @@ class EngineTests(unittest.TestCase):
     def edit(self, **values):
         return self.api("/api/preview", {"settings": dict(self.e.current, **values)})
 
+    def headphones(self):
+        self.outputs.append(dict(self.outputs[0], id="phones", name="HEADPHONES", adapter="Game-Audeze Maxwell"))
+        self.e.monitor.output = "{0.0.0.00000000}.phones"
+        self.e.monitor.outputs = [dict(id=self.e.monitor.output, default=True)]
+        self.e.monitor.outputs_at = time.monotonic()
+        self.proc.last = time.monotonic()
+
+    def test_preview_never_sends_to_cable_and_follows_edits(self):
+        self.headphones()
+        self.api("/api/detach", {})
+        with patch.object(self.e.monitor, "_start") as raw:
+            m = self.api("/api/monitor", {"on": True, "source": "preview"})["monitor"]
+            self.assertTrue(m["on"])
+            self.assertEqual(m["source"], "preview")
+            self.assertFalse(self.e.live.active)
+            self.assertEqual(self.launch.call_args.args[:3], ("usb", "phones", "in1"))
+            self.assertEqual(self.launch.call_args.kwargs["listen_volume"], 1.)
+            self.e.monitor.sync("usb")
+            self.proc.status.update(cableFrames=480, latencyMs=39.375, transferMs=27., assemblyMs=1.)
+            self.assertTrue(self.e.ping()["monitor"]["running"])
+            self.api("/api/monitor", {"volume": 0.55})
+            self.assertEqual(self.proc.listen_volume, 0.55)
+            self.edit(gain=3.)
+            self.assertAlmostEqual(self.proc.update.call_args.args[0]["gain"], 10**(3/20))
+            self.api("/api/mixer", {"micMute":True})
+            self.assertTrue(self.proc.update.call_args.args[1])
+            self.api("/api/monitor", {"on":False})
+            self.proc.stop.assert_called_once()
+            raw.assert_not_called()
+            self.assertFalse(self.e.monitor.on)
+
+    def test_preview_refuses_missing_virtual_or_default_output_and_stale_source(self):
+        self.headphones()
+        self.api("/api/detach", {})
+        for source in ["mic", None, "cable", "other"]:
+            with self.assertRaises(ValueError):
+                self.api("/api/monitor", {"on":True, "source":source})
+        for output in ["default", "{0.0.0.00000000}.cable", "{0.0.0.00000000}.device-0", "missing"]:
+            self.e.monitor.output = output
+            with self.assertRaisesRegex(ValueError, "headphones"):
+                self.api("/api/monitor", {"on":True,"source":"preview"})
+        self.launch.assert_not_called()
+        self.assertFalse(self.e.monitor.on)
+
+    def test_private_listening_stops_on_device_change_without_fallback(self):
+        self.headphones()
+        self.api("/api/detach", {})
+        self.api("/api/monitor", {"on":True, "source":"preview"})
+        with self.assertRaises(ValueError):
+            self.change(start=True)
+        with self.assertRaises(ValueError):
+            self.api("/api/monitor", {"output":"default"})
+        self.outputs.pop()
+        self.e.refresh_devices()
+        self.e.sync_listening()
+        self.e.monitor.sync("usb")
+        self.proc.stop.assert_called_once()
+        self.assertFalse(self.e.monitor.on)
+        self.assertIn("headphones", self.e.monitor.activity()["error"])
+        self.assertEqual(self.launch.call_count, 1)
+
+    def test_preview_worker_failure_keeps_raw_input_closed(self):
+        self.headphones()
+        self.api("/api/detach", {})
+        self.api("/api/monitor", {"on":True, "source":"preview"})
+        self.proc.failure.return_value = "Disconnected headphones"
+        with patch.object(self.e.monitor, "_start") as raw:
+            self.e.sync_listening()
+            self.e.monitor.sync("usb")
+            self.assertFalse(self.e.monitor.on)
+            self.assertEqual(self.e.ping()["monitor"]["error"],"Disconnected headphones")
+            raw.assert_not_called()
+
+    def test_live_monitor_reads_cable_return_and_stops_with_sender(self):
+        self.headphones()
+        self.devices.append(dict(self.devices[0], id="return", name="CABLE Output", adapter="VB-Audio Virtual Cable"))
+        self.start()
+        self.proc.status.update(cableFrames=480, events=[])
+        self.proc.pulse = live.Pulse()
+        self.proc.pulse.update({}, self.proc.status, time.monotonic())
+        with patch.object(server, "MONITOR_EXE", server.Path(__file__)), patch.object(self.e.monitor, "_start") as start:
+            result = self.api("/api/monitor", {"on":True, "source":"cable"})
+            self.assertTrue(result["monitor"]["on"])
+            self.assertTrue(self.e.live.check_route(self.e))
+            self.e.monitor.sync("usb")
+            self.assertTrue(all(c.args[0][0]=="{0.0.1.00000000}.return" for c in start.call_args_list))
+            self.assertTrue(start.called)
+            self.change(start=False)
+            self.assertFalse(self.e.monitor.on)
+            self.assertFalse(self.e.live.active)
+
     def test_device_loss_before_notification_and_unplug_during_backoff(self):
         self.start()
         mic = self.devices.pop()
@@ -644,6 +735,7 @@ class HistoryTests(unittest.TestCase):
         worker.proc, worker.done = Mock(), threading.Event()
         worker.proc.poll.return_value = None
         worker.simulate, worker.mute_due, worker.serial = False, None, 1
+        worker.listen_volume = None
         worker.desired = (1, {}, False, 0)
         worker.pulse = live.Pulse()
         worker.status = {}
@@ -762,6 +854,23 @@ class NativeProcessTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(worker.status["muteRevision"], count)
             self.assertIsNone(worker.failure(time.monotonic() + 1.6))
+
+    def test_synthetic_listen_volume_and_stop_are_independent_of_cable(self):
+        worker = live.Worker("fake", "fake", "in1", {"gain": 1., "stages": []}, False,
+                             simulate=True, listen_volume=.25)
+        self.addCleanup(worker.stop)
+        self.assertEqual(worker.proc.args[1], "--simulate-listen")
+        until = time.monotonic() + 5
+        for volume, muted in [(0.,True),(.75,False)]:
+            worker.listen_volume = volume
+            worker.update(worker.desired[1], muted)
+            while not worker.serial or live.mute_pending(worker.desired,worker.status):
+                self.assertIsNone(worker.failure(time.monotonic()))
+                self.assertLess(time.monotonic(), until, worker.status)
+                time.sleep(.02)
+        self.assertEqual(worker.serial, 1)
+        worker.stop()
+        self.assertEqual(worker.proc.returncode, 0)
 
     def test_synthetic_worker_reports_latest_mute_and_update(self):
         worker = live.Worker("fake", "fake", "in1", {"gain": 1., "stages": []}, False, simulate=True)

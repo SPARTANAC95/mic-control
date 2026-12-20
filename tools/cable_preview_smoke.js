@@ -4,7 +4,7 @@ async page => {
   const check = (ok, reason) => { if (!ok) throw Error(reason); };
   await page.waitForFunction(() => !pingPending && !previewPending && !previewTimer);
   await page.evaluate(() => {
-    const fake = window.cpTest = {calls:[], streams:[], sinks:[], media:new EventTarget(), mode:'ok'};
+    const fake = window.cpTest = {calls:[], streams:[], sinks:[], media:navigator.mediaDevices, mode:'ok'};
     const mic = {kind:'audioinput', deviceId:'cable', label:'CABLE Output (VB-Audio Virtual Cable)'};
     fake.media.enumerateDevices = async () => [
       {kind:'audioinput', deviceId:'default', label:mic.label},
@@ -41,7 +41,7 @@ async page => {
       Object.defineProperty(track, 'stop', {value:() => { stop(); ctx.close(); }});
       return stream;
     };
-    Object.defineProperty(navigator, 'mediaDevices', {value:fake.media});
+    // Preserve the devicechange listener installed at initialization.
     Object.defineProperty(AudioContext.prototype, 'setSinkId', {value:async function(id) {
       if (fake.streams.some(s => s.active)) throw Error('Capture leaked into playback');
       fake.sinks.push(id);
@@ -88,6 +88,7 @@ async page => {
   await page.waitForSelector('#cpProgress');
   await page.evaluate(() => cpTest.media.dispatchEvent(new Event('devicechange')));
   await inactive();
+  check((await page.innerText('#cpMessage')).includes('devices changed'),'Device change did not cancel capture');
   await record();
   await page.waitForSelector('#cpStats', {timeout:15000});
   await inactive();

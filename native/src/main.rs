@@ -53,6 +53,7 @@ enum Command {
     Start {
         input: String,
         output: String,
+        volume: Option<f32>,
         route: String,
         muted: bool,
         serial: u64,
@@ -66,6 +67,9 @@ enum Command {
         muted: bool,
         #[serde(default)]
         revision: u32,
+    },
+    Volume {
+        volume: f32,
     },
     Stop,
     Ping,
@@ -89,6 +93,7 @@ struct Status {
 struct Signals {
     stop: AtomicBool,
     muted: AtomicU64,
+    volume: std::sync::atomic::AtomicU32,
     bus: Arc<Handoff>,
     beat: AtomicBool,
     // Only command parsing and plugin preparation touch this mutex.
@@ -135,12 +140,36 @@ fn render(dir: &Path) -> Result<(), String> {
         .map_err(|_| "Preview output closed".into())
 }
 
-fn run(simulate: bool, dir: &Path) -> Result<(), String> {
+// Monitoring volume is applied after the entire graph, never to the mic,
+// gate detector, limiter or live cable. Slew changes across one 10 ms frame.
+fn listen_frame(frame: &dsp::Frame, level: &mut f32, target: f32) -> dsp::Frame {
+    let mut out = [0.; dsp::BLOCK];
+    let step = (target - *level) / dsp::BLOCK as f32;
+    for (i, (x, y)) in frame.iter().zip(&mut out).enumerate() {
+        *y = (x * (*level + step * (i + 1) as f32)).clamp(-1., 1.);
+    }
+    *level = target;
+    out
+}
+
+#[test]
+fn headphone_volume_never_changes_the_graph() {
+    let original = [0.5; dsp::BLOCK];
+    let mut level = 0.;
+    let faded = listen_frame(&original, &mut level, 1.);
+    assert!(faded[0] < 0.002 && faded[479] == 0.5);
+    assert_eq!(listen_frame(&original, &mut level, 1.), original);
+    assert_eq!(listen_frame(&original, &mut level, 0.)[479], 0.);
+    assert_eq!(listen_frame(&original, &mut level, 0.), [0.; dsp::BLOCK]);
+}
+
+fn run(simulate: bool, listen: bool, dir: &Path) -> Result<(), String> {
     let input = io::stdin();
     let first = line(&mut input.lock())?;
     let Command::Start {
         input: source,
         output,
+        volume,
         route,
         muted,
         serial,
@@ -150,6 +179,13 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
         return Err("Start the engine first".into());
     };
     let shared = Arc::new(Signals::default());
+    match (listen, volume) {
+        (true, Some(v)) if (0.0..=1.5).contains(&v) => {
+            shared.volume.store(v.to_bits(), Ordering::Release)
+        }
+        (false, None) => (),
+        _ => return Err("Invalid monitor volume.".into()),
+    }
     shared.muted.store(u64::from(muted), Ordering::Release);
     let control = shared.clone();
     // Immediate mute and fail-closed shutdown, even when building a new graph.
@@ -172,6 +208,12 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
                         break;
                     }
                 }
+                Command::Volume { volume } => {
+                    if !listen || !(0.0..=1.5).contains(&volume) {
+                        break;
+                    }
+                    control.volume.store(volume.to_bits(), Ordering::Release);
+                }
                 Command::Ping => {}
             }
             control.beat.store(true, Ordering::Release);
@@ -187,10 +229,16 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
         let latest = Cell::new(engine.status());
         let perf = std::cell::RefCell::new(perf::Meter::new());
         let pending = Cell::new(0);
+        let mut level = 0.;
         let mut process = |samples: &[f32], emit: &mut dyn FnMut(&dsp::Frame)| {
             let mut start = Instant::now();
             engine.process(samples, |out| {
-                emit(out);
+                if listen {
+                    let target = f32::from_bits(audio.volume.load(Ordering::Acquire));
+                    emit(&listen_frame(out, &mut level, target));
+                } else {
+                    emit(out);
+                }
                 perf.borrow_mut().record(start.elapsed());
                 start = Instant::now();
             });
@@ -248,7 +296,11 @@ fn run(simulate: bool, dir: &Path) -> Result<(), String> {
         } else {
             transport::run::<false>(
                 &source,
-                &output,
+                if listen {
+                    transport::Output::Headphones(&output)
+                } else {
+                    transport::Output::Cable(&output)
+                },
                 &route,
                 &audio.stop,
                 &audio.muted,
@@ -321,8 +373,10 @@ fn main() {
             &std::env::args().nth(2).unwrap_or_default(),
             &std::env::args().nth(3).unwrap_or_default(),
         ),
-        Some("--live") => run(false, &dir),
-        Some("--simulate") => run(true, &dir),
+        Some("--live") => run(false, false, &dir),
+        Some("--listen") => run(false, true, &dir),
+        Some("--simulate-listen") => run(true, true, &dir),
+        Some("--simulate") => run(true, false, &dir),
         Some("--version") => {
             println!("Mic Control Rust Live 1.9");
             Ok(())

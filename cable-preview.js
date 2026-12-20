@@ -194,7 +194,7 @@ const CablePreview = (() => {
       await ctx.audioWorklet.addModule('/voice-capture.js');
       if (j !== job) return;
       if (ctx.sampleRate !== RATE || !opened.active || track.muted) throw Error('CABLE Output is unavailable at 48 kHz.');
-      const node = j.node = new AudioWorkletNode(ctx,'voice-capture',{numberOfInputs:1,numberOfOutputs:0});
+      const node = j.node = new AudioWorkletNode(ctx,'voice-capture',{numberOfInputs:1,numberOfOutputs:0,processorOptions:{seconds:SECONDS}});
       j.source = ctx.createMediaStreamSource(opened);
       j.source.connect(node);
       node.onprocessorerror = () => { if (j === job) stop('Capture was interrupted. Please try again.'); };
@@ -212,7 +212,6 @@ const CablePreview = (() => {
         }
         el('Time').value = data.time;
         el('Level').textContent = `${Math.min(SECONDS, data.time).toFixed(1)} s · ${db(data.peak)}`;
-        if (data.time >= SECONDS && !j.finishing) { j.finishing = true; node.port.postMessage('finish'); }
       };
       node.port.postMessage({arm:true,input:0});
     } catch (err) {

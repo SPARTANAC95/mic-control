@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     private readonly bool testMode;
     private readonly SemaphoreSlim flight = new(1,1);
     private readonly DispatcherTimer clock = new(DispatcherPriority.Background);
-    private JsonElement state, live;
+    private JsonElement state, live, monitor;
     private bool connected, busy, connecting, closing, tray, muted, quitting;
     private string? actionError;
     private DateTime errorUntil;
@@ -138,7 +138,7 @@ public partial class MainWindow : Window
     {
         if(closing || testMode || connecting) return;
         double sec = WindowState==WindowState.Minimized ? 6 :
-            Editor.IsVisible ? 3 : live.Flag("active") && connected ? .45 : 2.4;
+            Editor.IsVisible ? 3 : live.Flag("active") && connected ? .45 : monitor.Flag("on") && connected ? 1 : 2.4;
         clock.Interval=TimeSpan.FromSeconds(sec);
         clock.Start();
     }
@@ -181,6 +181,7 @@ public partial class MainWindow : Window
             if(closing) return;
             if(!fresh.Has("current") || !fresh.Has("live")) throw new InvalidOperationException("Incomplete mixer response.");
             state=fresh;
+            monitor=state.Get("monitor");
             RenderMix();
             live=state.Get("live");
         }
@@ -190,11 +191,12 @@ public partial class MainWindow : Window
             // A stopped engine can go hours without a change. Do not redraw
             // when a heartbeat only confirms the same state, or while a hidden
             // dashboard is not presenting the live meters.
-            if(!busy && tray==ping.Flag("tray") && actionError==null &&
+            if(!busy && tray==ping.Flag("tray") && actionError==null && !monitor.Flag("on") && !ping.Get("monitor").Flag("on") &&
                 ((!latest.Flag("active") && JsonElement.DeepEquals(live,latest))
                  || ((WindowState==WindowState.Minimized || Editor.IsVisible) && !testMode)))
                 return;
             live=latest;
+            monitor=ping.Get("monitor");
         }
         connected=true; tray=ping.Flag("tray");
         Retry.Visibility=Visibility.Collapsed;
@@ -223,6 +225,15 @@ public partial class MainWindow : Window
         finally { busy=false; flight.Release(); Schedule(); }
     }
 
+    private string MonitorSource() => live.Flag("active") ? "cable" :
+        state.Get("apo").Flag("detached") ? "preview" : "mic";
+
+    private async void Listen_Click(object sender,RoutedEventArgs e)
+    {
+        if (monitor.Flag("on")) await Command("monitor",new {on=false});
+        else await Command("monitor",new {on=true,source=MonitorSource()});
+    }
+
     private async void Mute_Click(object sender,RoutedEventArgs e) => await Command("mixer",new {micMute=!muted});
     private async void Live_Click(object sender,RoutedEventArgs e) => await Command("live",new {start=!live.Flag("active")});
     private async void Standard_Click(object sender,RoutedEventArgs e) {
@@ -235,7 +246,7 @@ public partial class MainWindow : Window
         await Command("live/game",new {action=live.Get("game").Flag("active")?"finish":"begin"});
 
     private void DisableActions() =>
-        Quit.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
+        Quit.IsEnabled=Listen.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
 
     private void Offline(Exception ex)
     {
@@ -246,6 +257,7 @@ public partial class MainWindow : Window
         Retry.Visibility=Visibility.Visible;
         Response.Configure(default); Trace.Set(default); Levels.Set(0);
         MixName.Text="Engine offline"; InputName.Text="No fresh microphone or cable status";
+        ListenText.Text="Monitor"; Listen.Foreground=Brushes.White; EqTitle.Text="Voice EQ";
         LiveText.Text="Rust Live"; MuteText.Text="Mute unavailable"; Game.Content="Start game check";
         Standard.Tag=Adaptive.Tag=null;
         Denoise.Text=Gate.Text=Ceiling.Text=Latency.Text=Cpu.Text=OutputPeak.Text="—";
@@ -280,7 +292,7 @@ public partial class MainWindow : Window
         var suppress=mix.Get("denoise");
         Denoise.Text=enabled && suppress.Flag("on")?suppress.Str("model")=="df3"?"DeepFilterNet3":"RNNoise":"Off";
         Gate.Text=enabled && mix.Get("gate").Flag("on")?
-            (state.Get("live").Flag("smartGate") || state.Get("live").Flag("adaptive")?"Smart  ":"")+
+            (state.Get("apo").Flag("detached") && (state.Get("live").Flag("smartGate") || state.Get("live").Flag("adaptive"))?"Smart  ":"")+
               $"{mix.Get("gate").Number("thresh"):0.#} dB":"Off";
         Ceiling.Text=enabled && mix.Get("limiter").Flag("on")?$"{mix.Get("limiter").Number("ceiling"):0.#} dB":"Off";
     }
@@ -310,6 +322,25 @@ public partial class MainWindow : Window
         bool changeable=allowed && !(active && live.Flag("protected"));
         bool apo=state.Get("apo").Flag("micConnected") && !state.Get("apo").Flag("detached");
         muted=live.Flag("desiredMute");
+        bool listening=monitor.Flag("on"), detached=state.Get("apo").Flag("detached");
+        string source=listening?monitor.Str("source",MonitorSource()):MonitorSource();
+        string monitorError=monitor.Str("error");
+        bool hearing=listening && monitor.Flag("running") && !monitor.Flag("pending") && monitorError.Length==0;
+        string listenLabel=source switch { "cable"=>"Monitor cable", "preview"=>"Preview mix", _=>"Monitor mic" };
+        ListenText.Text=listening?"Stop monitor":listenLabel;
+        Listen.Foreground=hearing?Paint.Mint:listening?Paint.Warm:Brushes.White;
+        Listen.IsEnabled=listening || (!measuring && !live.Get("check").Flag("busy") &&
+            (active ? ready && (link is "signal" or "quiet" or "muted") : detached ? live.Flag("available") : apo));
+        string output=state.Get("monitor").Str("output");
+        string outputName=state.Get("monitor").List("outputs").FirstOrDefault(o=>o.Str("id")==output)
+            .Str("name",output=="default"?"Windows default":"Select headphones in Settings");
+        Listen.ToolTip=listening?"Stop headphone monitoring":source switch {
+            "preview"=>"Hear the Rust mix privately. Nothing is sent to CABLE Input.\n"+outputName,
+            "cable"=>"Hear CABLE Output, including other clips, before Discord.\n"+outputName,
+            _=>"Hear the Windows mic through "+outputName };
+        EqTitle.Text=active?"Voice EQ  /  Cable":apo?"Voice EQ  /  Windows":
+            listening && source=="preview"?"Voice EQ  /  Headphones":"Voice EQ  /  Inactive";
+
         Standard.Tag=adaptive?null:"on"; Adaptive.Tag=adaptive?"on":null;
         Standard.IsEnabled=Adaptive.IsEnabled=changeable;
         LiveButton.IsEnabled=active || (allowed && blocked.Length==0);
@@ -343,7 +374,16 @@ public partial class MainWindow : Window
             !active && sample.Has("blocks")?"Last session":"Session health";
         Counters(checking?game:sample);
         if(DateTime.UtcNow>=errorUntil) actionError=null;
-        string warning=actionError ?? error;
+        string warning=actionError ?? (monitorError.Length>0?monitorError:error);
+        string listeningHint=source switch {
+            "preview"=>"Private preview in headphones only. Stop monitoring before starting Rust Live. The physical mic stays raw.",
+            "cable"=>"Listening to CABLE Output before Discord, including any other audio on the cable.",
+            _=>"Listening to the Windows mic. Turn off Direct Monitor on the Focusrite if you hear two voices." };
+        if(listening && !hearing) listeningHint=monitor.Flag("pending")?"Updating the headphone mix.":"Waiting for headphone audio.";
+        if(listening && hearing && source=="preview" && (monitor.Get("status").Flag("muted") || muted))
+            listeningHint="The saved mix is muted. Stop monitoring, start Rust Live and unmute the cable to hear it.";
+        if(listening && monitorError.Length==0 && hearing && state.Get("monitor").Number("volume",1)==0)
+            listeningHint="Monitor volume is zero. Raise it in Settings to hear the mix.";
         if(warning.Length==0 && active)
         {
             var alert=pulse.Get("alert");
@@ -358,15 +398,18 @@ public partial class MainWindow : Window
         string hint=warning.Length>0?warning:
             editing && live.Flag("protected")?"Protected mode is holding the applied sound. Review changes in Studio.":
             editing?"Finish the current measurement or apply or revert Studio edits first.":
+            listening?listeningHint:
             completed?$"Last game   ·   {Elapsed(game.Number("seconds"))}   ·   {game.Number("dropouts")} dropouts   ·   {game.Number("interruptions")} interruptions   ·   {game.Number("overBudget")} slow blocks":
             !active && live.Get("check").Flag("busy")?"An offline performance check is running. Open Diagnostics for progress.":
+            !active && apo?"Monitor mic plays the Windows input with Equalizer APO. Rust profiles apply only to the Rust mix.":
+            !active && detached && blocked.Length==0?"Your Windows mic is raw. Preview mix plays privately in headphones. Start Rust Live sends the mix to CABLE Output for Discord.":
             !active && blocked.Length>0?blocked:
             !active?"Start Rust Live to send the selected mix to CABLE Input. Choose CABLE Output in Discord.":
             muted?"The virtual cable is muted. The physical microphone is separate.":
             $"Local output   ·   {live.Number("recoveries")} recoveries   ·   {sample.Number("micGlitches")} microphone gaps   ·   {sample.Number("clipRuns")} clipping events";
         Hint.Text=hint; Hint.ToolTip=hint;
-        Hint.Foreground=warning.Length==0?Paint.Label:Paint.Warm;
-        FooterText.Text=active?"Microphone   →   Rust Live   →   CABLE Input":
+        Hint.Foreground=warning.Length>0 || (!active && !apo && !listening)?Paint.Warm:Paint.Label;
+        FooterText.Text=listening?(hearing?"Listening   /   ":"Monitor waiting   /   ")+outputName:active?"Microphone   →   Rust Live   →   CABLE Input":
             apo?"Windows microphone   ·   Equalizer APO connected":"Rust Live off   ·   "+(state.Get("apo").Flag("detached")?"Windows effects disconnected":"Check microphone settings");
         FooterText.ToolTip=FooterText.Text;
         FooterRight.Text=active?Elapsed(status.Number("elapsedSec"))+"   ·   "+(adaptive?"Adaptive":"Standard"):

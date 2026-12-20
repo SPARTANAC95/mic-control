@@ -404,6 +404,16 @@ def clamp_volume(v, fallback=1.0):
         return fallback
 
 
+def headphone_output(device):
+    name, adapter = device["name"].lower(), device["adapter"].lower()
+    if any(word in name or word in adapter for word in
+           ("virtual", "cable", "voicemeeter", "loopback", "stereo mix", "sonar", "audio relay", "vb-audio")):
+        return False
+    return name in ("headphones", "headset", "earphones", "earbuds") or (
+        name == "speakers" and adapter in ("chat-audeze maxwell", "game-audeze maxwell",
+                                           "usb-audeze maxwell game", "usb-audeze maxwell chat"))
+
+
 class Monitor:
     """"Hear yourself": runs monitor/MicMonitor.exe, which plays the processed mic (what apps hear) to an
     output with the least delay Windows allows. It stops by itself if this process goes away (its stdin
@@ -420,6 +430,9 @@ class Monitor:
         self.mode = saved.get("mode") if saved.get("mode") in MONITOR_MODES else "auto"
         self.on = False
         self.proc = None
+        # Never persist an open microphone, headphone preview or cable return.
+        self.source, self.pinned, self.preview = "mic", None, None
+        self.stopped_reason = None
         self.running_for = None   # (capture id, output id, exclusive) the running process was started with
         self.status = {}
         self.error = None
@@ -493,6 +506,10 @@ class Monitor:
     def sync(self, capture_guid):
         """Start, stop or restart the process to match what's wanted. Called on changes and every second."""
         with self.lock:
+            if self.source == "preview":
+                return  # A separate Rust worker owns this stream. Never open the raw mic.
+            if self.source == "cable":
+                capture_guid = self.pinned[0]
             want = self.target(capture_guid) if self.on and capture_guid and MONITOR_EXE.exists() else None
             if want != self.running_for:
                 self.failures, self.retry_at = 0, 0  # reconnect immediately on a route change
@@ -605,8 +622,13 @@ class Monitor:
                 except (OSError, ValueError):
                     pass
 
-    def shutdown(self):
+    def shutdown(self, reason=None):
         with self.lock:
+            if self.preview is not None:
+                self.preview.stop()
+                self.preview = None
+            self.source, self.pinned = "mic", None
+            self.stopped_reason = reason
             self.on = False
             self._recovering = False
             self.failures, self.retry_at, self.error = 0, 0, None
@@ -614,12 +636,24 @@ class Monitor:
             self.running_for = None
 
     def activity(self):
+        worker = self.preview
+        if worker is not None:
+            s = worker.status
+            running = bool(worker.serial and not worker.done.is_set() and not s.get("ended")
+                           and time.monotonic() - worker.last < 1 and s.get("cableFrames"))
+            pending = worker.serial != worker.desired[0]
+            stats = {"mode": "shared", "latencyMs": live_engine.path_delay(s),
+                     "underruns": s.get("underruns", 0), "outputPeriodMs": s.get("outputPeriodMs", 0),
+                     "muted": s.get("muted", False)} if running else {}
+            return {"on": True, "source": "preview", "running": running, "status": stats,
+                    "pending": pending, "error": None, "retryInMs": 0,
+                    "failures": 0, "recoveries": 0}
         proc = self.proc
         running = proc is not None and proc.poll() is None
-        return {"on": self.on, "running": running, "status": self.status if running else {},
+        return {"on": self.on, "source": self.source, "running": running, "status": self.status if running else {},
                 "retryInMs": max(0, round((self.retry_at - time.monotonic()) * 1000)) if self.on and self.retry_at else 0,
                 "failures": self.failures, "recoveries": self.recoveries,
-                "error": self.error if self.on else None}
+                "error": self.error if self.on else self.stopped_reason}
 
     def public(self):
         return {**self.activity(), **self.settings(),
@@ -1200,6 +1234,79 @@ class MicControl:
             write_atomic(cfg, bom + out)
             log("disconnected from Equalizer APO: config.txt no longer pulls in Mic Control")
 
+    def monitor_route(self, source):
+        """Return pinned endpoint IDs. Never fall back to raw mic, speakers or the default."""
+        m = self.monitor
+        expected = "cable" if self.live.active else "preview" if self.detached else "mic"
+        if source != expected:
+            raise ValueError("Audio route changed. Check the new monitor source and try again.")
+        if source == "mic":
+            if not self.mic_connected():
+                raise ValueError("Connect Equalizer APO or disconnect it to preview through Rust.")
+            return None
+        if self.voice_hold or self.level_hold or self.bypass or self.live.checks.busy:
+            raise ValueError("Finish measurements and bypass before monitoring.")
+        out = next((o for o in self.outputs if "{0.0.0.00000000}." + o["id"] == m.output.lower()), None)
+        if not out or not headphone_output(out):
+            raise ValueError("In Settings, select your physical headphones under Monitor. Default and virtual outputs are blocked.")
+        if out["rate"] != 48000 or out["channels"] not in (1, 2):
+            raise ValueError("Set your headphones to 48 kHz mono or stereo in Windows.")
+        if source == "cable":
+            inputs = [d for d in self.devices if d["name"].lower() == "cable output"
+                      and d["adapter"].lower() == "vb-audio virtual cable"]
+            if len(inputs) != 1 or inputs[0]["rate"] != 48000 or inputs[0]["channels"] not in (1, 2):
+                raise ValueError("Monitor needs one 48 kHz CABLE Output recording device.")
+            if not self.live.worker or self.live.stop_pending or self.live.missing_since is not None or self.live.worker.done.is_set():
+                raise ValueError("Wait for Rust Live to reconnect before monitoring the cable.")
+            return inputs[0]["id"], out["id"], "cable"
+        dev = self.device()
+        if not dev or live_engine.cable(dev) or dev["rate"] != 48000:
+            raise ValueError("Choose a physical 48 kHz mic for headphone preview.")
+        channel = live_engine.route(self.audible())
+        if channel not in ("in1", "in2", "mix") or (channel != "in1" and (dev["channels"] or 0) < 2):
+            raise ValueError("Mute Guitar and choose a valid mic input for headphone preview.")
+        if self.capture_attached():
+            raise ValueError("Equalizer APO is still processing this mic. Reconnect it before monitoring.")
+        return dev["id"], out["id"], channel
+
+    def sync_listening(self, start=None, update=False):
+        """Called under the app lock. Private listening must never become a cable broadcast."""
+        m = self.monitor
+        if start is None and (not m.on or m.source == "mic"):
+            return
+        try:
+            source = start if start is not None else m.source
+            pins = self.monitor_route(source)
+            if source == "cable":
+                info = self.live.public(self)
+                if info["pulse"].get("link") in ("stale", "waiting", "starting", None) or info.get("error"):
+                    raise ValueError("Wait for a fresh Rust Live signal before monitoring CABLE Output.")
+            if start is None and pins != m.pinned:
+                raise ValueError("Monitor devices changed. Check your headphones and restart Monitor.")
+            if source == "preview":
+                w = m.preview
+                if w is not None:
+                    failure = w.failure(time.monotonic())
+                    if failure or w.status.get("rejected") == w.desired[0]:
+                        raise ValueError(failure or "Preview could not load the edited effects. Check your mix.")
+                if w is None or update:
+                    l = self.live
+                    cfg = live_engine.graph(self.audible(), self.lib, l.smart, l.adaptive, l.distance, l.focus)
+                    if w is None:
+                        m.preview = live_engine.Worker(*pins, cfg, self.current["mute"], listen_volume=m.volume)
+                    else:
+                        w.update(cfg, self.current["mute"])
+                if m.preview.listen_volume != m.volume:
+                    m.preview.listen_volume = m.volume
+                    m.preview.wake.set()
+            if start is not None:
+                m.source, m.pinned, m.on = source, pins, True
+                m.failures, m.retry_at, m.error, m.stopped_reason = 0, 0, None, None
+        except (OSError, ValueError) as exc:
+            m.shutdown(str(exc))
+            if start is not None:
+                raise
+
     def set_detached(self, detached):
         """A failed disconnect must not disable self-repair, or vice versa."""
         if not self.config_dir:
@@ -1210,6 +1317,8 @@ class MicControl:
             self.monitor.shutdown()
             self.unhook()
         else:
+            if self.monitor.source != "mic":
+                self.monitor.shutdown()
             # Have both chains ready before reconnecting the user's config to them.
             self.install_plugins()
             self.install_sound_plugins()
@@ -1264,6 +1373,8 @@ class MicControl:
         each restart is a chance for a plugin to misbehave inside the audio service), so identical
         writes are skipped and changes closer together than RELOAD_GAP are merged into one trailing
         write. `now` skips the wait: mutes, closing, repairs."""
+        if self.monitor.source == "preview":
+            self.sync_listening(update=True)
         if self.live.active:
             self.live.sync(self)
             self._live_mixer = self.mixer_switches()
@@ -1644,6 +1755,7 @@ class MicControl:
     def finalize(self):
         """Drop any preview that was never applied."""
         with self.lock:
+            self.monitor.shutdown()
             self.live.stop()
             # The last slider move may return exactly to the applied value while the previous
             # preview is still on disk. Cancelling its trailing write must not strand that sound.
@@ -1704,7 +1816,7 @@ class MicControl:
                             self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
                             self.live.active, self.live.protected, self.live.smart, self.live.adaptive, self.live.distance, self.live.focus,
                             self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
-                            tray.alive(), tray.gave_up, self.monitor.on, self.monitor.output_generation)), "x")
+                            tray.alive(), tray.gave_up, self.monitor.on, self.monitor.source, self.monitor.stopped_reason, self.monitor.output_generation)), "x")
 
     def ping(self, window=False, player=False):
         self.last_ping = time.monotonic()
@@ -1798,6 +1910,8 @@ class MicControl:
                 self.live.checks.begin(self, STATE_FILE, body)
                 return self.live.checks.public()
             if path == "/api/live":
+                if body == {"start": False} and self.monitor.source == "cable":
+                    self.monitor.shutdown()
                 if body.get("start") is True and board is not None:
                     # Serialize both microphone senders to avoid double voice or a mute bypass.
                     with board.lock:
@@ -1806,13 +1920,15 @@ class MicControl:
                         self.live.change(self, body)
                 else:
                     self.live.change(self, body)
+                self.sync_listening(update=True)
                 return self.snapshot()
             if path in ("/api/quit", "/api/disconnect-and-quit", "/api/detach"):
+                if self.monitor.source != "mic":
+                    self.monitor.shutdown()
                 self.live.stop()
             if self.live.active and (
                     path in ("/api/bypass", "/api/level", "/api/device", "/api/hook", "/api/restore",
                              "/api/restart", "/api/voice/begin", "/api/crash-guard/clear")
-                    or (path == "/api/monitor" and body.get("on"))
                     or (path == "/api/mixer" and ("guitarOn" in body or "guitarMute" in body))):
                 raise ValueError("Stop Rust Live before changing this control.")
             if self.live.protected and path in ("/api/bypass", "/api/level", "/api/voice/begin", "/api/restore"):
@@ -1962,6 +2078,14 @@ class MicControl:
                     raise ValueError("Choose a valid monitor output.")
                 if "mode" in body and body["mode"] not in MONITOR_MODES:
                     raise ValueError("Choose a valid monitor mode.")
+                if "source" in body and body["source"] not in ("mic", "preview", "cable"):
+                    raise ValueError("Choose a valid monitor source.")
+                if body.get("on") and m.on and body.get("source", m.source) != m.source:
+                    raise ValueError("Stop Monitor before changing the source.")
+                if m.on and m.source != "mic" and body.get("output", m.output) != m.output:
+                    raise ValueError("Stop Monitor before changing headphones.")
+                if body.get("on") and not m.on and body.get("source", "mic") != "mic":
+                    self.refresh_devices()
                 if body.get("on") and self.release_voice() and self.mic_error:
                     raise ValueError(self.mic_error)
                 # The watchdog can also call sync(). Keep the old live route until the save succeeds.
@@ -1979,9 +2103,12 @@ class MicControl:
                         except OSError:
                             m.output, m.mode, m.volume = previous["output"], previous["mode"], previous["volume"]
                             raise
-                    if "on" in body and m.on != body["on"]:
-                        m.on = body["on"]
-                        m.failures, m.retry_at, m.error = 0, 0, None
+                if body.get("on") is False:
+                    m.shutdown()
+                elif body.get("on") and not m.on:
+                    self.sync_listening(start=body.get("source", "mic"))
+                else:
+                    self.sync_listening()
                 if m.volume != previous["volume"]:
                     m.set_volume(m.volume)
                 m.sync(self.device_id if self.device() else None)
@@ -2585,7 +2712,10 @@ def watchdog(signals=()):
             # Don't exit while a replacement tray icon is starting or a player window is listening.
             background = tray.alive() or (use_tray and not tray.problem() and tray.failures > 0) or app.held
             silent = app.last_ping and now - app.last_ping > 180 and not background
-            app.monitor.sync(app.device_id if app.device_id and app.device() else None)
+            # Keep the regular Windows monitor responsive even if settings are
+            # busy. Cable and preview routes need both session and endpoint checks.
+            if getattr(app.monitor, "source", "mic") == "mic":
+                app.monitor.sync(app.device_id if app.device_id and app.device() else None)
             closed = not background and app.window_closed(now)
             # reading the Windows crash log can take a moment: do it before taking the settings lock
             if not crashes and ticks % CRASH_CHECK_EVERY == 0:
@@ -2601,6 +2731,10 @@ def watchdog(signals=()):
                     changed = True if any(events) else None if not events or None in events else False
                     app.poll_devices(now, changed)
                     app.live.tick(app)
+                    if getattr(app.monitor, "source", "mic") != "mic":
+                        app.sync_listening()
+                        if app.monitor.source == "cable":
+                            app.monitor.sync(None)
                     if ticks % 5 == 0:
                         app.heal()
                     app.check_hold()
@@ -2656,7 +2790,7 @@ def stall_guard():
             finally:
                 app.lock.release()
         if stuck > LOCK_STUCK_AFTER:
-            monitor_was_on = app.monitor.on  # keep hearing yourself across the restart
+            monitor_was_on = app.monitor.on and app.monitor.source == "mic" and not app.detached  # keep hearing yourself across the restart
             log(f"engine stuck for {stuck:.0f} s, restarting. Where it hangs:\n{app.lock.holder_stack()}")
             spawn_replacement()
             os._exit(3)
@@ -2805,7 +2939,7 @@ def main():
     players = player.Player(APP_DIR, DATA_DIR, log)
     app = MicControl()
     app.startup()
-    app.monitor.on = "--monitor-on" in sys.argv
+    app.monitor.on = "--monitor-on" in sys.argv and not app.detached
     threading.Thread(target=app.monitor.list_outputs, daemon=True, name="list-outputs").start()  # ready before the window asks
     if "--port" not in sys.argv and not os.environ.get("MICCONTROL_HOME"):  # the real app, not a test copy
         repair_autostart()
@@ -2822,7 +2956,7 @@ def main():
     try:
         server.serve_forever()
     finally:
-        monitor_was_on = app.monitor.on
+        monitor_was_on = app.monitor.on and app.monitor.source == "mic" and not app.detached
         app.monitor.shutdown()
         board.close()
         tray.stop()

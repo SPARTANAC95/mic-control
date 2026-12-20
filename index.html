@@ -815,7 +815,7 @@
             </details>
           </section>
           <section class="card" style="--i:2">
-            <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Monitor plays the local Windows mic signal before Discord processes it. Use headphones and turn off direct monitoring on your interface to avoid hearing two copies.</p>
+            <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Choose your headphones here. Turn off Direct Monitor on your interface if you hear a second, dry voice. Cable monitoring includes everything sent to CABLE Output before Discord.</p>
             <select class="sel" id="outSel" aria-label="Monitor and test output"></select>
             <div class="seg h" style="margin-top:14px" id="monModeSeg"></div>
             <p class="desc" style="margin-top:8px;font-size:12.5px" id="monModeDesc"></p>
@@ -858,7 +858,7 @@
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Edits preview while you tweak. Choose <b>Apply</b> to save or <b>Revert</b> to undo your edits. Turn on <b>Protected mode</b> in Settings to hold edits until Apply and pause A/B, Auto level and automatic reloads. Mute remains immediate.</p></section>
           <section class="card" style="--i:1"><h2>Start Rust Live</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. If Guitar is enabled, mute it first. Apply or revert edits and stop Monitor. In <b>Settings → Equalizer APO</b>, choose <b>Disconnect</b>. Then <b>Start Rust Live</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
           <section class="card" style="--i:1"><h2>Stop or switch engines</h2><p class="desc"><b>Disconnect</b> stops Windows processing, Sound modes and Mic Control mute. <b>Stop live</b> or quitting stops the cable feed. Your presets stay saved. To restore Windows processing after using Rust Live, stop it, select your physical mic in your chat app and choose <b>Reconnect</b>. Stay muted in the call while switching.</p></section>
-          <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Monitor</b> plays your local Windows input through your headphones. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. With Rust Live, Test and Voice check capture the raw mic. Only a listener in a call can check the received audio.</p></section>
+          <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Preview mix</b> plays your Rust effects privately when Windows processing is disconnected. <b>Monitor cable</b> plays CABLE Output while Rust Live runs. <b>Monitor mic</b> plays the Windows input with Equalizer APO connected. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. With Rust Live, Test and Voice check capture the raw mic. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
           <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
           <section class="card" style="--i:4"><h2>Voice Lab</h2><p class="desc">Use headphones and mute yourself in calls. On the Mic page, choose <b>Voice Lab</b> to import a dry take or record three quiet seconds followed by speech. Recording temporarily bypasses effects across apps if connected. Compare one take with several presets, try a blind test, then listen to the checked suggestions. <b>Save original WAV</b> gives you a reusable reference. <b>Save preset</b> keeps the settings without changing your live sound.</p></section>
@@ -2261,7 +2261,10 @@ function paintMeter(time) {
 }
 // The monitor itself is native (monitor/MicMonitor.exe, run by the engine): a browser adds 30-60 ms.
 const effectsDelay = () => !micConnected() || bypass ? 0 : cur?.route === 'guitar' ? Math.max(state.latency || 0, state.guitarLatency || 0) : state.latency || 0;
-let monitorChange = 0;
+let monitorChange = 0, monitorSwitching = false;
+function monitorSource() {
+  return state.live?.active ? 'cable' : state.apo?.detached ? 'preview' : 'mic';
+}
 async function monitorApi(body) {
   const id = ++monitorChange;
   try {
@@ -2281,36 +2284,53 @@ async function monitorApi(body) {
 }
 function renderMonitor() {
   const m = state?.monitor; if (!m) return;
-  const st = m.status || {}, live = m.on && m.running && st.latencyMs !== undefined;
-  const total = live ? st.latencyMs + effectsDelay() : 0;
-  $('#stMonitor').setAttribute('aria-pressed', String(m.on));
-  $('#stMonitor').classList.toggle('hot', m.on && !m.error);
-  $('#stMonitor').classList.toggle('red', m.on && !!m.error);
-  $('#stMonitor span').textContent = !m.on ? 'Monitor' : m.error ? 'Monitor error' : live ? `Monitor · ${Math.round(total)} ms` : 'Monitor On';
+  const st = m.status || {}, live = m.on && m.running && Number.isFinite(st.latencyMs);
+  const source = m.on ? (m.source || monitorSource()) : monitorSource();
+  const label = {preview:'Preview mix', cable:'Monitor cable', mic:'Monitor mic'}[source];
+  const note = {
+    preview:'Hear the Rust mix privately. Your Windows mic stays raw and the cable stays off.',
+    cable:'Hear CABLE Output before Discord, including any other sounds sent to the cable.',
+    mic:'Hear the Windows microphone through the selected output.'
+  }[source];
+  const effects = source === 'mic' ? effectsDelay() : source === 'cable' ? (state.live?.pulse?.pathMs || 0) : 0;
+  const total = live ? st.latencyMs + effects : 0;
+  const btn = $('#stMonitor');
+  btn.title = m.on ? 'Stop monitoring. ' + note : note;
+  btn.disabled = monitorSwitching || (!m.on && (source === 'cable' ? !state.live?.running || !!state.live?.pending ||
+      !!state.live?.error || !['signal','quiet','muted'].includes(state.live?.pulse?.link)
+    : source === 'mic' ? !micConnected() : !state.live?.available || !!state.live?.check?.busy));
+  btn.setAttribute('aria-pressed', String(m.on));
+  btn.classList.toggle('hot', !!(live && !m.error));
+  btn.classList.toggle('red', !!m.error);
+  $('#stMonitor span').textContent = !m.on ? label : m.error ? 'Stop monitor' :
+    m.pending ? 'Updating mix' : live ? (st.muted ? 'Preview muted' : 'Stop · ' + Math.round(total) + ' ms') : 'Stop monitor';
+  $('#monModeSeg').hidden = source === 'preview';
   const sel = $('#outSel');
   const missing = m.output !== 'default' && !m.outputs.some(o => o.id === m.output);
   const opts = '<option value="default">Follow Windows default</option>'
     + (missing ? `<option value="${esc(m.output)}" disabled>Saved output unavailable</option>` : '')
     + m.outputs.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}${o.default ? ' (Windows default)' : o.comms ? ' (Windows chat default)' : ''}</option>`).join('');
   if (sel.dataset.opts !== opts) { sel.innerHTML = opts || '<option value="default">Default output</option>'; sel.dataset.opts = opts; }
-  if (!sel.disabled) sel.value = m.output || 'default';
+  if (!sel.disabled || sel.dataset.pinned) sel.value = m.output || 'default';
+  if (m.on && source !== 'mic') { sel.disabled = true; sel.dataset.pinned = '1'; }
+  else if (sel.dataset.pinned) { delete sel.dataset.pinned; sel.disabled = false; }
   const out = m.outputs.find((o) => o.id === sel.value), shared = !out || out.default || out.comms;
-  $('#monModeDesc').textContent = missing ? 'The saved output is offline. Monitoring and test playback are paused until it reconnects or you choose another output.' : {
+  $('#monModeDesc').textContent = missing ? 'The saved output is offline. Monitoring and test playback are paused until it reconnects or you choose another output.' : source === 'preview' ? 'Private preview uses shared mode on the selected headphones. Other apps can keep playing.' : {
     auto: shared ? 'Shared on this output, so it keeps playing your other apps. For the lowest delay pick an output Windows doesn\'t default to, like a headset\'s Chat channel.'
                  : 'Lowest delay: Mic Control has this output to itself while monitoring, so other apps can\'t play on it meanwhile.',
     exclusive: 'Always has the output to itself while monitoring. Lowest delay, but other apps can\'t play on it meanwhile.',
     shared: 'Goes through the Windows mixer, so other apps keep playing on this output. About 10 ms more delay.',
   }[m.mode];
   const k = (a, b) => `<span>${a}</span><div>${b}</div>`;
-  $('#monInfo').innerHTML = state.live?.active ? k('Status', 'Stop Rust Live to use Monitor. To check the cable, select CABLE Output in Discord’s Mic Test.')
-    : !m.on ? k('Status', 'Off. Click Monitor in the bottom bar.')
-    : m.error ? k('Status', `<b style="color:var(--red)">${esc(m.error)}</b>`)
-    : !live ? k('Status', 'Starting...')
-    : k('Estimated delay', `<b>${Math.round(total)} ms</b> before device and wireless delay`)
-      + k('Breakdown', `${st.latencyMs.toFixed(1)} ms monitor + ${effectsDelay().toFixed(1)} ms effects`)
+  $('#monInfo').innerHTML = k('Source', note) + (m.error ? k('Status', '<b style="color:var(--red)">'+esc(m.error)+'</b>')
+    : !m.on ? k('Status', 'Off. Click '+label+' in the bottom bar.')
+    : !live ? k('Status', 'Waiting for headphone audio.')
+    : k('Estimated delay', '<b>'+Math.round(total)+' ms</b> before device and wireless delay')
+      + (source === 'preview' ? k('Processing', state.live?.adaptive ? 'Rust · Adaptive' : 'Rust · Standard') :
+        k('Breakdown', st.latencyMs.toFixed(1)+' ms monitor + '+effects.toFixed(1)+' ms '+(source === 'cable'?'Rust Live':'effects')))
       + k('Output', st.mode === 'exclusive' ? `Direct, ${st.outputPeriodMs.toFixed(0)} ms buffer` : 'Through the Windows mixer')
       + k('Dropouts', st.underruns ? `<b style="color:var(--yellow)">${st.underruns}</b>` : '<b style="color:var(--green)">None</b>')
-      + VoiceLab.monitorStats(st,k);
+      + VoiceLab.monitorStats(st,k));
 }
 syncers.push(() => $('#autoTg').setAttribute('aria-checked', String(!!state?.autostart)));
 $('#autoTg').addEventListener('click', async () => {
@@ -2339,14 +2359,18 @@ slider($('#monVolCtl'), { label: 'Monitor volume', min: 0, max: 1.5, step: 0.05,
     }, 60);
   } });
 $('#stMonitor').addEventListener('click', async () => {
-  if (!state?.monitor || state.live?.active) return;
-  const btn = $('#stMonitor');
-  if (btn.disabled) return;
-  btn.disabled = true;
-  const m = await monitorApi({ on: !state.monitor.on });
-  btn.disabled = !!state.live?.active;
-  if (m?.error) { toast(m.error, 6000); return; }
-  if (m?.on) { toast('Monitoring. Use headphones, or speakers will feed back.'); setTimeout(ping, 1300); }
+  if (!state?.monitor || monitorSwitching || $('#stMonitor').disabled) return;
+  monitorSwitching = true;
+  renderMonitor();
+  try {
+    const m = await monitorApi(state.monitor.on ? {on:false} : {on:true, source:monitorSource()});
+    if (m?.error) { toast(m.error, 6000); return; }
+    if (m?.on) {
+      toast(m.source==='preview' ? 'Private headphone preview. Nothing sent to the cable.' :
+        m.source==='cable' ? 'Listening to CABLE Output before Discord.' : 'Monitoring the Windows mic. Use headphones.');
+      setTimeout(ping, 1300);
+    }
+  } finally { monitorSwitching = false; renderMonitor(); }
 });
 // the test recording plays where the monitor does (Chrome names outputs like Windows does)
 async function routePlayer(audio = player) {

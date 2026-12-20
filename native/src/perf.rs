@@ -314,7 +314,7 @@ fn device_pass(
                 let mut packets = [0.; 2048];
                 let result = crate::transport::run::<true>(
                     &mic,
-                    &cable,
+                    crate::transport::Output::Cable(&cable),
                     "in1",
                     &done,
                     &AtomicU64::new(0),

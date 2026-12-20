@@ -1,8 +1,11 @@
 // Audio-thread capture only. No output bus and no connection to the speakers.
 class VoiceCapture extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.take = new Float32Array(20 * sampleRate);
+    // Finish the eight-second cable take on the audio thread, even when
+    // the Studio window is busy painting and cannot send a finish message.
+    const seconds = options?.processorOptions?.seconds === 8 ? 8 : 20;
+    this.take = new Float32Array(seconds * sampleRate);
     this.written = 0;
     this.peak = 0;
     this.next = 0;

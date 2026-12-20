@@ -289,6 +289,7 @@ const LiveEngine = (() => {
   function onPing(next) {
     const prior = state.live;
     state.live = next;
+    if (prior?.pulse?.link !== next.pulse?.link) renderMonitor();
     updateStrip(next);
     confirmMute();
     CablePreview.sync(state);
@@ -657,19 +658,11 @@ const LiveEngine = (() => {
     $('#restoreBtn').disabled = active || !!l.protected;
     $('#autoLevelBtn').disabled = active || !!l.protected;
     for (const el of $$('[data-act="hook"]')) el.disabled = active;
-    // The monitor also owns a short disabled state while it changes device.
-    const monitor = $('#stMonitor');
-    if (active || monitor.dataset.liveLock) {
-      monitor.disabled = active;
-      if (active) monitor.dataset.liveLock = '1';
-      else delete monitor.dataset.liveLock;
-    }
-    $('#stMonitor').title = active ? 'Stop Rust Live before using Monitor.'
-      : 'Hear the local input before Discord processing. Use headphones.';
+    renderMonitor();
     $('#meterBtn').title = active ? 'Measure the physical mic before Rust Live.' : 'Start or stop the live microphone meter';
     $('#stTest').title = active ? 'Record the physical mic before Rust Live. Use Discord’s Mic Test for the cable.'
       : 'Record 5 seconds and play them back';
-    if (!recorder && player.paused && !$('#stTest').disabled) set($('#stTest span'), active ? 'Raw test' : 'Test');
+    if (!recorder && player.paused && !$('#stTest').disabled) set($('#stTest span'), active || state.apo?.detached ? 'Raw test' : 'Test');
     $('#latChip').title = active ? 'Estimated local delay includes DSP, partial block and queued frames. Microphone hardware and Discord add delay.'
       : 'Estimated delay reported by active plugins. Device and wireless delays are additional.';
     if (active) updateStrip(l);

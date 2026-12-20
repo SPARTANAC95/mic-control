@@ -84,6 +84,13 @@ public partial class MainWindow
         live=state.Get("live");
         RenderMix();RenderLive();
         Require(MixName.Text=="Podcast Deep" && !MuteButton.IsEnabled,"Disconnected mixer");
+        Require(Listen.IsEnabled && ListenText.Text=="Preview mix" && EqTitle.Text.Contains("Inactive"),"Detached route");
+        var idleMonitor=monitor;
+        monitor=JsonSerializer.SerializeToElement(new {on=true,source="preview",running=true});
+        RenderLive();
+        Require(ListenText.Text=="Stop monitor" && Hint.Text.Contains("Private preview") && !MuteButton.IsEnabled,"Private preview state");
+        monitor=idleMonitor;
+        RenderLive();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         // Benchmark an actual idle snapshot. The synthetic running view is
         // only used to verify layout and guarded state transitions below.
@@ -112,6 +119,7 @@ public partial class MainWindow
             pulse=new {link="signal",pathMs=68.5,trend},game=new{active=false}});
         RenderLive();
         Require(Status.Text=="Cable signal" && Game.IsEnabled && MuteButton.IsEnabled,"Ready cable");
+        Require(Listen.IsEnabled && ListenText.Text=="Monitor cable","Missing cable return");
         SaveView("running");
         Width=930; Height=680;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -130,7 +138,7 @@ public partial class MainWindow
         RenderLive();
         Require(!Game.IsEnabled && OutputPeak.Text=="—" && Cpu.Text=="—","Stale counters");
         Offline(new IOException("Synthetic failure"));
-        Require(!MuteButton.IsEnabled && !LiveButton.IsEnabled && !Game.IsEnabled,"Offline lock");
+        Require(!Listen.IsEnabled && !MuteButton.IsEnabled && !LiveButton.IsEnabled && !Game.IsEnabled,"Offline lock");
         await ReadStatus(true);
         Console.WriteLine("Native overview rendering, EQ, offline, stale status and reconnect passed.");
         if(Environment.GetCommandLineArgs().Contains("--without-editor")) return;

@@ -497,6 +497,44 @@ fn cable_input(name: &str, adapter: &str) -> bool {
     is_cable(adapter) && name.eq_ignore_ascii_case("CABLE Input")
 }
 
+// Private monitoring has a separate destination. A normal live session
+// and the timing check still require the exact VB-CABLE playback endpoint.
+pub enum Output<'a> {
+    Cable(&'a str),
+    Headphones(&'a str),
+}
+
+fn headphones(name: &str, adapter: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let adapter = adapter.to_ascii_lowercase();
+    if [
+        "virtual",
+        "cable",
+        "voicemeeter",
+        "loopback",
+        "stereo mix",
+        "sonar",
+        "audio relay",
+        "vb-audio",
+    ]
+    .iter()
+    .any(|word| name.contains(word) || adapter.contains(word))
+    {
+        return false;
+    }
+    matches!(
+        name.as_str(),
+        "headphones" | "headset" | "earphones" | "earbuds"
+    ) || (name == "speakers"
+        && matches!(
+            adapter.as_str(),
+            "chat-audeze maxwell"
+                | "game-audeze maxwell"
+                | "usb-audeze maxwell game"
+                | "usb-audeze maxwell chat"
+        ))
+}
+
 fn property(device: &IMMDevice, fmtid: u128, pid: u32) -> Result<String, String> {
     let key = PROPERTYKEY {
         fmtid: GUID::from_u128(fmtid),
@@ -520,6 +558,7 @@ fn endpoint(
     enumerator: &IMMDeviceEnumerator,
     guid: &str,
     capture: bool,
+    private: bool,
 ) -> Result<IMMDevice, String> {
     let id: Vec<u16> = endpoint_id(guid, capture)?
         .encode_utf16()
@@ -530,7 +569,11 @@ fn endpoint(
         if capture {
             "The selected microphone is unavailable."
         } else {
-            "CABLE Input is unavailable."
+            if private {
+                "Selected headphones are unavailable."
+            } else {
+                "CABLE Input is unavailable."
+            }
         }
     })?;
     if unsafe { device.GetState() }.map_err(os_error)? != DEVICE_STATE_ACTIVE {
@@ -543,7 +586,11 @@ fn endpoint(
         }
     } else {
         let name = property(&device, 0xa45c254e_df1c_4efd_8020_67d146a850e0, 2)?;
-        if !cable_input(&name, &adapter) {
+        if private {
+            if !headphones(&name, &adapter) {
+                return Err("Choose physical headphones for private monitoring.".into());
+            }
+        } else if !cable_input(&name, &adapter) {
             return Err("Rust Live requires CABLE Input (VB-Audio Virtual Cable).".into());
         }
     }
@@ -649,7 +696,7 @@ impl Stream {
                 return Err(if capture {
                     "Set the selected microphone to 48 kHz shared mode."
                 } else {
-                    "Set CABLE Input to 48 kHz stereo shared mode."
+                    "Set the selected output to 48 kHz stereo shared mode."
                 }
                 .into());
             }
@@ -842,7 +889,7 @@ pub fn probe(input: &str, output: &str) -> Result<(), String> {
     let devices: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(os_error)?;
     for (id, capture) in [(output, false), (input, true)] {
-        let device = endpoint(&devices, id, capture)?;
+        let device = endpoint(&devices, id, capture, false)?;
         let (_client, _wave, channels, ticks) = Stream::inspect(device, capture)?;
         println!(
             "{}: 48000 Hz, {} channels, {:.2} ms period",
@@ -855,11 +902,11 @@ pub fn probe(input: &str, output: &str) -> Result<(), String> {
 }
 
 /// Open exactly the two requested endpoints, on a dedicated MTA worker. No
-/// callbacks occur before both formats and the VB-CABLE identity are verified.
+/// callbacks occur before both formats and the requested output identity are verified.
 /// process receives 1..=2048 mono samples; report must be non-blocking.
 pub fn run<const TIMING_ONLY: bool>(
     input: &str,
-    output: &str,
+    output: Output<'_>,
     route: &str,
     stop: &AtomicBool,
     muted: &AtomicU64,
@@ -877,8 +924,12 @@ pub fn run<const TIMING_ONLY: bool>(
     let _apt = Apartment;
     let devices: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(os_error)?;
-    let out_dev = endpoint(&devices, output, false)?;
-    let mic_dev = endpoint(&devices, input, true)?;
+    let out_dev = match output {
+        Output::Cable(id) => endpoint(&devices, id, false, false)?,
+        Output::Headphones(id) if !TIMING_ONLY => endpoint(&devices, id, false, true)?,
+        _ => return Err("The timing check requires VB-CABLE.".into()),
+    };
+    let mic_dev = endpoint(&devices, input, true, false)?;
     let speaker = Stream::open(out_dev, false)?;
     let microphone = Stream::open(mic_dev, true)?;
     let route = Route::parse(route, microphone.channels)?;
@@ -1009,7 +1060,7 @@ pub fn run<const TIMING_ONLY: bool>(
             return Err("Microphone stopped delivering audio.".into());
         }
         if last_render.elapsed() > STALL {
-            return Err("CABLE Input stopped accepting audio.".into());
+            return Err("The selected output stopped accepting audio.".into());
         }
         if reported != bridge.stats.mute_revision
             || last_report.elapsed() >= Duration::from_millis(250)
@@ -1104,6 +1155,17 @@ mod tests {
         bridge.submitted(480, true);
         let status = bridge.status(0);
         assert_eq!((status.cable_frames, status.signal_packets), (960, 1));
+    }
+
+    #[test]
+    fn private_monitor_rejects_speakers_and_virtual_devices() {
+        assert!(headphones("HEADPHONES", "Game-Audeze Maxwell"));
+        assert!(headphones("Speakers", "Chat-Audeze Maxwell"));
+        assert!(!headphones("Speakers", "Focusrite USB Audio"));
+        assert!(!headphones("CABLE Input", "VB-Audio Virtual Cable"));
+        assert!(!headphones("Headphones", "VB-Audio Virtual Cable"));
+        assert!(!headphones("Headphones", "Sonar"));
+        assert!(!headphones("default", ""));
     }
 
     #[test]

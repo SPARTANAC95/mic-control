@@ -26,6 +26,9 @@ async page => {
         if ('start' in body) {
           Object.assign(saved.live, {active:body.start, running:false, pending:body.start});
         } else Object.assign(saved.live, body);
+      } else if (path === '/api/monitor') {
+        if (body.on && body.source !== (saved.live.active ? 'cable' : 'preview')) throw Error('Wrong monitor source');
+        Object.assign(saved.monitor, {on:body.on, source:body.source || 'mic', running:body.on, status:body.on?{latencyMs:12,mode:'shared'}:{}});
       } else if (path === '/api/mixer') {
         saved.current.mute = saved.applied.mute = body.micMute;
       } else if (path !== '/api/state') throw Error('Unexpected test call ' + path);
@@ -52,6 +55,10 @@ async page => {
     takeState(clone(liveSim));
   });
   check(await page.isDisabled('#stMute'), 'Physical mute enabled while detached');
+  check((await page.innerText('#stMonitor')).includes('Preview mix'), 'Detached monitoring is ambiguous');
+  await click('#stMonitor');
+  check(await page.evaluate(()=>state.monitor.on && state.monitor.source==='preview' && !state.live.active), 'Private preview started a live feed');
+  await click('#stMonitor');
   await click('#liveStart');
   check(await page.isEnabled('#stStopLive') && await page.isVisible('#stStopLive') &&
     (await page.innerText('#stLive')).includes('Starting'), 'No stop or wrong status during startup');
@@ -67,6 +74,11 @@ async page => {
   for (const disabled of ['#stMonitor','#stGuitar','#gOnTg','#deviceSel','#liveSmartGate','[data-act=hook]'])
     check(await page.isDisabled(disabled), 'Unsafe control enabled ' + disabled);
   check((await page.innerText('#liveDestination'))==='CABLE Output', 'Cable destination missing');
+  await page.evaluate(async()=>{liveSim.live.pulse={link:'signal',pathMs:64};await ping();});
+  check(await page.isEnabled('#stMonitor') && (await page.innerText('#stMonitor')).includes('Monitor cable'), 'No monitor for confirmed cable');
+  await click('#stMonitor');
+  check(await page.evaluate(()=>state.monitor.on && state.monitor.source==='cable'), 'Monitor did not select cable return');
+  await click('#stMonitor');
   await page.evaluate(()=>{
     Object.assign(liveSim.live,{pending:true,mutePending:true});
     liveSim.live.status.muted=false;

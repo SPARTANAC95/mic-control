@@ -178,9 +178,11 @@ your own saved sounds restore everything.
 
 - Leave the Windows recording level at 100% and turn off "automatically adjust microphone" in Discord.
 - Distance to the mic changes everything: a dynamic mic at 30 cm sounds thin, at 5-10 cm full and deep.
-- The status bar's **Monitor** button lets you hear yourself. Use headphones. If you select a specific
-  output and unplug it, monitoring pauses until that device returns or you select a different output.
-  Choosing **Follow Windows default** lets Windows redirect audio when devices change.
+- **Settings → Monitor** selects your headphones and listening volume. Disable Direct Monitor on the interface if you hear an extra dry copy.
+  - **Preview mix** runs your Rust profile locally when Windows processing is disconnected and Rust Live is off. Only the selected headphones receive the mix. The physical mic remains raw. Stop the preview before starting Rust Live.
+  - **Monitor cable** listens to the actual CABLE Output recording endpoint during Rust Live, before Discord processing. Other audio sent to the cable is included. Stopping Rust Live stops this monitor.
+  - Both Rust monitoring options require explicit 48 kHz headphones and stop on a route change. They never fall back to speakers or the raw mic.
+  - **Monitor mic** plays the Windows input when Equalizer APO is connected. This mode supports the Windows default output and can follow changes to that default.
 - **Meter** starts/stops the live input meter and EQ spectrum. **Test** records five seconds, plays them
   back on the selected output and reports the level. With a specific output selected, the test
   stops if the browser cannot identify that output. Choose **Follow Windows default** to follow

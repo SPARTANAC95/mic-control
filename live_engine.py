@@ -154,6 +154,11 @@ def route(s):
     return s["route"]
 
 
+def cable_listener(app):
+    # Only a pinned return from CABLE Output can coexist with a live sender.
+    return getattr(app.monitor, "source", None) == "cable" and app.live.active
+
+
 def blocked(app):
     d = app.device()
     if not app.detached:
@@ -172,7 +177,7 @@ def blocked(app):
         return "One VB-Audio CABLE Input playback device is required."
     if target.get("rate") != 48000 or target.get("channels") not in (1, 2):
         return "Set CABLE Input to 48 kHz mono or stereo in Windows."
-    if app.monitor.on:
+    if app.monitor.on and not cable_listener(app):
         return "Turn off Monitor before starting Rust Live."
     if app.level_hold or app.voice_hold or app.bypass:
         return "Finish the current measurement or A/B first."
@@ -362,7 +367,7 @@ class Worker:
     The app owns 'desired', a complete immutable tuple. The pipe thread
     coalesces edits so a slider cannot build an unbounded queue of plugins.
     """
-    def __init__(self, input_id, output_id, channel, config, muted, simulate=False, *, pulse=None):
+    def __init__(self, input_id, output_id, channel, config, muted, simulate=False, *, pulse=None, listen_volume=None):
         self.endpoints = (input_id, output_id, channel)
         self.desired = (1, config, muted, 0)
         self.wake = threading.Event()
@@ -377,7 +382,11 @@ class Worker:
         self.started = self.last
         self.mute_due = None
         self.stopping = False
-        self.proc = subprocess.Popen([str(EXE), "--simulate" if simulate else "--live"], cwd=ROOT,
+        self.listen_volume = listen_volume
+        mode = "--simulate" if simulate else "--live"
+        if listen_volume is not None:
+            mode = "--simulate-listen" if simulate else "--listen"
+        self.proc = subprocess.Popen([str(EXE), mode], cwd=ROOT,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      creationflags=HIDDEN)
         try:
@@ -409,8 +418,10 @@ class Worker:
         try:
             if self.stopping:
                 return
+            volume = self.listen_volume
+            options = {} if volume is None else {"volume": volume}
             send.write(encode(dict(kind="start", input=mic, output=output, route=channel,
-                                   serial=seq, graph=cfg, muted=muted)))
+                                   serial=seq, graph=cfg, muted=muted, **options)))
             send.flush()
             changed = time.monotonic()
             while not self.stopping:
@@ -422,6 +433,9 @@ class Worker:
                 if sent_revision != revision:
                     send.write(encode(dict(kind="mute", muted=new_mute, revision=revision)))
                     sent_revision = revision
+                if volume != self.listen_volume:
+                    volume = self.listen_volume
+                    send.write(encode(dict(kind="volume", volume=volume)))
                 if seq != new_seq and time.monotonic() - changed >= .20:
                     send.write(encode(dict(kind="update", serial=new_seq, graph=graph_data)))
                     seq, changed = new_seq, time.monotonic()
@@ -494,6 +508,8 @@ class Worker:
         if (not self.simulate and self.pulse.first is not None and not self.desired[2]
                 and not mute_pending(self.desired, self.status)
                 and now - max(self.pulse.first, self.pulse.write) >= 2.):
+            if self.listen_volume is not None:
+                return "Audio clock stalled. No fresh headphone writes."
             return "Audio clock stalled. No fresh CABLE Input writes."
         return None
 
@@ -841,7 +857,7 @@ class Engine:
         target = cable_target(app.outputs)
         now = time.monotonic()
         conflict = (not app.detached or mic != app.device_id or channel != route(app.audible())
-                    or (target and target["id"] != output) or app.monitor.on or app.quit_requested
+                    or (target and target["id"] != output) or (app.monitor.on and not cable_listener(app)) or app.quit_requested
                     or app.restart_requested or app.bypass or app.level_hold or app.voice_hold)
         expired = self.missing_since is not None and now - self.missing_since >= 15.
         if not conflict and not expired and (not app.device() or not target):
