@@ -1,0 +1,376 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace MicControl;
+
+public partial class MainWindow : Window
+{
+    private static readonly Brush StopFill=Paint.Brush("#493036"), StartText=Paint.Brush("#092A20");
+    private static readonly Geometry StopIcon=Geometry.Parse("M1,1 H12 V12 H1 Z"),
+        StartIcon=Geometry.Parse("M1,1 L11,7 L1,13 Z");
+    private readonly ControlClient api;
+    private readonly bool testMode;
+    private readonly SemaphoreSlim flight = new(1,1);
+    private readonly DispatcherTimer clock = new(DispatcherPriority.Background);
+    private JsonElement state, live;
+    private bool connected, busy, connecting, closing, tray, muted, quitting;
+    private string? actionError;
+    private DateTime errorUntil;
+
+    internal MainWindow(bool testing, bool attached)
+    {
+        testMode=testing;
+        api=new ControlClient(testing);
+        InitializeComponent();
+        SizeChanged += (_,_)=>{
+            bool compact=ActualHeight<742;
+            Dashboard.Margin=compact?new Thickness(22,11,22,11):new Thickness(30,23,30,21);
+            UpperGap.Height=LowerGap.Height=new GridLength(compact?10:17);
+            EqCard.Padding=EngineCard.Padding=compact?new Thickness(17,10,17,11):new Thickness(22,19,22,19);
+            HealthCard.Padding=compact?new Thickness(17,9,17,9):new Thickness(22,17,22,16);
+            HealthRow.Margin=compact?new Thickness(0,6,0,6):new Thickness(0,14,0,13);
+            Response.MinHeight=compact?147:186;
+        };
+        Trace.ToolTip="Last 30 seconds. Mint shows local delay (0–100 ms). Blue shows the audio thread (0–100% of one core).";
+        Latency.Foreground=Paint.Mint;
+        Cpu.Foreground=Paint.Blue;
+        clock.Tick += async (_,_)=>await Refresh();
+        if(!testing)
+        {
+            Loaded += async (_,_)=>await Connect(!attached);
+            Closing += ConfirmClose;
+            Closed += async (_,_)=>await DisconnectWindow();
+            StateChanged += (_,_)=>{
+                bool maximized=WindowState==WindowState.Maximized;
+                FrameBorder.Margin=new Thickness(maximized?SystemParameters.WindowResizeBorderThickness.Left+
+                    SystemParameters.WindowNonClientFrameThickness.Left:0);
+                MaxIcon.Data=Geometry.Parse(maximized?"M0,3 H8 V11 H0 Z M3,3 V0 H11 V8 H8":"M0,0 H10 V10 H0 Z");
+                if(WindowState==WindowState.Minimized && tray && connected) Hide();
+                Schedule();
+            };
+            PreviewKeyDown += Keys;
+        }
+        DisableActions();
+    }
+
+    private void Keys(object sender, KeyEventArgs e)
+    {
+        if(Keyboard.Modifiers!=ModifierKeys.Control || Editor.IsVisible) return;
+        if(e.Key is Key.D1 or Key.NumPad1) Home_Click(this,e);
+        else if(e.Key is Key.D2 or Key.NumPad2) Studio_Click(this,e);
+        else if(e.Key is Key.D3 or Key.NumPad3) Lab_Click(this,e);
+        else return;
+        e.Handled=true;
+    }
+
+    internal void Reveal()
+    {
+        if(closing) return;
+        if(!IsVisible) Show();
+        if(WindowState==WindowState.Minimized) WindowState=WindowState.Normal;
+        Activate();
+        if(!connected && !connecting) _=Connect(true);
+        else _=Refresh(true);
+    }
+    internal void ServiceQuit()
+    {
+        if(closing) return;
+        quitting=true;
+        Close();
+    }
+
+    private async void Quit_Click(object sender,RoutedEventArgs e)
+    {
+        if(!connected || busy || closing) return;
+        string notice=state.Get("apo").Flag("detached") ?
+            "This stops the virtual cable feed, monitoring and Mic Control." :
+            "This stops the virtual cable feed and monitoring. Saved Windows processing stays active. To remove it too, use Disconnect and quit in the tray.";
+        if(state.Flag("dirty")) notice+=" Unapplied Studio changes will be lost.";
+        if(MessageBox.Show(this,notice+"\\n\\nQuit Mic Control?","Mic Control",MessageBoxButton.YesNo,
+            MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes || closing) return;
+        busy=true;clock.Stop();DisableActions();
+        await flight.WaitAsync();
+        try
+        {
+            var response=await api.Request("quit",new {});
+            if(!response.Flag("ok")) throw new InvalidOperationException("The service did not confirm quit.");
+            ServiceQuit();
+        }
+        catch(Exception ex) {Offline(ex);}
+        finally {busy=false;flight.Release();Schedule();}
+    }
+
+    private void Minimize_Click(object sender,RoutedEventArgs e) => WindowState=WindowState.Minimized;
+    private void Maximize_Click(object sender,RoutedEventArgs e) =>
+        WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized;
+    private void Close_Click(object sender,RoutedEventArgs e) => Close();
+    private void ConfirmClose(object? sender,CancelEventArgs e)
+    {
+        if(quitting || closing) return;
+        string? message = state.Flag("dirty") || state.Flag("voiceMeasuring") ?
+            "Close the editor with unfinished changes or measurements? You can also return to Studio first." :
+            !tray && (live.Flag("active") || state.Get("monitor").Flag("on")) ?
+            "The tray is unavailable. Closing this window can stop live audio. Close anyway?" : null;
+        if(message!=null) e.Cancel=MessageBox.Show(this,message,"Mic Control",MessageBoxButton.YesNo,
+             MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes;
+    }
+    private async Task DisconnectWindow()
+    {
+        closing=true; clock.Stop();
+        DisposeEditor();
+        if(!quitting && connected)
+        {
+            try { await api.Request("closing",new {}).WaitAsync(TimeSpan.FromSeconds(1)); }
+            catch(Exception) { /* The local service may already have exited. */ }
+        }
+        api.Dispose();
+        Application.Current.Shutdown();
+    }
+
+    private void Schedule()
+    {
+        if(closing || testMode || connecting) return;
+        double sec = WindowState==WindowState.Minimized ? 6 :
+            Editor.IsVisible ? 3 : live.Flag("active") && connected ? .45 : 2.4;
+        clock.Interval=TimeSpan.FromSeconds(sec);
+        clock.Start();
+    }
+
+    private async Task Connect(bool launch)
+    {
+        if(connecting || closing) return;
+        connecting=true; clock.Stop(); DisableActions();
+        Retry.Visibility=Visibility.Collapsed;
+        FooterText.Text="Connecting to the local engine…";
+        try
+        {
+            await api.Connect(launch);
+            await Refresh(true);
+        }
+        catch(Exception ex) { Offline(ex); }
+        finally { connecting=false; Schedule(); }
+    }
+    private void Retry_Click(object sender,RoutedEventArgs e) => _=Connect(true);
+
+    private async Task Refresh(bool force=false)
+    {
+        if(closing || busy || !flight.Wait(0)) return;
+        clock.Stop();
+        try { await ReadStatus(force); }
+        catch(Exception ex) { Offline(ex); }
+        finally { flight.Release(); Schedule(); }
+    }
+    private async Task ReadStatus(bool force)
+    {
+        var ping=await api.Ping();
+        if(closing) return;
+        if(ping.Flag("quitting") && !testMode)
+        {
+            ServiceQuit(); return;
+        }
+        if(force || !connected || state.Str("revision")!=ping.Str("revision"))
+        {
+            var fresh=await api.Request("state");
+            if(closing) return;
+            if(!fresh.Has("current") || !fresh.Has("live")) throw new InvalidOperationException("Incomplete mixer response.");
+            state=fresh;
+            RenderMix();
+            live=state.Get("live");
+        }
+        else
+        {
+            var latest=ping.Get("live");
+            // A stopped engine can go hours without a change. Do not redraw
+            // when a heartbeat only confirms the same state, or while a hidden
+            // dashboard is not presenting the live meters.
+            if(!busy && tray==ping.Flag("tray") && actionError==null &&
+                ((!latest.Flag("active") && JsonElement.DeepEquals(live,latest))
+                 || ((WindowState==WindowState.Minimized || Editor.IsVisible) && !testMode)))
+                return;
+            live=latest;
+        }
+        connected=true; tray=ping.Flag("tray");
+        Retry.Visibility=Visibility.Collapsed;
+        CloseButton.ToolTip=tray?"Close window and keep Mic Control in the tray":"Close window";
+        RenderLive();
+    }
+
+    private async Task Command(string route, object body)
+    {
+        if(closing || busy || !connected) return;
+        busy=true; clock.Stop(); DisableActions();
+        await flight.WaitAsync();
+        try
+        {
+            if(closing || !connected) return;
+            actionError=null;
+            try { await api.Request(route,body); }
+            catch(InvalidOperationException ex)
+            {
+                actionError=ex.Message;
+                errorUntil=DateTime.UtcNow.AddSeconds(9);
+            }
+            await ReadStatus(true);
+        }
+        catch(Exception ex) { Offline(ex); }
+        finally { busy=false; flight.Release(); Schedule(); }
+    }
+
+    private async void Mute_Click(object sender,RoutedEventArgs e) => await Command("mixer",new {micMute=!muted});
+    private async void Live_Click(object sender,RoutedEventArgs e) => await Command("live",new {start=!live.Flag("active")});
+    private async void Standard_Click(object sender,RoutedEventArgs e) {
+        if(live.Flag("adaptive")) await Command("live",new {adaptive=false});
+    }
+    private async void Adaptive_Click(object sender,RoutedEventArgs e) {
+        if(!live.Flag("adaptive")) await Command("live",new {adaptive=true});
+    }
+    private async void Game_Click(object sender,RoutedEventArgs e) =>
+        await Command("live/game",new {action=live.Get("game").Flag("active")?"finish":"begin"});
+
+    private void DisableActions() =>
+        Quit.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
+
+    private void Offline(Exception ex)
+    {
+        if(closing) return;
+        connected=false;
+        DisableActions();
+        if(!IsVisible && !testMode) RevealOffline();
+        Retry.Visibility=Visibility.Visible;
+        Response.Configure(default); Trace.Set(default); Levels.Set(0);
+        MixName.Text="Engine offline"; InputName.Text="No fresh microphone or cable status";
+        LiveText.Text="Rust Live"; MuteText.Text="Mute unavailable"; Game.Content="Start game check";
+        Standard.Tag=Adaptive.Tag=null;
+        Denoise.Text=Gate.Text=Ceiling.Text=Latency.Text=Cpu.Text=OutputPeak.Text="—";
+        Counters(default);
+        Dot.Fill=Status.Foreground=Paint.Warm; Status.Text="Offline";
+        Hint.Text="Audio controls are paused. Reconnect only if you want the local service running.";
+        Hint.Foreground=Paint.Warm;
+        FooterText.Text=ex.Message; FooterText.ToolTip=ex.Message; FooterRight.Text="Disconnected";
+    }
+    private void RevealOffline()
+    {
+        Show();WindowState=WindowState.Normal;
+    }
+
+    private void RenderMix()
+    {
+        var mix=state.Get(state.Get("live").Flag("protected")?"applied":"current");
+        bool enabled=mix.Flag("enabled") && !state.Flag("bypass");
+        var dev=state.List("devices").FirstOrDefault(d=>d.Str("id")==state.Str("deviceId"));
+        string channel=mix.Str("route") switch {
+            "guitar" when !mix.Get("guitar").Flag("mute")=>"Mic + guitar",
+            "in2"=>"Input 2", "mix"=>"Mono mix", _=>"Input 1"
+        };
+        MixName.Text=enabled?state.Preset(mix):"Effects bypassed";
+        MixName.ToolTip=MixName.Text;
+        InputName.Text=dev.Has("id")?string.Join("   ·   ",new[] {
+            dev.Str("adapter",dev.Str("name")),channel,$"{dev.Number("rate")/1000:0.#} kHz",
+            $"Gain {mix.Number("gain"):+0.#;-0.#;0} dB"
+        }):"Select an available microphone in Settings";
+        InputName.ToolTip=dev.Str("name",InputName.Text);
+        Response.Configure(enabled?mix:default);
+        var suppress=mix.Get("denoise");
+        Denoise.Text=enabled && suppress.Flag("on")?suppress.Str("model")=="df3"?"DeepFilterNet3":"RNNoise":"Off";
+        Gate.Text=enabled && mix.Get("gate").Flag("on")?
+            (state.Get("live").Flag("smartGate") || state.Get("live").Flag("adaptive")?"Smart  ":"")+
+              $"{mix.Get("gate").Number("thresh"):0.#} dB":"Off";
+        Ceiling.Text=enabled && mix.Get("limiter").Flag("on")?$"{mix.Get("limiter").Number("ceiling"):0.#} dB":"Off";
+    }
+
+    private void Counters(JsonElement sample)
+    {
+        static void Set(TextBlock element, JsonElement source, string field)
+        {
+            element.Text=source.Has(field)?$"{source.Number(field):N0}":"—";
+            element.Foreground=source.Number(field)>0?Paint.Warm:Brushes.White;
+        }
+        Set(Dropouts,sample,"dropouts"); Set(Crackles,sample,"crackles");
+        Set(Repeats,sample,"repeats"); Set(Underruns,sample,"underruns"); Set(OverBudget,sample,"overBudget");
+    }
+
+    private void RenderLive()
+    {
+        Quit.IsEnabled=true;
+        bool active=live.Flag("active"), adaptive=live.Flag("adaptive"), pending=live.Flag("pending");
+        var status=live.Get("status"); var pulse=live.Get("pulse"); var game=live.Get("game");
+        string link=pulse.Str("link"), error=live.Str("error"), blocked=live.Str("blocked");
+        bool fresh=active && live.Flag("running") && link is not ("stale" or "" or "starting") && !status.Flag("ended");
+        bool ready=fresh && !pending && error.Length==0 && !live.Has("reconnectSec");
+        bool measuring=state.Flag("voiceMeasuring") || state.Flag("bypass");
+        bool editing=state.Flag("dirty") || measuring;
+        bool allowed=!editing && !pending && live.Flag("available") && !live.Get("check").Flag("busy");
+        bool changeable=allowed && !(active && live.Flag("protected"));
+        bool apo=state.Get("apo").Flag("micConnected") && !state.Get("apo").Flag("detached");
+        muted=live.Flag("desiredMute");
+        Standard.Tag=adaptive?null:"on"; Adaptive.Tag=adaptive?"on":null;
+        Standard.IsEnabled=Adaptive.IsEnabled=changeable;
+        LiveButton.IsEnabled=active || (allowed && blocked.Length==0);
+        LiveText.Text=active?"Stop Rust Live":"Start Rust Live";
+        LiveButton.Background=active?StopFill:Paint.Mint;
+        LiveButton.Foreground=active?Paint.Red:StartText;
+        RunIcon.Data=active?StopIcon:StartIcon;
+        MuteButton.IsEnabled=!measuring && (active || apo) && !live.Flag("mutePending");
+        MuteText.Text=live.Flag("mutePending")?"Switching…":muted?"Unmute":"Mute mic";
+        MuteButton.Foreground=muted?Paint.Red:Brushes.White;
+        MuteButton.ToolTip=active?"Mute the Rust Live cable only":apo?"Mute the processed Windows microphone":"Start Rust Live or connect Equalizer APO first.";
+        string info=!active?"Off":live.Has("reconnectSec")?$"Retrying · {live.Number("reconnectSec"):0} s":
+            error.Length>0?"Interrupted":link=="stale"?"No fresh data":pending?"Switching":
+            !fresh?"Starting":muted || status.Flag("muted")?"Muted":link switch {
+                "signal"=>"Cable signal","quiet"=>"Cable quiet","waiting"=>"No cable write","buffering"=>"Buffering", _=>"Waiting"};
+        Status.Text=info;
+        Dot.Fill=Status.Foreground=error.Length>0?Paint.Red:!active?Paint.Label:
+            !ready || muted || link is "waiting" or "buffering"?Paint.Warm:Paint.Mint;
+        double peak=ready && (link is "signal" or "quiet") && !muted?status.Number("peak"):0;
+        Levels.Set(peak);
+        OutputPeak.Text=peak>0?$"{20*Math.Log10(peak):0.0} dBFS":ready && muted?"Muted":"—";
+        Latency.Text=fresh && pulse.Has("pathMs")?$"{pulse.Number("pathMs"):0.0} ms":"—";
+        Cpu.Text=fresh && status.Has("recentCpuPct")?$"{status.Number("recentCpuPct"):0.0} %":"—";
+        Trace.Set(fresh?pulse.Get("trend"):default);
+        bool checking=game.Flag("active");
+        bool completed=!checking && game.Has("blocks");
+        Game.IsEnabled=checking || ready;
+        Game.Content=checking?"Finish game check   "+Elapsed(game.Number("seconds")):"Start game check";
+        var sample=active?status:live.Get("lastSession");
+        SessionTitle.Text=checking?"Game check   ·   "+Elapsed(game.Number("seconds")):
+            !active && sample.Has("blocks")?"Last session":"Session health";
+        Counters(checking?game:sample);
+        if(DateTime.UtcNow>=errorUntil) actionError=null;
+        string warning=actionError ?? error;
+        if(warning.Length==0 && active)
+        {
+            var alert=pulse.Get("alert");
+            if(link=="stale") warning="No recent audio report. Check the connection before relying on this output.";
+            else if(link=="waiting") warning="No new writes to CABLE Input. Check the output in Diagnostics.";
+            else if(live.Has("reconnectSec")) warning="Waiting for the same audio devices. Stop Rust Live to cancel recovery.";
+            else if(alert.Has("overBudget")) warning="Processing crossed the 10 ms block budget. Check CPU load in Diagnostics.";
+            else if(alert.Has("underruns") || alert.Has("micGlitches")) warning="An audio buffer ran short. Inspect device timing in Diagnostics.";
+            else if(alert.Has("clipRuns") || alert.Has("dspClipped") || alert.Has("clippedFrames")) warning="Clipping detected. Lower the input gain and check the limiter.";
+            else if(alert.ValueKind==JsonValueKind.Object && alert.EnumerateObject().Any()) warning="A signal issue was detected. Open Diagnostics for the event history.";
+        }
+        string hint=warning.Length>0?warning:
+            editing && live.Flag("protected")?"Protected mode is holding the applied sound. Review changes in Studio.":
+            editing?"Finish the current measurement or apply or revert Studio edits first.":
+            completed?$"Last game   ·   {Elapsed(game.Number("seconds"))}   ·   {game.Number("dropouts")} dropouts   ·   {game.Number("interruptions")} interruptions   ·   {game.Number("overBudget")} slow blocks":
+            !active && live.Get("check").Flag("busy")?"An offline performance check is running. Open Diagnostics for progress.":
+            !active && blocked.Length>0?blocked:
+            !active?"Start Rust Live to send the selected mix to CABLE Input. Choose CABLE Output in Discord.":
+            muted?"The virtual cable is muted. The physical microphone is separate.":
+            $"Local output   ·   {live.Number("recoveries")} recoveries   ·   {sample.Number("micGlitches")} microphone gaps   ·   {sample.Number("clipRuns")} clipping events";
+        Hint.Text=hint; Hint.ToolTip=hint;
+        Hint.Foreground=warning.Length==0?Paint.Label:Paint.Warm;
+        FooterText.Text=active?"Microphone   →   Rust Live   →   CABLE Input":
+            apo?"Windows microphone   ·   Equalizer APO connected":"Rust Live off   ·   "+(state.Get("apo").Flag("detached")?"Windows effects disconnected":"Check microphone settings");
+        FooterText.ToolTip=FooterText.Text;
+        FooterRight.Text=active?Elapsed(status.Number("elapsedSec"))+"   ·   "+(adaptive?"Adaptive":"Standard"):
+            tray?"Closing keeps Mic Control in the tray":"Local controls";
+    }
+    private static string Elapsed(double seconds) => TimeSpan.FromSeconds(Math.Clamp(seconds,0,315360000)).ToString(seconds>=3600?@"hh\:mm\:ss":@"mm\:ss",CultureInfo.InvariantCulture);
+}

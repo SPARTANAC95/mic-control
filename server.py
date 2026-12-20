@@ -91,6 +91,7 @@ HISTORY_DAYS = 14      # daily copies of the settings kept in backups/
 RELOAD_GAP = 0.3  # seconds between Equalizer APO reloads, at least
 MONITOR_EXE = APP_DIR / "monitor" / "bin" / "MicMonitor.exe"
 TRAY_EXE = APP_DIR / "tray" / "bin" / "MicTray.exe"
+DESKTOP_EXE = APP_DIR / "MicControl.exe"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # per-user "start with Windows" list
 RUN_NAME = "MicControl"
 CRASH_CHECK_EVERY = 15  # seconds between looks at the Windows crash log
@@ -765,8 +766,29 @@ def audio_crashes(since):
     return found
 
 
+def signal_desktop(action):
+    """Notify the local native window without blocking the audio watchdog."""
+    if PORT != 47820 or DATA_DIR != APP_DIR or "--port" in sys.argv:
+        return False
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenEventW.restype = ctypes.c_void_p
+        k32.OpenEventW.argtypes = (ctypes.c_uint32, ctypes.c_bool, ctypes.c_wchar_p)
+        h = k32.OpenEventW(2, False, f"Local\\MicControl.Desktop.{action}.47820")
+        if not h:
+            return False
+        try:
+            return bool(k32.SetEvent(ctypes.c_void_p(h)))
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
+    except OSError:
+        return False
+
+
 def show_existing_window(wanted="Mic Control"):
     """Bring back the Mic Control (or player) window, also one hidden in the tray. False if there is none."""
+    if wanted == "Mic Control" and signal_desktop("Show"):
+        return True
     user32 = ctypes.windll.user32
     found = []
     proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -1690,7 +1712,7 @@ class MicControl:
             self.last_window = self.last_ping
         if player:
             self.last_player = self.last_ping
-        return {"ok": True, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
+        return {"ok": True, "quitting": self.quit_requested, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
                 **self.mixer_status(), "live": self.live.public(self), "detached": self.detached, "tray": tray.alive(),
                 "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
@@ -2552,7 +2574,8 @@ def watchdog(signals=()):
             app.last_ping = now  # the PC slept: give the window time to wake up and ping again
         last_tick = now
         if app.quit_requested:  # first, and outside everything that could fail: Quit always quits
-            log("quit from the tray")
+            signal_desktop("Quit")
+            log("quit requested")
             server.shutdown()
             return
         restart = False
@@ -2729,6 +2752,16 @@ def fatal(error):
 
 
 def open_window(page=""):
+    # Only the main production window uses the native host. Isolated tests,
+    # the independent player and the explicit browser fallback stay separate.
+    if (not page and PORT == 47820 and DATA_DIR == APP_DIR
+            and "--port" not in sys.argv and "--browser" not in sys.argv and DESKTOP_EXE.is_file()):
+        try:
+            if not signal_desktop("Show"):
+                subprocess.Popen([str(DESKTOP_EXE), "--attached"], cwd=APP_DIR)
+            return
+        except OSError as exc:
+            log(f"Desktop window unavailable, opening Studio in browser: {exc}")
     size = "--window-size=1240,820" if page == "player" else "--window-size=1320,900"
     candidates = [
         r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
@@ -2758,12 +2791,12 @@ def main():
     if "--wait-pid" in sys.argv:  # taking over from an engine that is restarting
         wait_for_pid(int(sys.argv[sys.argv.index("--wait-pid") + 1]))
     elif already_running():
-        return reveal(which)  # bring back the window (maybe hidden in the tray) instead of opening a second one
+        return open_window(which) if "--browser" in sys.argv else reveal(which)
     for _ in range(60):  # up to 15 s: the engine we replace is on its way out, or another one is still starting
         if claim_instance():
             break
         if "--wait-pid" not in sys.argv and already_running():
-            return reveal(which)
+            return open_window(which) if "--browser" in sys.argv else reveal(which)
         time.sleep(0.25)
     else:
         log("another Mic Control engine is running but doesn't answer; not starting a second one")

@@ -129,11 +129,22 @@ def preview(samples, settings, disabled, smart=False, adaptive=False, distance=F
 
 
 def cable(device):
+    # Be conservative when excluding potential feedback sources.
     return device.get("adapter", "").lower().endswith("vb-audio virtual cable")
 
 
+def cable_input(device):
+    # Mirror Rust's explicit playback check. Windows can add a numeric
+    # reinstall prefix. A matching suffix alone is not a cable identity.
+    adapter = device.get("adapter", "").lower()
+    number, dash, suffix = adapter.partition("-")
+    if dash and number.isascii() and number.isdigit():
+        adapter = suffix.lstrip()
+    return adapter == "vb-audio virtual cable" and device.get("name", "").lower() == "cable input"
+
+
 def cable_target(outputs):
-    choices = [o for o in outputs if cable(o) and o.get("name", "").lower() == "cable input"]
+    choices = [o for o in outputs if cable_input(o)]
     return choices[0] if len(choices) == 1 else None
 
 
@@ -196,6 +207,9 @@ def recent_events(previous, report):
     return incident(history, delta) if delta else history
 
 
+MUTE_FAILURE = "Engine stopped because mute was not confirmed."
+
+
 def mute_pending(desired, status):
     return (status.get("muted") != desired[2]
             or status.get("muteRevision", 0) != desired[3])
@@ -212,33 +226,44 @@ def path_delay(report):
 
 class Pulse:
     """Native reports arrive every 250 ms. Never infer signal from process liveness."""
-    def __init__(self):
-        self.write = self.signal = self.alert = -math.inf
-        self.counts = {}
-        self.trend = ()
+    def __init__(self, previous=None):
+        # Keep recent diagnostics across recovery, never the old worker's
+        # proof of delivery. A replacement must establish its own signal.
+        self.write = self.signal = -math.inf
+        self.first = None
+        self.alerts = previous.alerts if previous else ()
+        self.trend = previous.trend if previous else ()
 
     def update(self, old, new, now):
         for name in ("cableFrames", "signalPackets"):
             if type(new.get(name, 0)) is not int or new.get(name, 0) < 0:
                 raise ValueError("Invalid cable counter.")
+        if self.first is None:
+            self.first = now
         wrote = new.get("cableFrames", 0) > old.get("cableFrames", 0)
         if wrote:
             self.write = now
         if (new.get("muted") or new.get("rebuffering") or new.get("ended")
                 or old.get("muteRevision") != new.get("muteRevision")):
             self.signal = -math.inf
-        if (wrote and not new.get("muted") and not new.get("rebuffering")
+        if (wrote and not new.get("muted") and not new.get("rebuffering") and not new.get("ended")
                 and new.get("signalPackets", 0) > old.get("signalPackets", 0)
                 and (not old or old.get("muteRevision") == new.get("muteRevision"))):
             self.signal = now
         # Immutable half-second bins, atomically replaced by the reader.
         # Keep the worst timing and CPU per bin, never the audio or level trace.
         event = bool(new["events"]) and new["events"] is not old.get("events")
-        bucket = int(now * 2)
         cpu = new.get("recentCpuPct")
         cpu = round(cpu, 1) if type(cpu) in (int, float) and math.isfinite(cpu) and cpu >= 0 else None
         path = path_delay(new)
         risk = 2 if event else int(new.get("lowPadding", 0) > old.get("lowPadding", 0))
+        self._record(now, path, cpu, risk, new["events"][0]["counts"] if event else None)
+
+    def interruption(self, cause, now):
+        self._record(now, None, None, 2, {cause: 1})
+
+    def _record(self, now, path, cpu, risk, counts):
+        bucket = int(now * 2)
         records = self.trend
         if records and records[-1][0] == bucket:
             _, prev_path, prev_cpu, prev_risk = records[-1]
@@ -249,9 +274,10 @@ class Pulse:
             risk = max(risk, prev_risk)
             records = records[:-1]
         self.trend = (*records[-59:], (bucket, path, cpu, risk))
-        if event:
-            self.alert = now
-            self.counts = new["events"][0]["counts"]
+        if counts:
+            # A minor second warning must not immediately hide a more
+            # serious dropout. Keep a bounded eight-second rolling window.
+            self.alerts = (*self.alerts[-63:], (now, counts))
 
     def public(self, report, now, age, pending):
         if not report:
@@ -270,10 +296,16 @@ class Pulse:
             link = "signal"
         else:
             link = "quiet"
+        alert = {}
+        for stamp, changes in reversed(self.alerts):
+            if now - stamp >= 8.:
+                break
+            for key, count in changes.items():
+                alert[key] = alert.get(key, 0) + count
         return {"link": link, "pathMs": path_delay(report),
                 "trend": [(int(now*2)-t, path, cpu, risk) for t, path, cpu, risk in self.trend
                           if 0 <= int(now*2)-t < 60] if link != "stale" else [],
-                "alert": self.counts if now - self.alert < 8 else {}}
+                "alert": alert}
 
 
 class GameCheck:
@@ -330,14 +362,15 @@ class Worker:
     The app owns 'desired', a complete immutable tuple. The pipe thread
     coalesces edits so a slider cannot build an unbounded queue of plugins.
     """
-    def __init__(self, input_id, output_id, channel, config, muted, simulate=False):
+    def __init__(self, input_id, output_id, channel, config, muted, simulate=False, *, pulse=None):
         self.endpoints = (input_id, output_id, channel)
         self.desired = (1, config, muted, 0)
         self.wake = threading.Event()
         self.done = threading.Event()
         self.serial = 0
         self.status = {}
-        self.pulse = Pulse()
+        self.pulse = pulse or Pulse()
+        self.simulate = simulate
         self.observe = None
         self.fault = None
         self.last = time.monotonic()
@@ -347,8 +380,14 @@ class Worker:
         self.proc = subprocess.Popen([str(EXE), "--simulate" if simulate else "--live"], cwd=ROOT,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      creationflags=HIDDEN)
-        for fn in (self._send, self._read):
-            threading.Thread(target=fn, name="rust-" + fn.__name__, daemon=True).start()
+        try:
+            for fn in (self._send, self._read):
+                threading.Thread(target=fn, name="rust-" + fn.__name__, daemon=True).start()
+        except RuntimeError as error:
+            # Do not leave a live sender and active process without a reader
+            # if the OS cannot allocate the second supervision thread.
+            self.stop()
+            raise OSError("Cannot start Rust Live supervision.") from error
 
     def update(self, config, muted):
         seq, prior, before, revision = self.desired
@@ -368,6 +407,8 @@ class Worker:
         sent_revision = 0
         mic, output, channel = self.endpoints
         try:
+            if self.stopping:
+                return
             send.write(encode(dict(kind="start", input=mic, output=output, route=channel,
                                    serial=seq, graph=cfg, muted=muted)))
             send.flush()
@@ -406,6 +447,10 @@ class Worker:
                     report = json.loads(line)
                     if not isinstance(report, dict) or type(report.get("serial")) is not int:
                         break
+                    # The worker's final frame omits graph rejection details.
+                    # Preserve a failed edit so reconnect cannot activate it.
+                    if report.get("ended") and self.status.get("rejected") == self.desired[0]:
+                        report.update(rejected=self.status["rejected"], reason=self.status.get("reason", "Check your effects."))
                     now = time.monotonic()
                     report["events"] = recent_events(self.status, report)
                     self.pulse.update(self.status, report, now)
@@ -433,12 +478,23 @@ class Worker:
         self.done.wait(.2)
 
     def failure(self, now):
+        # A worker relaunched while muted starts at revision zero. Its first
+        # report still has to confirm mute, even without a new toggle.
+        mute_due = self.mute_due
+        if mute_due is None and self.desired[2]:
+            mute_due = self.pulse.first
+        if mute_due is not None and now - mute_due > 1.5 and mute_pending(self.desired, self.status):
+            return MUTE_FAILURE
         if self.proc.poll() is not None or self.done.is_set():
             return self.fault or "The Rust Live process exited."
         if now - self.last > (3. if self.serial else 8.):
             return "Rust Live stopped responding."
-        if self.mute_due is not None and now - self.mute_due > 1.5 and mute_pending(self.desired, self.status):
-            return "Engine stopped because mute was not confirmed."
+        # The reporting thread can remain alive while the renderer makes no
+        # forward progress. Count deliveries, never loudness or speech.
+        if (not self.simulate and self.pulse.first is not None and not self.desired[2]
+                and not mute_pending(self.desired, self.status)
+                and now - max(self.pulse.first, self.pulse.write) >= 2.):
+            return "Audio clock stalled. No fresh CABLE Input writes."
         return None
 
 
@@ -468,8 +524,8 @@ class Checks:
         if body == {"test": "cancel"}:
             self.stop()
             return
-        if body not in ({"test": "load"}, {"test": "compare"}, {"test": "devices"}, {"test": "extended"}):
-            raise ValueError("Choose load, extended, devices or compare.")
+        if body not in ({"test": "load"}, {"test": "compare"}, {"test": "devices"}, {"test": "extended"}, {"test": "soak"}):
+            raise ValueError("Choose load, extended, soak, devices or compare.")
         if self.busy:
             raise ValueError("A performance check is already running.")
         if app.live.active or app.voice_hold or app.level_hold or app.monitor.on or app.bypass:
@@ -477,8 +533,10 @@ class Checks:
         if app.current != app.applied or app.quit_requested or app.restart_requested:
             raise ValueError("Apply or revert your changes before testing.")
         kind = body["test"]
-        if kind in ("load", "extended", "devices"):
+        if kind in ("load", "extended", "devices", "soak"):
             command = [str(EXE), "--bench", "60" if kind == "extended" else "8"]
+            if kind == "soak":
+                command = [str(EXE), "--soak", "1800"]
             if kind == "devices":
                 app.refresh_devices()
                 source, target = app.device(), cable_target(app.outputs)
@@ -501,12 +559,13 @@ class Checks:
         self.report = {"kind": kind}
         def read():
             try:
-                out, err = proc.communicate(input=data, timeout={"compare": 90, "extended": 155}.get(kind, 45))
+                out, err = proc.communicate(input=data, timeout={"compare": 90, "extended": 155, "soak": 1860}.get(kind, 45))
                 if proc.returncode:
                     message = err.decode("utf8", "replace").strip().splitlines()
                     raise ValueError(message[-1][:170] if message else "The test did not finish.")
                 value = json.loads(out)
-                if not isinstance(value, dict) or ("voices" if kind == "compare" else "baseline") not in value:
+                key = {"compare": "voices", "soak": "loaded"}.get(kind, "baseline")
+                if not isinstance(value, dict) or not isinstance(value.get(key), dict):
                     raise ValueError("The diagnostic report was incomplete.")
                 json.dumps(value, allow_nan=False)
                 report = {"kind": kind, "result": value}
@@ -539,11 +598,26 @@ def accumulate(previous, current):
                     "dspClipped", "clippedFrames", "resampleClips", "clicks", "dropouts", "repeats", "crackles", "clipRuns"):
             result[key] = current.get(key, 0) + previous.get(key, 0)
         result["events"] = (current.get("events", []) + previous.get("events", []))[:HISTORY_LIMIT]
+        # The native averages cover just one worker. Use their actual sample
+        # counts, while percentiles and recent readings stay worker-local.
+        for field, weight in (("meanMs", "blocks"), ("audioCpuPct", "elapsedSec")):
+            if previous.get(field) is not None and current.get(field) is not None and result[weight]:
+                result[field] = (previous[field] * previous.get(weight, 0)
+                                 + current[field] * current.get(weight, 0)) / result[weight]
         result["maxMs"] = max(current.get("maxMs", 0), previous.get("maxMs", 0))
         result["maxWriteGapMs"] = max(current.get("maxWriteGapMs", 0), previous.get("maxWriteGapMs", 0))
         if previous.get("peakCpuPct") is not None:
             result["peakCpuPct"] = max(previous["peakCpuPct"], current.get("peakCpuPct") or 0)
     return result
+
+
+# Device discovery can complete before the exact endpoint is openable again.
+# Only these errors from the native endpoint/clock path are eligible for
+# further retries after a previously active session lost its device.
+TRANSIENT_OPEN = ("The selected microphone is unavailable.", "CABLE Input is unavailable.",
+                  "The selected Windows device is disconnected.", "Windows audio error ",
+                  "Audio clock stalled.", "Microphone stopped delivering audio.",
+                  "CABLE Input stopped accepting audio.")
 
 
 class Engine:
@@ -560,6 +634,8 @@ class Engine:
         self.game = GameCheck()
         self.past = {}
         self.worker = self.request = self.error = None
+        self.history = None
+        self.stop_pending = False
         self.failures = self.recoveries = 0
         self.retry_at = 0.
         self.missing_since = None
@@ -579,31 +655,35 @@ class Engine:
         return settings
 
     def public(self, app):
-        w = self.worker
+        # Heartbeat readers do not take the app lock. Read the old totals
+        # before the worker so a retiring worker cannot be counted twice.
+        past, w, missing, stopping = self.past, self.worker, self.missing_since, self.stop_pending
+        active = self.active
         status = w.status if w else {}
-        running = bool(w and w.serial and not w.done.is_set() and not status.get("ended"))
+        running = bool(w and not stopping and w.serial and not w.done.is_set() and not status.get("ended"))
         now = time.monotonic()
-        waiting = None if self.missing_since is None else max(0, math.ceil(15 - (now - self.missing_since)))
-        muting = bool(w and mute_pending(w.desired, status))
+        waiting = None if missing is None or stopping else max(0, math.ceil(15 - (now - missing)))
+        muting = bool(w and not stopping and mute_pending(w.desired, status))
         pulse = w.pulse.public(status, now, now - w.last, muting) if w and isinstance(w.pulse, Pulse) else {}
         rejected = self.rejection()
         return {"pulse": pulse, "game": self.game.public(), "desiredMute": app.current["mute"], "reconnectSec": waiting,
                 **self.settings(), "adaptive": self.adaptive, "distance": self.distance, "focus": self.focus,
-                "active": self.active, "available": self.available, "running": running,
+                "active": active, "available": self.available, "running": running,
                 "pending": bool(w and (not running or (not rejected and w.serial != w.desired[0])
                                         or muting)),
                 "mutePending": muting,
-                "status": accumulate(self.past, status) if w else self.past if self.active else {},
-                "lastSession": self.past if not self.active else {}, "check": self.checks.public(),
+                "status": accumulate(past, status) if w else past if active else {},
+                "lastSession": past if not active else {}, "check": self.checks.public(),
                 "recoveries": self.recoveries, "error": self.error or rejected,
-                "output": LABEL, "blocked": None if self.active else blocked(app)}
+                "output": LABEL, "blocked": None if active else blocked(app)}
 
     def game_check(self, body):
         if body == {"action": "finish"}:
             self.game.finish()
         elif body == {"action": "begin"}:
             w = self.worker
-            if not w or not w.serial or w.done.is_set() or time.monotonic() - w.last >= 1. or w.status.get("ended"):
+            if (not w or self.stop_pending or not w.serial or w.done.is_set() or time.monotonic() - w.last >= 1.
+                    or w.status.get("ended") or w.serial != w.desired[0] or mute_pending(w.desired, w.status)):
                 raise ValueError("Wait for Rust Live to start before checking a game.")
             self.game.begin()
         else:
@@ -616,28 +696,52 @@ class Engine:
             return "Keeping the previous sound. " + str(w.status.get("reason", "Check your effects."))[:180]
         return None
 
+    def _interrupt(self, cause):
+        # A failed edit left the previous graph running. Rebuilding from the
+        # rejected draft would silently change the sound after a device gap.
+        if self.rejection():
+            self.stop("Audio interrupted after a rejected edit. Revert or fix the sound before starting again.")
+            return False
+        return self._retire(cause)
+
     def _retire(self, interruption=None):
-        w, self.worker = self.worker, None
+        w = self.worker
         if w:
-            w.stop()
+            try:
+                w.stop()
+            except (OSError, subprocess.TimeoutExpired):
+                # Keep ownership until exit is confirmed. A watchdog retry
+                # must only stop this process, never launch a second sender.
+                self.stop_pending = True
+                self.error = "Waiting for Rust Live to stop. No automatic restart."
+                self.game.finish()
+                return False
+            self.worker = None
             if interruption:
                 self.game.interrupted()
+                if isinstance(w.pulse, Pulse):
+                    self.history = Pulse(w.pulse)
+                    self.history.interruption(interruption, time.monotonic())
             self.past = accumulate(self.past, w.status)
             if interruption and self.past:
                 events = incident(self.past.get("events", []), {interruption: 1})
                 self.past = {**self.past, "events": events}
+        return True
 
     def stop(self, reason=None):
+        self.stop_pending = True
         self.checks.stop()
-        self._retire('workerLost' if reason else None)
+        if not self._retire('workerLost' if reason else None):
+            return
         self.game.finish()
-        self.request = None
-        self.missing_since = None
+        self.request = self.missing_since = self.history = None
+        self.retry_at = 0.
         self.error = reason
+        self.stop_pending = False
 
     def _launch(self, app):
         config = graph(app.audible(), app.lib, self.smart, self.adaptive, self.distance, self.focus)
-        self.worker = Worker(*self.request, config, app.current["mute"])
+        self.worker = Worker(*self.request, config, app.current["mute"], pulse=self.history)
         self.worker.observe = self.game.observe
         self.last_tick = time.monotonic()
         self.error = None
@@ -731,26 +835,32 @@ class Engine:
 
     def check_route(self, app):
         """Recover short USB gaps only on exactly the same pinned IDs and route."""
+        if self.stop_pending:
+            return False
         mic, output, channel = self.request
         target = cable_target(app.outputs)
+        now = time.monotonic()
         conflict = (not app.detached or mic != app.device_id or channel != route(app.audible())
-                    or (target and target["id"] != output) or app.monitor.on)
-        if not conflict and (not app.device() or not target):
-            now = time.monotonic()
+                    or (target and target["id"] != output) or app.monitor.on or app.quit_requested
+                    or app.restart_requested or app.bypass or app.level_hold or app.voice_hold)
+        expired = self.missing_since is not None and now - self.missing_since >= 15.
+        if not conflict and not expired and (not app.device() or not target):
             if self.missing_since is None:
                 self.missing_since = now
-                self._retire("deviceLost")
+            if self._interrupt("deviceLost"):
                 self.error = "Waiting up to 15 seconds for the same microphone and cable."
-            if now - self.missing_since < 15.:
-                return False
-            conflict = True
-        if conflict or blocked(app) or (self.missing_since is not None and time.monotonic() - self.missing_since >= 15.):
+            return False
+        if conflict or expired or blocked(app):
             self.stop("Audio routing changed. Check the selected devices and start again.")
             return False
-        self.missing_since = None
+        # Do not clear the deadline on enumeration alone. A flapping USB
+        # connection must not extend a 15-second recovery indefinitely.
         return True
 
     def tick(self, app):
+        if self.stop_pending:
+            self.stop()
+            return
         if not self.active:
             return
         now = time.monotonic()
@@ -772,18 +882,28 @@ class Engine:
         if w:
             issue = w.failure(now)
             if not issue:
+                if w.serial and w.status.get("cableFrames", 0) and not w.status.get("ended"):
+                    self.missing_since = None
                 if now - w.started > 30.:
                     self.failures = 0
+                return
+            if issue == MUTE_FAILURE:
+                # Do not reopen a route whose mute could not be verified.
+                self.stop(issue)
                 return
             # A failed WASAPI client may be the first notification of a USB
             # disconnect. Check Windows before consuming the restart budget.
             app.refresh_devices()
             if not self.active or self.worker is not w:
                 return
-            interrupted = resumed or issue.startswith("Audio clock stalled.")
-            self._retire("clockLost" if interrupted else "workerLost")
+            interrupted = resumed or issue.startswith(("Audio clock stalled.", "Microphone stopped delivering audio.",
+                                                       "CABLE Input stopped accepting audio."))
+            if not self._interrupt("clockLost" if interrupted else "workerLost"):
+                return
             self.failures += 1
-            if self.failures >= 3 or (w.fault and not w.serial and self.failures == 1):
+            reopening = self.missing_since is not None or self.recoveries > 0
+            transient = reopening and issue.startswith(TRANSIENT_OPEN)
+            if self.failures >= 3 or (w.fault and not w.serial and not transient):
                 self.stop(issue)
                 return
             self.error = issue + " Retrying this device."

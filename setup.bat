@@ -1,5 +1,5 @@
 @echo off
-rem One-time setup for Mic Control: Python, the .NET runtime (monitor + tray icon), the plugins and a desktop shortcut.
+rem One-time setup for Mic Control: Python, the .NET runtime (desktop + monitor + tray icon), the plugins and a desktop shortcut.
 rem Equalizer APO has to be installed by hand first, see README.md.
 cd /d "%~dp0"
 echo.
@@ -19,7 +19,7 @@ if errorlevel 1 (
 
 dotnet --list-runtimes 2>nul | findstr /c:"Microsoft.WindowsDesktop.App 9." >nul
 if errorlevel 1 (
-  echo The .NET 9 Desktop Runtime is missing ^(needed for the monitor and the tray icon^), installing it...
+  echo The .NET 9 Desktop Runtime is missing ^(needed for the desktop, monitor and tray icon^), installing it...
   winget install -e --id Microsoft.DotNet.DesktopRuntime.9
   if errorlevel 1 goto :failed
 )

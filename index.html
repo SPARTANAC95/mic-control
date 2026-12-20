@@ -799,6 +799,8 @@
                   <p class="desc">Two 8-second passes, first at idle and then with up to 16 busy threads. This can slow a game briefly.</p></div>
                 <div><button class="btn" id="perfExtended">Run 2-minute test</button>
                   <p class="desc">60 seconds at normal load, then 60 seconds with up to 16 busy threads. Run this outside a match.</p></div>
+                <div><button class="btn" id="perfSoak">Run 30-minute test</button>
+                  <p class="desc">One continuous offline run with up to four busy threads. Your microphone and cable stay closed. Cancel at any time.</p></div>
                 <div><button class="btn" id="perfDevices">Test device timing</button>
                   <p class="desc">Opens the mic and VB-CABLE for two 8-second passes, first at normal CPU load and then under stress. Ignores mic samples and sends only silence.</p></div>
                 <div><button class="btn" id="perfCompare">Compare renderers</button>
@@ -2835,6 +2837,31 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
     }
     $('#offline').hidden = true;
     $('.app').inert = false; $('.app').setAttribute('aria-busy', 'false');
+    // The optional Windows host has its own native overview. Only accept
+    // navigation requests here. Audio actions still require the usual controls.
+    const desktop = window.chrome?.webview;
+    if (desktop) {
+      const syncTab = () => desktop.postMessage($('.voice-lab') ? 'lab' : 'studio');
+      new MutationObserver(syncTab).observe(document.body, {childList:true});
+      desktop.addEventListener('message', ({data})=>{
+        if (data === 'overview') {
+          if (recorder || micOpening || stream || !player.paused || actionBusy || previewTimer || previewPending || capturingHotkey) {
+            toast('Finish the current recording, playback or edit first.'); syncTab(); return;
+          }
+          desktop.postMessage('overview');
+          return;
+        }
+        if ($('.modal')) {
+          if (data!=='lab' || !$('.voice-lab')) toast('Close the current dialog first.');
+          syncTab(); return;
+        }
+        if (data === 'lab') { go('mic'); VoiceLab.open(); }
+        if (data === 'diagnostics') LiveEngine.open();
+        if (data === 'mic' || data === 'settings') go(data);
+        syncTab();
+      });
+      desktop.postMessage('ready');
+    }
     ping();
   } catch (e) { toast('Could not reach Mic Control: ' + e.message); $('#offline').hidden = false; }
 })();

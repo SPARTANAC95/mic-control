@@ -33,6 +33,8 @@ pub struct SmartGate {
     trigger_db: f32,
     recent_voice: u8,
     evidence: u8,
+    soft_tails: bool,
+    quiet_frames: u8,
 }
 
 impl SmartGate {
@@ -65,7 +67,14 @@ impl SmartGate {
             trigger_db: opening_db,
             recent_voice: 0,
             evidence: 0,
+            soft_tails: false,
+            quiet_frames: 0,
         }
+    }
+
+    pub fn with_soft_tails(mut self, enabled: bool) -> Self {
+        self.soft_tails = enabled;
+        self
     }
 
     pub fn threshold(&self) -> f32 {
@@ -166,6 +175,28 @@ impl SmartGate {
         if !present && !isolated && closed > 0.0 && power > 16.0 * self.room_power {
             let knee = ((level / trigger - 0.25) / 0.75).clamp(0.0, 1.0);
             closed += (1.0 - closed) * knee.sqrt();
+        }
+        // Adaptive + DF3: a very quiet, sustained syllable may never cross
+        // the latch threshold. Extend only the soft knee, with no added hold.
+        // Reject short high-crest clicks, room tone and uncertain isolated
+        // activity. A full-mute gate always honours its hard threshold.
+        if self.soft_tails && self.floor_gain > 0. {
+            let clear = snr_db.is_some_and(|snr| {
+                snr.is_finite() && (snr > -2. || (self.recent_voice > 0 && snr > -9.))
+            });
+            let strength = level / self.opening_power;
+            let quiet_room = self.opening_db <= self.ceiling - 6.;
+            let sustained =
+                quiet_room && level > 1e-8 && peak_power < 16. * power && strength > 0.025;
+            self.quiet_frames = if clear && sustained {
+                (self.quiet_frames + 1).min(5)
+            } else {
+                self.quiet_frames.saturating_sub(1)
+            };
+            if self.quiet_frames >= 2 && sustained && !present && !isolated {
+                let knee = ((strength - 0.025) / 0.175).clamp(0., 1.);
+                closed = closed.max(self.floor_gain + (1. - self.floor_gain) * knee.sqrt());
+            }
         }
         for x in samples {
             if !present && self.open {
@@ -323,6 +354,59 @@ mod tests {
         assert!(!g.open && g.recent_voice == 0);
         g.process(&mut [0.; 480], Some(f32::NAN));
         assert!(g.threshold().is_finite());
+    }
+
+    #[test]
+    fn adaptive_soft_knee_needs_persistent_df3_evidence_and_honours_hard_mute() {
+        let sample = db_amp(-64.);
+        for (adaptive, range, snr, expected) in [
+            (true, 25., Some(5.), 1.0),
+            (false, 25., Some(5.), db_amp(-25.)),
+            (true, 25., None, db_amp(-25.)),
+            (true, 25., Some(-12.), db_amp(-25.)),
+            (true, 60., Some(5.), 0.),
+        ] {
+            let mut g = SmartGate::new(-45., range, 1., 100., 200.).with_soft_tails(adaptive);
+            for _ in 0..50 {
+                g.process(&mut [0.; 480], Some(-15.));
+            }
+            let mut x = [sample; 480];
+            for i in 0..20 {
+                x.fill(sample);
+                g.process(&mut x, snr);
+                if i == 0 {
+                    assert!(x[479] < 0.06 * sample);
+                }
+                assert!(!g.open && g.remaining == 0);
+            }
+            assert!((x[479] / sample - expected).abs() < 0.01);
+            for _ in 0..60 {
+                x.fill(db_amp(-85.));
+                g.process(&mut x, snr);
+            }
+            assert!(x[479] < 0.06 * db_amp(-85.));
+        }
+    }
+
+    #[test]
+    fn adaptive_soft_knee_defers_to_a_learned_noisy_room() {
+        let mut g = SmartGate::new(-45., 25., 1., 100., 200.).with_soft_tails(true);
+        // A persistent fan-like noise with 10 dB crest, just below the
+        // user's trigger. Even a spurious high SNR must respect the floor.
+        let mut room = [0.; 480];
+        for x in room.iter_mut().step_by(10) {
+            *x = db_amp(-46.);
+        }
+        for _ in 0..250 {
+            let mut block = room;
+            g.process(&mut block, Some(-15.));
+        }
+        for _ in 0..50 {
+            let mut block = room;
+            g.process(&mut block, Some(5.));
+            assert!(block[470] < room[470] * 0.06);
+            assert!(!g.open);
+        }
     }
 
     #[test]

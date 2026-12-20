@@ -1,5 +1,19 @@
 # Mic Control
 
+## Windows app
+
+Open **MicControl.exe** in the project folder. Keep it next to `server.py`. The dashboard is a native .NET 9 WPF window. It starts or reuses the local Python controller. The Rust worker still owns the audio stream. Launching the window does not start Rust Live.
+
+- **Overview** displays the configured 48 kHz EQ curve. Hover over it for the calculated gain at a frequency. The curve excludes the preamp and dynamic effects. The separate cable meter only displays a current signal from the Rust worker.
+- Choose **Standard** for your saved sound or **Adaptive** for additional speech protection. The selection applies to Rust Live and is stored separately from the preset. Use **Start Rust Live** only when ready to send to VB-CABLE. While live, **Mute** silences that feed only.
+- The last 30 seconds of estimated local delay (mint, 0–100 ms) and audio thread CPU (blue, 0–100% of one core) appear under the readouts. Open **Diagnostics** for event history, tests and reports. **Start game check** marks a period of a live session without storing audio.
+- **Studio** loads the full editor on demand using the Windows WebView2 runtime. **Voice Lab** opens the comparison tools inside that editor. Browser-specific favorites and tabs may differ. Presets and audio settings are shared. Use **Mic-Control-Browser.bat** for the standalone browser fallback.
+- Closing the window keeps the tray running when available. **Quit** stops Rust Live and monitoring. Equalizer APO keeps any connected, applied Windows processing. Choose **Disconnect and quit** from the tray to remove that too.
+
+Build with `.\desktop\build.ps1 -Check` using the .NET 9 SDK. Add `-Offline` if the WebView2 NuGet package is cached. This publishes a single Windows x64 app host that still needs the .NET 9 Desktop runtime, Python and the adjacent project files. The embedded editor needs the WebView2 runtime. Run `python tools/desktop_smoke.py` to check the published executable against the isolated synthetic service. Use `python tools/desktop_smoke.py MicControl.exe --measure-idle` for a longer idle sample. Keep port 47827 free for this test.
+
+## Studio
+
 Open **Home** to see your microphone EQ and active effects. Star a voice preset to pin it to Favorites. Selecting a preset opens it in the microphone editor and uses the current preview mode. **Apply** saves the sound. **Revert** returns to the saved settings.
 
 Tabs share one audio session. Closing a tab leaves the sound and pending edits in place. Use **Alt + Left/Right** for navigation, **Ctrl + K** or **Ctrl + P** to find tools and presets, and **F9** to hide the sidebar in a wide window. Tabs and favorites are stored in the local window profile.
@@ -78,7 +92,7 @@ Rust Live is an optional Windows x64 engine. It runs the selected mic through th
 
 **Mic → Noise suppression** selects one filter at a time. **DeepFilterNet3** is the default model for new settings and the **Podcast Deep** preset. **Off** bypasses suppression. **RNNoise** exposes Light, Medium and Strong voice thresholds. Existing saved sounds using RNNoise retain it. Both filters require 48 kHz. The model is part of the voice preset and does not change your microphone gain or gate threshold.
 
-**Voice profile** in Settings applies only to Rust Live. **Standard** is the default and keeps your existing processing. **Adaptive** repairs short isolated clicks, softens sustained breath-like sounds and keeps your saved EQ. With noise suppression on, it adjusts filtering to the room. With Noise gate on, it uses Smart gate to keep quiet words audible. With compression on, it gently raises soft speech and trims loud callouts before the limiter. Bypassing effects bypasses all of this. Returning to Standard restores your previous gate choice. The profile is saved separately from presets. Protected mode locks profile changes during a live session.
+**Voice profile** in Settings applies only to Rust Live. **Standard** is the default and keeps your existing processing. **Adaptive** repairs short clicks and damped switch-like impulses, softens sustained breath-like sounds and keeps your saved EQ. With DeepFilterNet3 it eases the gate for sustained quiet syllables in a quiet room. A fully closed hard gate stays strict. The compressor and optional Distance assist retract excess gain before sudden peaks within the current block. These changes add no buffering. With noise suppression on, it adjusts filtering to the room. With Noise gate on, it uses Smart gate to keep quiet words audible. With compression on, it gently raises soft speech and trims loud callouts before the limiter. Bypassing effects bypasses all of this. Returning to Standard restores your previous gate choice. The profile is saved separately from presets. Protected mode locks profile changes during a live session.
 
 **Distance assist** is an optional Adaptive control for changes in speaking level when you lean away or move closer. It requires Compressor. Start by speaking at your normal distance. It learns a reference from the first 1.2 seconds of qualifying speech, adjusts up to 4.5 dB before compression and learns again after eight seconds without qualifying speech. It estimates voice level and cannot measure physical distance. New processing chains start with a fresh reference. Standard ignores the switch.
 
@@ -90,7 +104,7 @@ Use **Compare in Voice Lab** to audition Rust profiles on the same take without 
 
 **Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Podcast Deep starts at −45 dB. Smart gate is a Rust Live preference shared by presets. With DeepFilterNet3 it reads the model's local signal-to-noise estimate every 10 ms. It keeps sensitivity across short pauses and checks uncertain sounds for persistence before opening. The first part of a soft sound can still fade in slowly in a noisy room. Leave Smart gate off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
 
-The DSP uses 480-sample blocks and aligns effects to 1,890 samples for smooth switching. The fixed processing delay is 39.375 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. With two 10 ms device periods, a stable bridge can gradually lower its queue target from 22.5 to 20.5 ms after ten clean seconds. Low playback headroom, a queue fault or a discontinuity restores the full safety margin for the session. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
+The DSP uses 480-sample blocks and aligns effects to 1,890 samples for smooth switching. The fixed processing delay is 39.375 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. With two 10 ms device periods, a stable bridge can gradually lower its queue target from 22.5 to 20.5 ms after ten clean seconds. Low playback headroom, a queue fault or a discontinuity restores the full safety margin. Only matched 10 ms devices can gradually reclaim the 2 ms after 60 clean seconds. Muted time does not count. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
 
 **Cable signal** indicates a recent write to CABLE Input containing a peak at or above −60 dBFS. **Cable quiet** means Windows accepted writes without a recent signal at that level. These confirm the local output only. A background noise can trigger the indicator, and Discord may use a different input or suppress the sound. A missing report clears confirmation after one second. Status updates every 400 ms while the window is visible. The local delay estimate combines DSP, partial block and queued frames, excluding microphone hardware, the network and Discord. Audio CPU shows one thread as a percentage of one core over a roughly two-second interval.
 
@@ -106,7 +120,7 @@ Rust Live numbers mute requests and confirms them from the audio thread. A rapid
 
 The device clocks can run at slightly different rates. Rust Live uses a 24-tap windowed sinc interpolator to correct the timing with audio already in the queue. It uses two adjacent samples at stream boundaries where full interpolation would require unavailable data. The rate correction readout shows the adjustment applied by the engine in parts per million.
 
-The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints and limits repeated process retries. A different device ID requires a manual start.
+The engine adjusts queue depth for jitter and corrects device clock drift. It waits up to 15 seconds for the same disconnected endpoints, requires fresh writes to confirm recovery, and limits repeated process retries. A stalled renderer is detected even if status reports continue. A failed mute confirmation, rejected edit interrupted by device loss or uncertain shutdown prevents automatic reopening. A different device ID requires a manual start.
 
 ### Preview and performance
 
@@ -126,6 +140,7 @@ The paced CPU test requests the same Windows audio scheduling class as the live 
 
 With Rust Live and Monitor stopped, open **Performance tests**. Apply or revert edits first. The four built-in tests use generated audio.
 
+- **Run 30-minute test** processes 180,000 consecutive blocks of generated audio with up to four load threads. Cancel in Diagnostics. This test leaves the microphone and cable closed. A missed deadline is a timing warning, not proof of an audible dropout.
 - **Run 2-minute test** uses 60 seconds at normal CPU load and another 60 with up to 16 load threads. This is an offline CPU benchmark. Run it outside a match.
 - **Run CPU stress test** runs the DSP on a 10 ms schedule for eight seconds, then repeats under load. This test leaves devices closed.
 - **Test device timing** uses the selected mic and CABLE Input clocks for two eight-second passes. It discards incoming audio without reading the samples and outputs silence. The final queue is a snapshot of buffered time. A late write can occur without a dropout when the buffer has enough audio left.
@@ -332,6 +347,8 @@ Fonts: Lexend, SIL Open Font License (`fonts/OFL.txt`).
 ### Personal voice reference
 
 With DeepFilterNet3 and Smart gate enabled, `python tools/test_voice_reference.py --enroll dry.wav settings.json` creates a private `.voice-reference` directory. Use a 48 kHz mono take of 2 to 20 seconds with pauses, normal and quiet speech. It stores dry and processed float samples plus a frozen mix on this PC, excluded from Git. Move the directory aside to disable or replace the check. No device is opened.
+
+Run `python tools/compare_protection.py` to check the enrolled take at −15 and −18 dB input and to measure four synthetic click patterns. Supply `--baseline PATH` to compare a second known build. The test renders the same speech with and without added transients and reports the residual energy in dB relative to clean speech. More negative values mean less change. The test does not measure a physical keyboard or a Discord call.
 
 Run `python tools/test_voice_reference.py` to compare an engine against that reference. The Windows test suite and `native/build.ps1` run the check automatically on this PC. The build tests the candidate before replacing the installed worker. A failing comparison leaves the installed worker intact. Results use 50 ms RMS windows above −50 dBFS with the same gate disabled as a control. A drop over 6 dB at normal or reduced input (−6 dB), clipping, invalid samples or relative waveform error above −35 dB against the saved render fails the check. These measurements flag regressions. They cannot establish intelligibility or predict a real call.
 

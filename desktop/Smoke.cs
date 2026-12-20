@@ -1,0 +1,155 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace MicControl;
+
+public partial class MainWindow
+{
+    private static void Require(bool ok,string hint)
+    {
+        if(!ok) throw new InvalidOperationException(hint);
+    }
+    private void SaveView(string name)
+    {
+        var view=(FrameworkElement)Content;
+        UpdateLayout();
+        int w=(int)Math.Ceiling(view.ActualWidth), h=(int)Math.Ceiling(view.ActualHeight);
+        var image=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
+        var background=new DrawingVisual();
+        using(var dc=background.RenderOpen())
+        {
+            dc.DrawRectangle(Background,null,new Rect(0,0,w,h));
+            dc.DrawRectangle(new VisualBrush(view),null,new Rect(0,0,w,h));
+        }
+        image.Render(background);
+        var png=new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(image));
+        using var file=File.Create("output/desktop-check/"+name+".png");
+        png.Save(file);
+    }
+    private static async Task Until(Func<bool> test)
+    {
+        for(int i=0;i<120;i++) { if(test()) return; await Task.Delay(50); }
+        throw new TimeoutException("Editor did not acknowledge navigation.");
+    }
+
+    // Only the local, synthetic --port 47827 fixture is used for this test.
+    // Never connect to the real engine, issue live commands or grant permissions.
+    internal async Task SmokeTest()
+    {
+        if(!testMode) throw new InvalidOperationException();
+        Directory.CreateDirectory("output/desktop-check");
+        ShowActivated=false; ShowInTaskbar=false; Left=-24000; Top=-24000;
+        Width=1150; Height=782;
+        Show();
+        await api.Connect(false);
+        await ReadStatus(true);
+        Require(connected && !live.Flag("active"),"Expected the isolated idle mixer.");
+        var echo=await api.Request("desktop-check",new {action="begin",micMute=true});
+        Require(echo.Get("received").Flag("micMute") && echo.Get("received").Str("action")=="begin",
+            "The local service did not receive the complete native control payload.");
+        // This endpoint exists only on the isolated fixture. Exercise the
+        // real JSON routes against its temporary mixer and never start audio.
+        bool startingMute=muted, startingProfile=live.Flag("adaptive");
+        await Command("mixer",new {micMute=!startingMute});
+        Require(muted!=startingMute,"Native mute command was not applied to the fixture.");
+        await Command("mixer",new {micMute=startingMute});
+        await Command("live",new {adaptive=!startingProfile});
+        Require(live.Flag("adaptive")!=startingProfile,"Native profile change failed in the fixture.");
+        await Command("live",new {adaptive=startingProfile});
+        Require(muted==startingMute && live.Flag("adaptive")==startingProfile && !live.Flag("active"),
+            "Original state was not restored after the native commands.");
+        Console.WriteLine("Synthetic mute, unmute and profile switching passed.");
+        Require(!OwnPage("http://example.com/") && !OwnPage("http://127.0.0.1:47820/"),"Unexpected navigation allowed");
+        var template=state.List("presets").Single(p=>p.Str("name")=="Podcast Deep").Get("settings");
+        Require(state.Preset(template)=="Podcast Deep","Preset identity");
+        Response.Configure(template);
+        Require(Response.Response(380)<-2 && Response.Response(3800)>1 && Response.Response(35)<-15,"Filter response");
+        Require(!live.Get("game").Flag("active") && !Game.IsEnabled, "Idle game control");
+        Require(browser==null,"Started the editor on the overview");
+        var mixer=System.Text.Json.Nodes.JsonNode.Parse(state.GetRawText())!.AsObject();
+        mixer["current"]=System.Text.Json.Nodes.JsonNode.Parse(template.GetRawText());
+        mixer["current"]!["gain"]=5;
+        mixer["current"]!["gate"]!["thresh"]=-45;
+        mixer["live"]!["smartGate"]=true;
+        mixer["live"]!["blocked"]=null;
+        mixer["dirty"]=false;
+        mixer["apo"]!["detached"]=true;
+        state=JsonSerializer.SerializeToElement(mixer);
+        live=state.Get("live");
+        RenderMix();RenderLive();
+        Require(MixName.Text=="Podcast Deep" && !MuteButton.IsEnabled,"Disconnected mixer");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        // Benchmark an actual idle snapshot. The synthetic running view is
+        // only used to verify layout and guarded state transitions below.
+        await ReadStatus(true);
+        var self=Process.GetCurrentProcess();
+        bool benchmark=Environment.GetCommandLineArgs().Contains("--measure-idle");
+        if(benchmark) {
+            await Task.Delay(3500);
+            await ReadStatus(false);
+            await Task.Delay(2000);
+        }
+        self.Refresh();
+        long before=self.WorkingSet64;
+        var first=self.TotalProcessorTime;
+        var timer=Stopwatch.StartNew();
+        for(int k=0;k<(benchmark?10:2);k++) { await Task.Delay(benchmark?2400:500); await ReadStatus(false); }
+        self.Refresh();
+        Console.WriteLine($"Idle desktop only, editor unopened: {before/1048576.0:F1} MiB resident, {self.PrivateMemorySize64/1048576.0:F1} MiB private, {(self.TotalProcessorTime-first).TotalSeconds/timer.Elapsed.TotalSeconds*100:F2}% of one core in {timer.Elapsed.TotalSeconds:F1} s.");
+        state=JsonSerializer.SerializeToElement(mixer);
+        live=state.Get("live");
+        RenderMix(); RenderLive();
+        SaveView("idle");
+        var trend=Enumerable.Range(0,60).Select(i=>new double[]{59-i,68+4*Math.Sin(i*.4),12+3*Math.Cos(i*.65),i==35?1:0});
+        live=JsonSerializer.SerializeToElement(new{active=true,available=true,running=true,
+            status=new {elapsedSec=734, peak=.32, recentCpuPct=12.3,dropouts=0,crackles=0,underruns=0,repeats=0,overBudget=0},
+            pulse=new {link="signal",pathMs=68.5,trend},game=new{active=false}});
+        RenderLive();
+        Require(Status.Text=="Cable signal" && Game.IsEnabled && MuteButton.IsEnabled,"Ready cable");
+        SaveView("running");
+        Width=930; Height=680;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        SaveView("compact");
+        Require(HealthCard.TranslatePoint(new Point(0,HealthCard.ActualHeight),Overview).Y < Overview.ActualHeight-38,
+            "Compact window hid session diagnostics.");
+        live=JsonSerializer.SerializeToElement(new{active=true,running=true,desiredMute=true,mutePending=true,
+            pending=true,status=new{muted=false,peak=.1},pulse=new{link="switching"}});
+        RenderLive();
+        Require(!MuteButton.IsEnabled && OutputPeak.Text=="—" && Status.Text=="Switching","Unconfirmed mute");
+        live=JsonSerializer.SerializeToElement(new{active=true,running=true,available=true,
+            status=new{muted=false,peak=.07}, pulse=new{link="signal",alert=new{micGlitches=2}}});
+        RenderLive();
+        Require(Hint.Text.Contains("buffer") && LiveButton.IsEnabled,"Warning missing or Stop blocked");
+        live=JsonSerializer.SerializeToElement(new{active=true,running=true,pulse=new {link="stale"},status=new{peak=.5}});
+        RenderLive();
+        Require(!Game.IsEnabled && OutputPeak.Text=="—" && Cpu.Text=="—","Stale counters");
+        Offline(new IOException("Synthetic failure"));
+        Require(!MuteButton.IsEnabled && !LiveButton.IsEnabled && !Game.IsEnabled,"Offline lock");
+        await ReadStatus(true);
+        Console.WriteLine("Native overview rendering, EQ, offline, stale status and reconnect passed.");
+        if(Environment.GetCommandLineArgs().Contains("--without-editor")) return;
+        await OpenEditor("lab");
+        await Until(()=>labOpen);
+        Require(await browser!.ExecuteScriptAsync("!!document.querySelector('#vlReference')")=="true","Missing Voice Lab controls");
+        await browser.ExecuteScriptAsync("document.querySelector('#vlClose').click()");
+        await Until(()=>!labOpen);
+        await OpenEditor("diagnostics");
+        await Task.Delay(350);
+        Require(await browser.ExecuteScriptAsync("document.querySelector('#liveEngine').offsetWidth>0")=="true","Missing Rust diagnostics");
+        Home_Click(this,new RoutedEventArgs());
+        await Until(()=>Overview.Visibility==Visibility.Visible);
+        Console.WriteLine("Embedded editor, Voice Lab, Diagnostics and native return passed.");
+    }
+    internal void TestCleanup()
+    {
+        closing=true;
+        DisposeEditor();
+        api.Dispose();
+    }
+}

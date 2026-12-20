@@ -5,13 +5,34 @@ use crate::vst::Plugin;
 
 pub const LOOK: usize = 16;
 const EDGES: usize = LOOK * 2;
-const LIMIT: usize = 7;
+const LIMIT: usize = 10;
 
-// An isolated discontinuity must have a comparably sharp return and locally
-// quiet neighbours on BOTH sides. Preserve consonant attacks and sustained edges.
+// Bridge isolated spikes only when both flanks are quiet. A longer
+// oscillation must decay rapidly before we touch its high-frequency content.
 #[derive(Default)]
 pub struct Repair {
     tail: [f32; EDGES],
+    ring_left: usize,
+}
+
+// A mechanical switch can ring for more than the available lookahead.
+// Require multiple alternating excursions and a shrinking envelope.
+// A bright consonant attack or sustained tone should fail the decay test.
+fn decaying_ring(samples: &[f32], base: f32, jump: f32) -> bool {
+    let height = jump.abs();
+    let mut polarity = jump.signum();
+    let mut changes = 0;
+    for (k, &v) in samples.iter().enumerate() {
+        let y = v - base;
+        if y.abs() > height * if k < LOOK / 2 { 1.1 } else { 0.83 } {
+            return false;
+        }
+        if y * polarity < -0.12 * height {
+            changes += 1;
+            polarity = -polarity;
+        }
+    }
+    changes >= 3
 }
 
 impl Repair {
@@ -19,6 +40,8 @@ impl Repair {
         let mut x = [0.; BLOCK + EDGES];
         x[..EDGES].copy_from_slice(&self.tail);
         x[EDGES..].copy_from_slice(frame);
+        let mut rings = [false; BLOCK];
+        let mut smoothing = self.ring_left > 0;
         let mut i = LOOK;
         while i < BLOCK + LOOK {
             let a = x[i - 1];
@@ -30,32 +53,69 @@ impl Repair {
                     left = left.max((x[k + 1] - x[k]).abs());
                 }
                 if height > 6. * left {
+                    // Some switch clicks ring through both polarities. A
+                    // reversal followed by a quiet return need not have a
+                    // second edge as large as the first. Verify both flanks
+                    // before bridging, even across the packet boundary.
+                    let mut endpoint = None;
+                    let mut best = f32::INFINITY;
+                    let mut reversed = false;
                     for end in i + 1..=i + LIMIT {
                         let b = x[end];
-                        if (x[end - 1] - b) * jump < 0.5 * height * height
-                            || (b - a).abs() > height * 0.27
-                        {
+                        reversed |= (x[end - 1] - a) * jump < -0.25 * height * height;
+                        let sharp = (x[end - 1] - b) * jump >= 0.5 * height * height;
+                        if (!sharp && !reversed) || (b - a).abs() > height * 0.27 {
                             continue;
                         }
                         let mut right = 0.0_f32;
-                        for k in end..end + 7 {
+                        for k in end..end + (LOOK - LIMIT) {
                             right = right.max((x[k + 1] - x[k]).abs());
                         }
                         if height < 6. * right {
                             continue;
                         }
-                        let step = (b - a) / (end - i + 1) as f32;
+                        // Prefer a settled endpoint to the first zero
+                        // crossing, which often still contains ringing.
+                        let score = (b - a).abs() + right;
+                        if score < best {
+                            endpoint = Some(end);
+                            best = score;
+                        }
+                    }
+                    if let Some(end) = endpoint {
+                        let step = (x[end] - a) / (end - i + 1) as f32;
                         for (j, sample) in x[i..end].iter_mut().enumerate() {
                             *sample = a + step * (j + 1) as f32;
                         }
                         i = end;
-                        break;
+                    } else if reversed && decaying_ring(&x[i..i + LOOK], a, jump) {
+                        rings[i - LOOK] = true;
+                        smoothing = true;
                     }
                 }
             }
             i += 1;
         }
         frame.copy_from_slice(&x[LOOK..BLOCK + LOOK]);
+        if smoothing {
+            // A centred triangular lowpass keeps the underlying low voice
+            // in place. Fade back to full bandwidth within two milliseconds.
+            for (j, v) in frame.iter_mut().enumerate() {
+                if rings[j] {
+                    self.ring_left = 96;
+                }
+                if self.ring_left > 0 {
+                    let i = j + LOOK;
+                    let mut low = 8. * x[i];
+                    for k in 1..8 {
+                        low += (8 - k) as f32 * (x[i - k] + x[i + k]);
+                    }
+                    let mix = self.ring_left.min(32) as f32 / 32.;
+                    *v += (low / 64. - *v) * mix;
+                    self.ring_left -= 1;
+                }
+            }
+        }
         self.tail.copy_from_slice(&x[BLOCK..]);
     }
 }
@@ -254,12 +314,39 @@ impl Distance {
         };
         let begin = self.applied_db;
         self.applied_db += (desired - begin) * if desired < begin { 0.92 } else { 0.28 };
-        let a = amp(begin);
-        let b = amp(self.applied_db);
-        for (i, v) in block.iter_mut().enumerate() {
-            *v *= a + (b - a) * (i + 1) as f32 / BLOCK as f32;
+        let target = amp(self.applied_db);
+        // Retract a distance boost before a loud approach. Never force an
+        // extra cut here: downstream compression still handles loud inputs.
+        let end = gain_ramp(block, peak, amp(begin), target, BLOCK, peak.max(0.98));
+        if end < target {
+            self.applied_db = 20. * end.log10();
         }
     }
+}
+
+// The boost carried over from a soft phrase can overload the very first
+// samples of a shout. Use the existing block to finish the gain ramp by the
+// first hot peak. Preserve its shape, without hard clipping or extra latency.
+fn gain_ramp(
+    frame: &mut Frame,
+    peak: f32,
+    from: f32,
+    mut to: f32,
+    attack: usize,
+    limit: f32,
+) -> f32 {
+    let mut span = if to < from { attack } else { BLOCK };
+    if peak * from.max(to) > limit {
+        to = to.min(limit / peak);
+        if let Some(i) = frame.iter().position(|x| x.abs() * from > limit) {
+            span = attack.min(i + 1);
+        }
+    }
+    for (i, x) in frame.iter_mut().enumerate() {
+        let t = ((i + 1) as f32 / span as f32).min(1.);
+        *x *= from + (to - from) * t;
+    }
+    to
 }
 
 // Moderate the last few dB around the compressor's working level. Use a
@@ -278,7 +365,13 @@ impl Default for Leveler {
 }
 impl Leveler {
     pub fn process(&mut self, frame: &mut Frame) {
-        let power = frame.iter().map(|x| x * x).sum::<f32>() / BLOCK as f32;
+        let mut peak = 0.0_f32;
+        let mut energy = 0.;
+        for &x in frame.iter() {
+            peak = peak.max(x.abs());
+            energy += x * x;
+        }
+        let power = energy / BLOCK as f32;
         self.level += (power - self.level) * if power > self.level { 0.88 } else { 0.17 };
         let db = power_db(self.level);
         let speech = ramp(power_db(power), -59., -46.);
@@ -293,15 +386,8 @@ impl Leveler {
         } else {
             0.19
         };
-        self.gain += (desired - begin) * speed;
-        for (i, x) in frame.iter_mut().enumerate() {
-            let t = if desired < begin {
-                ((i + 1) as f32 / 120.).min(1.)
-            } else {
-                (i + 1) as f32 / BLOCK as f32
-            };
-            *x *= begin + (self.gain - begin) * t;
-        }
+        let target = begin + (desired - begin) * speed;
+        self.gain = gain_ramp(frame, peak, begin, target, 120, 0.98);
     }
 }
 
@@ -341,6 +427,138 @@ mod tests {
         assert!(x[..600 + LOOK].iter().all(|x| *x == 0.));
         assert!(x[600 + LOOK..].iter().all(|x| *x == 0.09));
     }
+    #[test]
+    fn attenuates_ringing_switch_impulses_over_a_voiced_signal() {
+        let clean: [f32; BLOCK * 2] = std::array::from_fn(|i| {
+            let t = std::f32::consts::TAU * 156. * i as f32 / 48000.;
+            0.038 * t.sin() + 0.009 * (3. * t).sin()
+        });
+        let click = [
+            0.14, -0.08, 0.07, -0.05, 0.045, -0.032, 0.023, -0.016, 0.009, -0.004,
+        ];
+        // Include clicks crossing both the raw and delayed block boundaries.
+        for start in [112, BLOCK - LOOK - 1, BLOCK - 3, BLOCK, BLOCK + 109] {
+            for sign in [-1., 1.] {
+                let mut raw = clean;
+                for (v, s) in raw[start..].iter_mut().zip(click) {
+                    *v += sign * s;
+                }
+                let mut repair = Repair::default();
+                for block in raw.chunks_exact_mut(BLOCK) {
+                    repair.process(block.try_into().unwrap());
+                }
+                let before = click.iter().map(|s| s * s).sum::<f32>();
+                let after = raw[LOOK..]
+                    .iter()
+                    .zip(clean)
+                    .map(|(x, y)| (x - y).powi(2))
+                    .sum::<f32>();
+                assert!(
+                    after < before * 0.01,
+                    "start {start}, residual {after} vs {before}"
+                );
+                assert_eq!(&raw[LOOK..LOOK + start], &clean[..start]);
+                assert_eq!(
+                    &raw[LOOK + start + click.len()..],
+                    &clean[start + click.len()..clean.len() - LOOK]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn attenuates_damped_key_ringing_without_muting_the_vowel() {
+        let clean: [f32; BLOCK * 2] = std::array::from_fn(|i| {
+            0.05 * (std::f32::consts::TAU * 165. * i as f32 / 48000.).sin()
+        });
+        for (hz, tau) in [(5200., 28.), (6700., 11.)] {
+            for start in [120, BLOCK - 61, BLOCK - LOOK - 1, BLOCK + 15] {
+                let mut raw = clean;
+                for (i, x) in raw[start..].iter_mut().take(120).enumerate() {
+                    let phase = std::f32::consts::TAU * hz * i as f32 / 48000.;
+                    *x += 0.14 * (-(i as f32) / tau).exp() * phase.cos();
+                }
+                let error = |signal: &[f32]| {
+                    signal
+                        .iter()
+                        .zip(clean)
+                        .map(|(x, y)| (x - y).powi(2))
+                        .sum::<f32>()
+                };
+                let before = error(&raw);
+                let mut repair = Repair::default();
+                for block in raw.chunks_exact_mut(BLOCK) {
+                    repair.process(block.try_into().unwrap());
+                }
+                let after = error(&raw[LOOK..]);
+                assert!(
+                    after < before * 0.04,
+                    "start {start}, hz {hz}, residual {after} vs {before}"
+                );
+                assert_eq!(&raw[LOOK..LOOK + start], &clean[..start]);
+                assert_eq!(
+                    &raw[LOOK + start + 120..],
+                    &clean[start + 120..clean.len() - LOOK]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repair_keeps_a_sustained_bright_attack_and_its_pitch() {
+        let clean: [f32; BLOCK * 2] = std::array::from_fn(|i| {
+            if i < BLOCK - 2 {
+                0.
+            } else {
+                0.08 * (std::f32::consts::TAU * 7400. * (i + 1) as f32 / 48000.).sin()
+            }
+        });
+        let mut raw = clean;
+        let mut repair = Repair::default();
+        for block in raw.chunks_exact_mut(BLOCK) {
+            repair.process(block.try_into().unwrap());
+        }
+        assert_eq!(&raw[LOOK..], &clean[..clean.len() - LOOK]);
+    }
+
+    #[test]
+    fn shout_after_soft_speech_cannot_overload_the_leveler() {
+        for first in [0, 1, 23, 119, 120, BLOCK - 1] {
+            let mut leveler = Leveler::default();
+            for _ in 0..80 {
+                leveler.process(&mut [0.006; BLOCK]);
+            }
+            assert!(leveler.gain > 1.3);
+            let mut sudden = [0.006; BLOCK];
+            sudden[first] = -1.35;
+            leveler.process(&mut sudden);
+            assert!(sudden[first] < -0.6);
+            assert!(sudden.iter().all(|v| v.abs() <= 0.98001));
+            // Recover after the shout instead of latching the protective gain.
+            for _ in 0..80 {
+                leveler.process(&mut [0.006; BLOCK]);
+            }
+            assert!(leveler.gain > 1.3);
+        }
+    }
+
+    #[test]
+    fn distance_boost_retracts_by_the_first_hot_sample() {
+        let mut d = Distance::default();
+        for _ in 0..140 {
+            d.process(&mut [0.04; BLOCK]);
+        }
+        for _ in 0..350 {
+            d.process(&mut [0.014; BLOCK]);
+        }
+        assert!(d.applied_db > 4.);
+        let mut x = [0.02; BLOCK];
+        x[2] = -0.96;
+        d.process(&mut x);
+        assert!((-0.98001..-0.90).contains(&x[2]));
+        assert!(d.applied_db < 0.3);
+    }
+
     #[test]
     fn rejects_silence_without_leaking_dry_samples() {
         let mut cleaner = Cleanup::new(None, false);

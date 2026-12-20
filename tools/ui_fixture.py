@@ -53,6 +53,8 @@ def main(folder):
     handle = server.app.handle
 
     def isolated(path, body):
+        if path == '/api/desktop-check':
+            return {"received": body}
         if path == '/api/live/check' or (path == '/api/live' and body.get('start')):
             raise ValueError("Live capture disabled in tests.")
         if path in ('/api/autostart', '/api/monitor', '/api/restart') or path.startswith('/api/open-'):

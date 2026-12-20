@@ -155,6 +155,7 @@ struct Bridge {
     correction: f64,
     base: usize,
     trim_allowed: bool,
+    trim_hold: usize,
     target: usize,
     stable: usize,
     settling: usize,
@@ -192,6 +193,7 @@ impl Bridge {
             // Only trim on matched 10 ms endpoints. Other packet ratios
             // require the full quarter-period reserve for clock slips.
             trim_allowed: input_period == crate::dsp::BLOCK && output_period == input_period,
+            trim_hold: 0,
             target: base,
             stable: 0,
             settling: 0,
@@ -259,7 +261,10 @@ impl Bridge {
     }
 
     fn restore_margin(&mut self) {
-        self.trim_allowed = false;
+        // Renew the conservative margin on every sign of clock pressure.
+        // Count actual rendered frames, so a mute or a stall cannot earn a trim.
+        self.trim_hold = 60 * RATE;
+        self.stable = 0;
         self.target = self.target.max(self.base);
     }
 
@@ -352,13 +357,14 @@ impl Bridge {
         }
         // Grow quickly on gaps, then bleed off one millisecond of extra delay
         // per second after ten clean seconds. No block drops on normal shrink.
+        self.trim_hold = self.trim_hold.saturating_sub(frames);
         self.stable += frames;
         if self.stable >= 11 * RATE {
             // A clean, matched pair can give back 2 ms via the drift
             // controller. Keep two whole periods plus interpolation room.
-            // Any clock discontinuity, queue fault or low padding latches
-            // the conservative margin until the next engine start.
-            let floor = if self.trim_allowed {
+            // After a clock discontinuity allow a fresh trim only after
+            // one uninterrupted minute with no further pressure.
+            let floor = if self.trim_allowed && self.trim_hold == 0 {
                 self.base - 2 * MS
             } else {
                 self.base
@@ -1252,6 +1258,39 @@ mod tests {
             }
             assert_eq!(b.target, b.base);
             assert!((b.len + 480).abs_diff(b.target) < 5);
+        }
+    }
+
+    #[test]
+    fn a_clean_minute_after_pressure_can_reclaim_the_low_latency_margin() {
+        for (input, output) in [(480, 480), (240, 480), (480, 240)] {
+            let mut b = Bridge::new(input, output);
+            let mut out = [0.; 480];
+            b.restore_margin();
+            for i in 0..12_000 {
+                if i == 4800 {
+                    // A second warning restarts the full qualification window.
+                    b.restore_margin();
+                }
+                b.enqueue(&[0.2; 480]);
+                b.output(&mut out, 1);
+                if i < 10_799 {
+                    assert_eq!(b.target, b.base);
+                }
+            }
+            let reduction = if input == output { 2 * MS } else { 0 };
+            assert_eq!(b.target, b.base - reduction);
+            assert!((b.len + 480).abs_diff(b.target) < 8);
+            assert_eq!(
+                (b.stats.underruns, b.stats.overruns, b.stats.resyncs),
+                (0, 0, 0)
+            );
+            b.restore_margin();
+            b.mute(true);
+            for _ in 0..6500 {
+                b.output(&mut out, 1);
+            }
+            assert_eq!(b.trim_hold, 60 * RATE);
         }
     }
 

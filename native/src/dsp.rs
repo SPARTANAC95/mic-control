@@ -149,6 +149,7 @@ impl Spec {
         }
         let mut stages = Vec::new();
         let mut delay = 0usize;
+        let mut adaptive = false;
         for stage in self.stages {
             stages.push(match stage {
                 StageSpec::DeepFilter => {
@@ -160,6 +161,7 @@ impl Spec {
                     Stage::Repair(Repair::default())
                 }
                 StageSpec::Cleanup { params, focus } => {
+                    adaptive = true;
                     let denoiser = if let Some(values) = params {
                         let effect = Plugin::open_indexed(&dir.join("rnnoise-mono.dll"), &values)?;
                         if effect.latency() != 2 * BLOCK {
@@ -191,7 +193,10 @@ impl Spec {
                     {
                         return Err("Invalid gate controls".into());
                     }
-                    Stage::Gate(SmartGate::new(threshold, range, attack, hold, release))
+                    Stage::Gate(
+                        SmartGate::new(threshold, range, attack, hold, release)
+                            .with_soft_tails(adaptive),
+                    )
                 }
                 StageSpec::Effect {
                     file,

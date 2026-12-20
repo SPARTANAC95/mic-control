@@ -314,8 +314,9 @@ fn main() {
     let cmd = std::env::args().nth(1);
     let result = plugins().and_then(|dir| match cmd.as_deref() {
         Some("--render") => render(&dir),
-        Some("--bench") => perf::benchmark(&dir, false),
-        Some("--check-io") => perf::benchmark(&dir, true),
+        Some("--bench") => perf::benchmark(&dir, false, false),
+        Some("--soak") => perf::benchmark(&dir, false, true),
+        Some("--check-io") => perf::benchmark(&dir, true, false),
         Some("--probe") => transport::probe(
             &std::env::args().nth(2).unwrap_or_default(),
             &std::env::args().nth(3).unwrap_or_default(),
@@ -323,7 +324,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1.8");
+            println!("Mic Control Rust Live 1.9");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),

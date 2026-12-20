@@ -237,6 +237,7 @@ const LiveEngine = (() => {
     setInterval(pollHealth,400);
     document.addEventListener('visibilitychange',pollHealth);
     $('#gameAction').onclick = gameAction;
+    $('#perfSoak').onclick = () => test('soak');
     $('#perfExtended').onclick = () => test('extended');
     $('#copySession').onclick = copySession;
     $('#perfDevices').onclick = () => test('devices');
@@ -477,11 +478,13 @@ const LiveEngine = (() => {
     const locked = l.active ? 'Stop Rust Live before running a performance test.' :
       dirty() ? 'Apply or revert your edits first.' :
       state.monitor?.on || state.bypass || state.voiceMeasuring ? 'Finish monitoring, bypass or recording first.' : '';
-    $('#perfExtended').disabled = $('#perfLoad').disabled = $('#perfDevices').disabled = $('#perfCompare').disabled = !!(testing || c.busy || locked || !l.available);
+    $('#perfSoak').disabled = $('#perfExtended').disabled = $('#perfLoad').disabled = $('#perfDevices').disabled = $('#perfCompare').disabled = !!(testing || c.busy || locked || !l.available);
     $('#perfCancel').hidden = !c.busy;
     $('#perfCancel').disabled = testing;
-    const busy = c.kind==='extended'?'Two-minute stress test':c.kind==='devices'?'Device timing test':c.kind==='load'?'Stress test':'Renderer comparison';
-    const message = testError || c.error || (c.busy ? busy+' running · '+(c.seconds||0)+' s' :
+    const busy = c.kind==='soak'?'30-minute stress test':c.kind==='extended'?'Two-minute stress test':c.kind==='devices'?'Device timing test':c.kind==='load'?'Stress test':'Renderer comparison';
+    const progress = c.kind==='soak' && c.busy ?
+      busy+' · '+Math.floor((c.seconds||0)/60)+':'+String((c.seconds||0)%60).padStart(2,'0')+' / 30:00' : '';
+    const message = testError || c.error || progress || (c.busy ? busy+' running · '+(c.seconds||0)+' s' :
        locked || (c.cancelled?'Test cancelled.':c.result?busy+' complete.':''));
     set($('#perfMessage'),message);
     $('#perfMessage').classList.toggle('live-alert',!!(testError || c.error));
@@ -500,7 +503,20 @@ const LiveEngine = (() => {
       tr.append(cell);
     });
     const row = (...values) => cells(rows.insertRow(),values);
-    if(c.kind==='devices'){
+    if(c.kind==='soak'){
+      const b=v.loaded;
+      cells(columns,['Continuous test','Under load'],'th');
+      row('Audio CPU · one core',number(b.audioCpuPct,'%',1));
+      row('99th percentile',number(b.p99Ms,' ms',2));
+      row('Worst block',number(b.maxMs,' ms',2));
+      row('Deadlines missed',b.missedDeadlines+' / '+b.blocks);
+      row('Slow starts, work within 10 ms',number(b.schedulingMisses));
+      row('Processing over 10 ms',number(b.overBudget));
+      row('Possible dropouts',number(b.dropouts));
+      row('Repeat / crackle warnings',number(b.repeats)+' / '+number(b.crackles));
+      row('Clipped / invalid samples',number(b.clipped)+' / '+number(b.invalid));
+      set($('#perfNote'),v.loadWorkers+' load threads. Generated audio, no devices. Late scheduling can miss a deadline even when processing fits the block. The live buffer can absorb short delays.');
+    } else if(c.kind==='devices'){
       const {perf:a,stats:x}=v.baseline, {perf:b,stats:y}=v.loaded;
       cells(columns,['Device timing','Baseline','Under load'],'th');
       row('CPU · one core',number(a.audioCpuPct,'%',1),number(b.audioCpuPct,'%',1));

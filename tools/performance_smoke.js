@@ -18,6 +18,7 @@ async page => {
       if(path!=='/api/live/check')throw Error('Unexpected test request '+path);
       testCalls.push(body.test);
       const c=body.test==='load'?{kind:'load',busy:true,seconds:1}:
+        body.test==='soak'?{kind:'soak',result:{loaded:{...passed,blocks:180000,overBudget:0,repeats:0,dropouts:0,crackles:1},loadWorkers:4}}:
         body.test==='devices'?{kind:'devices',result:{baseline:timed,loaded:timed,loadWorkers:16}}:
         body.test==='compare'?{kind:'compare',result:{runsPerWorker:3,voices:{voiceLab:reference,rustLive:reference},comparison:{exactMatch:true}}}:
         {cancelled:true};
@@ -34,6 +35,9 @@ async page => {
   await page.waitForSelector('#perfCancel:visible');
   check(await page.isDisabled('#perfCompare'),'Allowed simultaneous tests');
   await page.click('#perfCancel');
+  await page.click('#perfSoak');
+  await page.waitForSelector('#perfReport:visible');
+  check((await page.innerText('#perfReport')).includes('180000') && (await page.innerText('#perfNote')).includes('4 load threads'),'Missing continuous test report');
   await page.click('#perfDevices');
   await page.waitForSelector('#perfReport:visible');
   check((await page.innerText('#perfReport')).includes('27.2 ms'),'No device timing results');
@@ -68,6 +72,6 @@ async page => {
     Object.assign(l,{active:true,running:true,status:l.lastSession,error:null,pending:false});
     LiveEngine.onPing(clone(l));
   });
-  check(await page.isDisabled('#perfLoad') && await page.isDisabled('#perfDevices') && await page.isDisabled('#perfCompare'),'Load offered while sending live audio');
-  check(await page.evaluate(()=>testCalls.join()==='load,cancel,devices,compare'),'Wrong test controls');
+  check(await page.isDisabled('#perfLoad') && await page.isDisabled('#perfSoak') && await page.isDisabled('#perfDevices') && await page.isDisabled('#perfCompare'),'Load offered while sending live audio');
+  check(await page.evaluate(()=>testCalls.join()==='load,cancel,soak,devices,compare'),'Wrong test controls');
 }

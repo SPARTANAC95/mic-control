@@ -105,6 +105,19 @@ class EngineTests(unittest.TestCase):
         self.proc.stop.assert_not_called()
         self.assertTrue(self.e.live.active)
 
+    def test_long_check_stays_offline_and_can_be_cancelled(self):
+        with patch.object(live.subprocess, "Popen") as launch, patch.object(live.threading, "Thread"):
+            report = self.api("/api/live/check", {"test": "soak"})
+            self.assertEqual(report["kind"], "soak")
+            self.assertTrue(report["busy"])
+            self.assertEqual(launch.call_args.args[0][1:], ["--soak", "1800"])
+            with self.assertRaises(ValueError):
+                self.api("/api/live/check", {"test": "soak", "seconds": 9000})
+            launch.return_value.poll.return_value = None
+            self.api("/api/live/check", {"test": "cancel"})
+            launch.return_value.kill.assert_called_once()
+            self.assertTrue(self.e.live.checks.public()["cancelled"])
+
     def test_extended_check_is_bounded_and_cancelable(self):
         with patch.object(live.subprocess, "Popen") as launch, patch.object(live.threading, "Thread"):
             self.assertTrue(self.api("/api/live/check", {"test": "extended"})["busy"])
@@ -368,6 +381,142 @@ class EngineTests(unittest.TestCase):
         self.proc.status["muteRevision"] = 2
         self.assertFalse(self.e.ping()["live"]["pending"])
 
+    def test_recovery_waits_for_cable_delivery_and_retries_transient_open_failure(self):
+        self.start()
+        live_session = self.e.live
+        mic = self.devices.pop()
+        self.e.refresh_devices()
+        since = live_session.missing_since
+        self.devices.append(mic)
+        live_session.tick(self.e)  # cached scan may not have observed the return yet
+        self.e.refresh_devices()
+        live_session.tick(self.e)
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(live_session.missing_since, since)
+        self.proc.serial, self.proc.status = 0, {}
+        self.proc.fault = "The selected microphone is unavailable."
+        self.proc.failure.return_value = self.proc.fault
+        live_session.tick(self.e)
+        self.assertTrue(live_session.active)
+        self.assertIsNone(live_session.worker)
+        self.assertEqual(live_session.failures, 1)
+        self.api("/api/mixer", {"micMute": True})
+        live_session.retry_at = 0
+        live_session.tick(self.e)
+        self.assertEqual(self.launch.call_count, 3)
+        self.assertEqual(self.launch.call_args.args[:3], ("usb", "cable", "in1"))
+        self.assertTrue(self.launch.call_args.args[-1])
+        self.proc.fault = self.proc.failure.return_value = None
+        self.proc.serial, self.proc.status = 1, {"serial": 1, "muted": True, "cableFrames": 0}
+        live_session.tick(self.e)
+        self.assertEqual(live_session.missing_since, since)
+        self.proc.status["cableFrames"] = 4800
+        live_session.tick(self.e)
+        self.assertIsNone(live_session.missing_since)
+
+    def test_flapping_device_cannot_reset_recovery_deadline(self):
+        self.start()
+        live_session = self.e.live
+        for i in range(2):
+            cable = self.outputs.pop()
+            self.e.refresh_devices()
+            self.outputs.append(cable)
+            self.e.refresh_devices()
+            if i == 0:
+                live_session.missing_since -= 10
+                deadline = live_session.missing_since
+            live_session.tick(self.e)
+            self.assertEqual(live_session.missing_since, deadline)
+        live_session.missing_since -= 6
+        live_session.tick(self.e)
+        self.assertFalse(live_session.active)
+        self.assertEqual(self.launch.call_count, 3)
+
+    def test_rejected_draft_never_becomes_the_recovery_graph(self):
+        self.start()
+        self.proc.desired = (2, {}, False, 0)
+        self.proc.status.update(rejected=2, reason="The selected effect failed.")
+        self.assertIn("Keeping the previous sound", self.e.live.rejection())
+        self.proc.failure.return_value = "Audio clock stalled."
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.assertIn("rejected edit", self.e.live.error)
+        self.e.live.tick(self.e)
+        self.launch.assert_called_once()
+
+    def test_pending_mute_and_pending_graph_cannot_start_an_unreliable_check(self):
+        self.start()
+        self.proc.last = time.monotonic()
+        for desired in [(1, {}, True, 1), (2, {}, False, 0)]:
+            self.proc.desired = desired
+            with self.assertRaisesRegex(ValueError, "Wait for Rust Live"):
+                self.api("/api/live/game", {"action": "begin"})
+        self.assertFalse(self.e.live.game.public()["active"])
+
+    def test_reopen_never_retries_a_bad_profile_or_initial_device_error(self):
+        self.start()
+        self.proc.serial, self.proc.status = 0, {}
+        self.proc.fault = "CABLE Input is unavailable."
+        self.proc.failure.return_value = self.proc.fault
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.launch.assert_called_once()
+        self.change(start=True)
+        mic = self.devices.pop()
+        self.e.refresh_devices()
+        self.devices.append(mic)
+        self.e.refresh_devices()
+        self.e.live.tick(self.e)
+        self.proc.fault = "Could not load the selected plugin."
+        self.proc.failure.return_value = self.proc.fault
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.assertEqual(self.launch.call_count, 3)
+
+    def test_unconfirmed_mute_stops_without_reopening_the_mic(self):
+        self.start()
+        self.api("/api/mixer", {"micMute": True})
+        self.proc.failure.return_value = live.MUTE_FAILURE
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.assertEqual(self.e.live.error, live.MUTE_FAILURE)
+        self.e.live.tick(self.e)
+        self.launch.assert_called_once()
+
+    def test_stop_timeout_keeps_ownership_and_can_only_finish_shutdown(self):
+        self.start()
+        self.proc.stop.side_effect = [live.subprocess.TimeoutExpired("test", 1), None]
+        report = self.change(start=False)
+        self.assertFalse(report["running"])
+        self.assertIn("No automatic restart", report["error"])
+        self.assertIs(self.e.live.worker, self.proc)
+        self.e.live.tick(self.e)
+        self.e.live.tick(self.e)
+        self.assertEqual(self.proc.stop.call_count, 2)
+        self.assertFalse(self.e.live.active)
+        self.assertIsNone(self.e.live.worker)
+        self.launch.assert_called_once()
+
+    def test_device_loss_while_worker_shutdown_is_blocked_does_not_start_a_second_sender(self):
+        self.start()
+        self.proc.stop.side_effect = [OSError("process is exiting"), None]
+        mic = self.devices.pop()
+        self.e.refresh_devices()
+        self.devices.append(mic)
+        self.e.refresh_devices()
+        self.e.live.tick(self.e)
+        self.assertFalse(self.e.live.active)
+        self.launch.assert_called_once()
+
+    def test_only_exact_cable_name_and_numeric_driver_prefix_are_accepted(self):
+        target = self.outputs[-1]
+        ambiguous = dict(target, adapter="Other VB-Audio Virtual Cable")
+        self.assertIsNone(live.cable_target([ambiguous]))
+        self.assertTrue(live.cable(ambiguous))
+        for prefix in ("", "2- ", "12-"):
+            cable = dict(target, adapter=prefix + "VB-Audio Virtual Cable")
+            self.assertIs(live.cable_target([cable]), cable)
+
     def test_worker_failure_has_a_retry_limit(self):
         self.start()
         self.proc.failure.return_value = "stalled"
@@ -459,6 +608,61 @@ class EngineTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_different_warnings_merge_expire_and_survive_recovery_without_old_signal(self):
+        p = live.Pulse()
+        old = {}
+        for i, (mic, clipped) in enumerate(((2, 0), (2, 1), (3, 2))):
+            new = dict(micGlitches=mic, clippedFrames=clipped, cableFrames=(i+1)*480,
+                       signalPackets=i+1, recentCpuPct=14)
+            new["events"] = live.recent_events(old, new)
+            p.update(old, new, i)
+            old = new
+        self.assertEqual(p.public(old, 2., 0, False)["link"], "signal")
+        restored = live.Pulse(p)
+        restored.interruption("clockLost", 2.2)
+        new = {"cableFrames": 0, "events": []}
+        restored.update({}, new, 2.3)
+        state = restored.public(new, 2.3, 0, False)
+        self.assertEqual(state["link"], "waiting")
+        self.assertEqual(state["alert"], {"micGlitches": 3, "clippedFrames": 2, "clockLost": 1})
+        self.assertEqual(state["trend"][-1], (0, None, 14, 2))
+        self.assertEqual(restored.public(new, 9., 0, False)["alert"],
+                         {"micGlitches": 1, "clippedFrames": 1, "clockLost": 1})
+        self.assertEqual(restored.public(new, 11., 0, False)["alert"], {})
+
+    def test_mean_processing_and_cpu_are_weighted_by_actual_session_totals(self):
+        earlier = dict(blocks=100, elapsedSec=1., meanMs=.1, audioCpuPct=10, peakCpuPct=45)
+        now = dict(blocks=300, elapsedSec=3., meanMs=.5, audioCpuPct=30, peakCpuPct=35)
+        combined = live.accumulate(earlier, now)
+        self.assertAlmostEqual(combined["meanMs"], .4)
+        self.assertEqual(combined["audioCpuPct"], 25)
+        self.assertEqual(combined["peakCpuPct"], 45)
+        self.assertEqual((earlier["blocks"], now["blocks"]), (100, 300))
+
+    def test_fresh_heartbeats_do_not_mask_stalled_delivery_or_mistake_quiet_for_a_gap(self):
+        worker = live.Worker.__new__(live.Worker)
+        worker.proc, worker.done = Mock(), threading.Event()
+        worker.proc.poll.return_value = None
+        worker.simulate, worker.mute_due, worker.serial = False, None, 1
+        worker.desired = (1, {}, False, 0)
+        worker.pulse = live.Pulse()
+        worker.status = {}
+        for i in range(20):
+            worker.last = i * .25
+            report = dict(cableFrames=480*(i+1), events=[], muted=False)
+            worker.pulse.update(worker.status, report, worker.last)
+            worker.status = report
+            self.assertIsNone(worker.failure(worker.last))
+        worker.last += 2.1
+        worker.pulse.update(report, report, worker.last)
+        self.assertIn("Audio clock stalled", worker.failure(worker.last))
+        worker.desired, worker.status = (1, {}, True, 1), dict(report, muted=True, muteRevision=1)
+        self.assertIsNone(worker.failure(worker.last))
+        # A replacement worker started muted has no prior toggle or revision.
+        worker.desired, worker.status = (1, {}, True, 0), dict(report, muted=False, muteRevision=0)
+        self.assertEqual(worker.failure(worker.last), live.MUTE_FAILURE)
+        self.assertEqual(worker.failure(worker.last + 4.), live.MUTE_FAILURE)
+
     def test_health_bins_preserve_peaks_expire_and_hide_stale_data(self):
         p = live.Pulse()
         old = {}
@@ -528,6 +732,23 @@ class NativeProcessTests(unittest.TestCase):
         self.assertEqual(live.preview(src, {"enabled": False}, [])[0], src)
         with self.assertRaises(ValueError):
             live.preview(src + struct.pack("<f", float("nan")), {"enabled": False}, [])
+
+    def test_ended_report_keeps_a_rejected_request_for_the_recovery_guard(self):
+        worker = live.Worker("fake", "fake", "in1", {"gain": 1., "stages": []}, False, simulate=True)
+        self.addCleanup(worker.stop)
+        end = time.monotonic() + 5
+        while worker.serial != 1:
+            self.assertIsNone(worker.failure(time.monotonic()))
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.03)
+        worker.update({"gain": 300., "stages": []}, False)
+        while worker.status.get("rejected") != 2:
+            self.assertIsNone(worker.failure(time.monotonic()))
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.03)
+        worker.stop()
+        self.assertTrue(worker.status["ended"])
+        self.assertEqual(worker.status["rejected"], 2)
 
     def test_toggle_bursts_acknowledge_the_latest_mute(self):
         worker = live.Worker("fake", "fake", "in1", {"gain": 1., "stages": []}, False, simulate=True)

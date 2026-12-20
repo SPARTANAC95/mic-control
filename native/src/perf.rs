@@ -359,14 +359,16 @@ fn device_pass(
     )
 }
 
-pub fn benchmark(dir: &Path, devices: bool) -> Result<(), String> {
+pub fn benchmark(dir: &Path, devices: bool, soak: bool) -> Result<(), String> {
+    // Long tests are offline only. Never extend the physical device test.
+    let max_seconds = if soak && !devices { 1800 } else { 60 };
     let seconds = std::env::args()
         .nth(2)
         .unwrap_or_else(|| "8".into())
         .parse::<usize>()
         .ok()
-        .filter(|n| (2..=60).contains(n))
-        .ok_or("Choose 2 to 60 seconds per pass")?;
+        .filter(|n| (2..=max_seconds).contains(n))
+        .ok_or_else(|| format!("Choose 2 to {max_seconds} seconds per pass"))?;
     let logical = thread::available_parallelism().map_or(1, usize::from);
     let workers = (logical * 2 / 3).clamp(1, 16);
     let mut input = io::stdin().lock();
@@ -411,6 +413,18 @@ pub fn benchmark(dir: &Path, devices: bool) -> Result<(), String> {
             serde_json::json!({"baseline":baseline,"loaded":loaded,
             "secondsPerPass":seconds,"dspMs":LATENCY as f64/48.,"loadWorkers":workers,
             "silent":true,"source":if bytes.is_empty(){"generated"}else{"reference"}})
+        );
+        return Ok(());
+    }
+    if soak {
+        // Bound long-running load to four logical CPUs, even on large systems.
+        let workers = workers.min(4);
+        let loaded = phase(dir, &cfg, &dry, seconds, workers)?;
+        println!(
+            "{}",
+            serde_json::json!({"loaded":loaded,"loadWorkers":workers,"logicalCpus":logical,
+            "seconds":seconds,"dspMs":LATENCY as f64/48.,
+            "source":if bytes.is_empty(){"generated"}else{"reference"}})
         );
         return Ok(());
     }
