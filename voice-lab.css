@@ -49,6 +49,16 @@
 #vlTransport label,.vl-label {display:flex;align-items:center;gap:6px;cursor:pointer}
 #vlTransport label {margin-left:auto;font-size:12px}
 #vlTransport #vlPlay {min-width:74px}
+#vlReview {border-top:1px solid #293140;margin-top:13px;padding-top:12px}
+.vl-review-controls,.vl-switch {display:flex;align-items:center;gap:8px;min-width:0}
+.vl-review-controls {flex-wrap:wrap}
+#vlSection {flex:1 1 172px;width:0;height:32px;background-color:#151c27}
+.vl-switch {flex:1 1 150px;background:#191f2b;gap:2px;border-radius:7px;padding:3px}
+.vl-switch button {background:none;flex:1;font-size:12px;border:0;border-radius:5px;color:var(--muted);padding:5px 9px;white-space:nowrap}
+.vl-switch button:hover {color:var(--text);background:#283044}
+.vl-switch button[aria-pressed=true] {background:#344166;color:#e4e8ff}
+#vlDifference {margin:8px 0 0;line-height:1.45;color:var(--muted)}
+#vlDifference.vl-ok {color:var(--green)}
 #vlPrep blockquote {color:#e4e9ff;background:#1b2030;border-left:2px solid var(--accent);border-radius:0 8px 8px 0;margin:15px 0 19px;padding:12px 15px;line-height:1.75;font-size:14px}
 #vlPrepare .vl-warn {font-size:12px}
 #vlImport,#vlReference {width:100%;margin-bottom:7px}

@@ -31,7 +31,8 @@ def main(folder):
     reference.mkdir()
     for key, peak in (("input", .0625), ("approved", .125)):
         raw = array("f", [0.]) * (48000 * 3)
-        raw.extend(array("f", [peak, -peak] * 80 + [0.] * 80) * 800)
+        for level in (peak, peak / 6):
+            raw.extend(array("f", [level, -level] * 80 + [0.] * 80) * 400)
         (reference / (key + ".f32")).write_bytes(raw.tobytes())
     server.app = server.MicControl()
     server.app.startup()

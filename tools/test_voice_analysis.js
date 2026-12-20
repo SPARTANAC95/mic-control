@@ -2,7 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 require('../voice-analysis.js');
-const {analyze, analyzeProcessed, comparisonGains} = globalThis.VoiceAnalysis;
+const {analyze, analyzeProcessed, comparisonGains, reviewSaved} = globalThis.VoiceAnalysis;
 const rate = 48000;
 const amp = db => 10 ** (db / 20);
 const close = (actual, expected, precision = .001) =>
@@ -186,4 +186,50 @@ assert.deepEqual(comparisonGains([null, new Float32Array()]), [1, 1]);
 const scaled = comparisonGains([dry, dry.map(x => x / 100)]);
 close(scaled[1], amp(12));
 close(scaled[0], scaled[1] / 100);
+// Saved comparisons measure untrimmed, sample-aligned renders. The opening
+// room, a uniform gain change and a short transient should never mark a dip.
+for (const hz of [22050, 48000]) {
+  const saved = new Float32Array(hz * 12);
+  saved.fill(.0001, 0, hz * 3);
+  saved.fill(.08, hz * 3, hz * 6);
+  saved.fill(.012, hz * 6, hz * 9);
+  saved.fill(.17, hz * 9);
+  const same = reviewSaved(saved, saved.slice(), hz);
+  assert.ok(same.identical);
+  assert.deepEqual(same.dips, []);
+  assert.ok(same.quiet.start >= 3 && same.quiet.start < 7 && same.quiet.end > 8);
+  assert.ok(same.loud.start >= same.quiet.end && same.loud.end <= 12);
+  const changed = saved.map(v => v * .25);
+  changed.fill(0, 0, 3 * hz);
+  changed.fill(0, 4 * hz, 4.08 * hz);
+  const scaled = reviewSaved(saved, changed, hz);
+  assert.equal(scaled.identical, false);
+  assert.deepEqual(scaled.dips, []);
+  close(scaled.gain, 20 * Math.log10(.25));
+  for (let i = hz * 7; i < Math.round(hz * 7.4); i++) changed[i] *= amp(-25);
+  changed.fill(.003, 7.2 * hz, 7.22 * hz);
+  changed.fill(0, hz * 8, 8.2 * hz);
+  const lost = reviewSaved(saved, changed, hz);
+  assert.deepEqual(lost.quiet, same.quiet);
+  assert.deepEqual(lost.loud, same.loud);
+  assert.equal(lost.dips.length, 2);
+  close(lost.dips[0].first, 7);
+  close(lost.dips[0].last, 7.4);
+  close(lost.dips[0].loss, 25);
+  close(lost.dips[1].first, 8);
+  assert.ok(lost.dips.every(d => d.start < d.first && d.last < d.end && d.end <= 12));
+}
+const flat = new Float32Array(22 * rate).fill(.02), muted = new Float32Array(flat.length);
+const tail = flat.slice();
+tail.fill(0, 21 * rate);
+const long = reviewSaved(flat, tail, rate, false);
+assert.equal(long.quiet, null);
+assert.equal(long.loud, null);
+assert.equal(long.dips[0].first, 21);
+assert.equal(long.dips[0].end, 22);
+assert.deepEqual(reviewSaved(muted, flat, rate, false).dips, []);
+assert.equal(reviewSaved(flat, muted, rate, false).dips[0].start, 0);
+assert.throws(() => reviewSaved(flat, muted.subarray(0, 24)));
+assert.throws(() => reviewSaved(flat, tail.fill(NaN, tail.length - 1), rate, false));
+console.log('Saved sound checks passed. Cues, gain compensation, sustained dips, silence and invalid audio.');
 console.log('Voice analysis passed. Five rates, room and speech validation, gain, gate, suppression, brightness, dynamics, delay and playback matching.');

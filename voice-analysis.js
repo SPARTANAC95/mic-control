@@ -2,7 +2,7 @@
 // The first three seconds are room tone. All levels refer to the original samples.
 (() => {
   'use strict';
-  const FPS = 50, ROOM = 3 * FPS, LIMIT = 20 * FPS;
+  const FPS = 50, ROOM = 3 * FPS;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
   const db = p => p > 1e-12 ? 10 * Math.log10(p) : -120;
   const amp = d => 10 ** (d / 20);
@@ -15,10 +15,10 @@
 
   // 20 ms power windows match the meter. Use sample boundaries rather than a
   // rounded stride so even 22.05 kHz recordings keep the same room boundary.
-  function measure(samples, rate) {
+  function measure(samples, rate, seconds = 20) {
     if (!Number.isInteger(rate) || rate < 8000 || rate > 192000 ||
         !ArrayBuffer.isView(samples) || !samples.length) return null;
-    const length = Math.min(samples.length, 20 * rate);
+    const length = Math.min(samples.length, seconds * rate);
     const frames = [];
     // A second-order Butterworth high-pass estimates bright consonant energy.
     // Disable this feature on recordings with too little bandwidth.
@@ -26,7 +26,7 @@
     const b = k ? 1 / (1 + Math.SQRT2 * k + k * k) : 0;
     const a1 = 2 * (k * k - 1) * b, a2 = (1 - Math.SQRT2 * k + k * k) * b;
     let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-    for (let i = 0, start = 0; i < LIMIT && start < length; i++) {
+    for (let i = 0, start = 0; start < length; i++) {
       const end = Math.min(length, Math.round((i + 1) * rate / FPS));
       let pk = 0, sum = 0, power = 0, high = 0, clips = 0, flat = 0, repeated = 0;
       for (let j = start; j < end; j++) {
@@ -193,6 +193,93 @@
     return raw.filter(f => f.level > threshold);
   }
 
+  // Both versions are offline renders of the same input. Use the saved timeline,
+  // including its pauses, so a missing phrase cannot move the playback cues.
+  function reviewSaved(saved, candidate, rate = 48000, hasRoom = true) {
+    const base = measure(saved, rate, 22);
+    if (!base || saved.length !== candidate?.length || saved.length > rate * 22)
+      throw Error('Expected two complete renders of the same take.');
+    const identical = saved.every((v, i) => v === candidate[i]);
+    const other = identical ? base : measure(candidate, rate, 22);
+    if (!other) throw Error('Invalid comparison audio.');
+    const skip = hasRoom ? ROOM : 0, end = saved.length / rate;
+    const levels = sorted(base.slice(skip).map(f => f.level));
+    const noise = hasRoom ? at(sorted(base.slice(0, skip).map(f => f.level)), .9) : -120;
+    const floor = Math.max(-65, noise + 8, at(levels, .95) - 32);
+    const active = base.slice(skip).filter(f => f.level > floor);
+    const report = {identical, gain: null, quiet: null, loud: null, dips: []};
+    if (active.length < 20) return report;
+
+    // Find sustained contrasts, not a breath or a single clipped consonant.
+    const span = clamp(Math.floor((base.length - skip) * .3), 50, 90), windows = [];
+    for (let i = skip; i + span <= base.length; i += 5) {
+      const voiced = base.slice(i, i + span).filter(f => f.level > floor);
+      if (voiced.length >= .6 * span) {
+        const dbs = sorted(voiced.map(f => f.level));
+        windows.push({i, level: .5 * at(dbs, .75) + .3 * at(dbs, .9) + .2 * average(dbs)});
+      }
+    }
+    // Prefer nearby pauses as boundaries, with a little room on either side.
+    function section(i, pad, left, right) {
+      let start = Math.max(left, i - pad), stop = Math.min(right, i + span + pad);
+      for (let j = start; j >= Math.max(left, start - 25); j--) {
+        if (base[j].level <= floor) { start = j; break; }
+      }
+      for (let j = stop; j < Math.min(right, stop + 25); j++) {
+        if (base[j].level <= floor) { stop = j; break; }
+      }
+      return {start: start / FPS, end: Math.min(end, stop / FPS)};
+    }
+    if (windows.length) {
+      const quiet = windows.reduce((a, b) => a.level <= b.level ? a : b);
+      const others = windows.filter(w => Math.abs(w.i - quiet.i) >= span);
+      if (others.length) {
+        const loud = others.reduce((a, b) => a.level >= b.level ? a : b);
+        if (loud.level - quiet.level >= 4) {
+          const left = Math.min(loud.i, quiet.i) + span, right = Math.max(loud.i, quiet.i);
+          const mid = Math.floor((left + right) / 2);
+          let split = mid;
+          // Split adjacent sections at a pause if possible, not mid-word.
+          for (let j = Math.max(left, mid - 20); j < Math.min(right, mid + 20); j++) {
+            if (base[j].level <= floor && base[j].level < base[split].level) split = j;
+          }
+          const clip = w => w.i < split ? section(w.i, 48, skip, split)
+            : section(w.i, 48, split, base.length);
+          report.quiet = clip(quiet);
+          report.loud = clip(loud);
+        }
+      }
+    }
+
+    // Estimate the level shift on stronger frames. Muted frames must not skew
+    // that estimate, and a uniform change in gain must not look like a dropout.
+    const median = at(sorted(active.map(f => f.level)), .5);
+    const offsets = active.filter(f => f.level >= median && other[f.i].level > -100)
+      .map(f => other[f.i].level - f.level);
+    if (offsets.length >= 6) report.gain = at(sorted(offsets), .5);
+    if (identical) return report;
+    let run = [];
+    function finish() {
+      if (run.length >= 6) {
+        const first = run[0].i / FPS, last = (run.at(-1).i + 1) / FPS;
+        report.dips.push({
+          first, last, loss: at(sorted(run.map(f => f.loss)), .5),
+          start: Math.max(skip / FPS, first - .8), end: Math.min(end, last + .8)
+        });
+      }
+      run = [];
+    }
+    for (const f of active) {
+      const loss = f.level - other[f.i].level + (report.gain ?? 0);
+      if (loss < 12) continue;
+      // Require 120 ms of evidence, bridging at most one 20 ms frame.
+      if (run.length && f.i - run.at(-1).i > 2) finish();
+      run.push({i: f.i, loss});
+    }
+    finish();
+    return report;
+  }
+
   // Compensate for small processing delays by matching the speech envelope.
   // Fit only when alignment actually improves, so a steady tone stays put.
   function align(raw, other, hasRoom) {
@@ -303,5 +390,5 @@
     return metrics.map(m => !m ? 1 : amp(m.level === undefined ? m.limit : Math.min(m.limit, target - m.level)));
   }
 
-  globalThis.VoiceAnalysis = Object.freeze({analyze, analyzeProcessed, comparisonGains});
+  globalThis.VoiceAnalysis = Object.freeze({analyze, analyzeProcessed, comparisonGains, reviewSaved});
 })();

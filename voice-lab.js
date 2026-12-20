@@ -44,6 +44,16 @@ const VoiceLab=(()=>{
               <button id="vlHome" class="btn" title="Return to the start of speech">Restart</button>
               <label><input type="checkbox" id="vlLoop">Loop</label>
               <label><input type="checkbox" id="vlMatch" checked>Match levels</label></div>
+            <div id="vlReview" hidden>
+              <div class="vl-review-controls">
+                <select class="sel" id="vlSection" aria-label="Playback section"></select>
+                <div class="vl-switch" role="group" aria-label="Compare with saved sound">
+                  <button id="vlSaved" aria-pressed="false">Saved</button>
+                  <button id="vlOther" aria-pressed="false"></button>
+                </div>
+              </div>
+              <small id="vlDifference" role="status"></small>
+            </div>
           </div>
           <section id="vlPrep">
             <h4 id="vlPrompt">20-second microphone check</h4>
@@ -162,6 +172,7 @@ const VoiceLab=(()=>{
     el('Device').textContent=[dev?.adapter,dev?.name,currentName].filter(Boolean).join('  ·  ');
     let closed=false, capture=null, take=null, room=true, analysis=null, context=null, worker=null, workId=0;
     let version=0, matchId=0, duration=20, selected='original', blind=null, controller=new AbortController();
+    let review=null, excerpt=null;
     let loading=false, saving=false, quality=[], peakBars=[], timer=0;
     const tracks=new Map(), jobs=new Map(), calls=new Map(), errors=new Map();
     const trackBtn=id=>$('[data-track="'+id+'"]',modal);
@@ -228,6 +239,15 @@ const VoiceLab=(()=>{
       c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);
       const g=c.getContext('2d');g.scale(dpr,dpr);
       if(room) {g.fillStyle='#62deca0b';g.fillRect(0,0,w*3/duration,h);}
+      if(excerpt) {
+        g.fillStyle='#848ffb2e';
+        g.fillRect(w*excerpt.start/duration,0,w*(excerpt.end-excerpt.start)/duration,h);
+      }
+      for(const dip of review?.report?.dips || []) {
+        const x=w*dip.first/duration, span=Math.max(2,w*(dip.last-dip.first)/duration);
+        g.fillStyle='#f4ad463d';g.fillRect(x,0,span,h);
+        g.fillStyle='#ffc171';g.fillRect(x,0,span,3);
+      }
       g.strokeStyle='#ccd6fa1a';g.lineWidth=1;g.beginPath();
       for(let i=1;i<duration;i++){const x=i*w/duration;g.moveTo(x,0);g.lineTo(x,i%5===0?h:6);}
       g.moveTo(0,h/2);g.lineTo(w,h/2);g.stroke();
@@ -417,10 +437,12 @@ const VoiceLab=(()=>{
     // gain ramp switches sources without re-opening a device or replaying the take.
     let playing=false, output=null, offset=0, anchor=0, playRequest=0;
     const nodes=new Set();
+    const begin=()=>excerpt?.start ?? (room?3:0);
+    const finish=()=>excerpt?.end ?? duration;
     function position(){
       if(!playing)return offset;
-      const pos=offset+context.currentTime-anchor, start=room?3:0;
-      return pos>=duration && el('Loop').checked?start+(pos-start)%(duration-start):Math.min(duration,pos);
+      const pos=offset+context.currentTime-anchor, start=begin(), end=finish();
+      return pos>=end && output?.node.loop?start+(pos-start)%(end-start):Math.min(end,pos);
     }
     function gainFor(t){return el('Match').checked?t.gain:t.safeGain;}
     function fadeOut(item,when){
@@ -434,7 +456,7 @@ const VoiceLab=(()=>{
     }
     function pause(end=false) {
       ++playRequest;cancelAnimationFrame(timer);
-      if(playing)offset=end?(room?3:0):position();
+      if(playing)offset=end?begin():position();
       playing=false;
       if(context)for(const item of nodes)fadeOut(item,context.currentTime);
       output=null;clock(offset);el('Play').textContent='Play';
@@ -442,15 +464,34 @@ const VoiceLab=(()=>{
     function tick(){
       if(!playing)return;
       const at=position();clock(at);
-      if(at>=duration && !el('Loop').checked){pause(true);return;}
+      if(at>=finish() && !el('Loop').checked){pause(true);return;}
       timer=requestAnimationFrame(tick);
+    }
+    // Fade the edges of the listening copy only, including every loop boundary.
+    // Keep the untrimmed render for measurements, whole-take playback and WAVs.
+    function playbackBuffer(track) {
+      if(!excerpt) {
+        if(!track.buffer) {
+          track.buffer=context.createBuffer(1,track.data.length,rate);
+          track.buffer.copyToChannel(track.data,0);
+        }
+        return track.buffer;
+      }
+      const first=Math.round(excerpt.start*rate), last=Math.round(excerpt.end*rate);
+      if(track.clip?.first===first && track.clip.last===last)return track.clip.buffer;
+      const buffer=context.createBuffer(1,last-first,rate), data=buffer.getChannelData(0);
+      data.set(track.data.subarray(first,last));
+      const fade=Math.min(Math.round(.008*rate),Math.floor(data.length/2));
+      for(let i=0;i<fade;i++){data[i]*=i/fade;data[data.length-1-i]*=i/fade;}
+      track.clip={first,last,buffer};
+      return buffer;
     }
     function switchSource(start) {
       const track=tracks.get(selected);
       if(!track)return;
-      if(!track.buffer){track.buffer=context.createBuffer(1,track.data.length,rate);track.buffer.copyToChannel(track.data,0);}
+      const buffer=playbackBuffer(track), origin=excerpt?.start ?? 0;
       const node=context.createBufferSource(), gain=context.createGain(), now=context.currentTime;
-      node.buffer=track.buffer;node.loop=el('Loop').checked;node.loopStart=room?3:0;node.loopEnd=duration;
+      node.buffer=buffer;node.loop=el('Loop').checked;node.loopStart=begin()-origin;node.loopEnd=buffer.duration;
       gain.gain.setValueAtTime(0,now);gain.gain.linearRampToValueAtTime(gainFor(track),now+.012);
       node.connect(gain).connect(context.destination);
       const item={node,gain};nodes.add(item);
@@ -459,8 +500,8 @@ const VoiceLab=(()=>{
         if(output===item && !item.ending)pause(true);
       };
       fadeOut(output,now);output=item;
-      offset=start>=duration?(room?3:0):start;anchor=now;
-      node.start(now,offset);
+      offset=start>=finish()?begin():Math.max(origin,start);anchor=now;
+      node.start(now,offset-origin);
     }
     async function play() {
       if(playing){pause();return;}
@@ -485,10 +526,17 @@ const VoiceLab=(()=>{
       if(!playing || !output || !tracks.has(selected))return;
       output.gain.gain.setTargetAtTime(gainFor(tracks.get(selected)),context.currentTime,.012);
     }
-    function seek(s){offset=s;if(playing)switchSource(s);clock(s);}
+    function seek(s) {
+      if(excerpt && (s<excerpt.start || s>=excerpt.end)) {
+        excerpt=null;el('Section').value='all';el('Home').title='Return to the start of speech';draw();
+      }
+      offset=s;
+      if(playing)switchSource(s);
+      clock(offset);
+    }
     el('Play').onclick=play;
     el('Seek').oninput=()=>seek(+el('Seek').value);
-    el('Home').onclick=()=>seek(room?3:0);
+    el('Home').onclick=()=>seek(begin());
     el('Loop').onchange=()=>{if(playing)switchSource(position());};
     el('Match').onchange=()=>{updateGain();display();};
     function deviceChange(){if(playing || take){pause();say('Audio devices changed. Check the output before pressing Play.');}}
@@ -501,9 +549,72 @@ const VoiceLab=(()=>{
     for(const b of $$('[data-track]',modal)) b.onclick=()=>pick(b.dataset.track);
     for(const b of $$('[data-blind]',modal)) b.onclick=()=>pick(blind[+b.dataset.blind]);
 
+    function setSection(next, restart) {
+      const at=position();
+      excerpt=next;
+      el('Section').value=next?.key || 'all';
+      el('Home').title=next?'Restart this section':'Return to the start of speech';
+      draw();seek(restart?begin():at);
+    }
+    el('Section').onchange=()=>setSection(review?.sections.get(el('Section').value) || null,true);
+    el('Saved').onclick=()=>pick('reference');
+    el('Other').onclick=()=>{if(review)pick(review.id);};
+
+    function showReview() {
+      const saved=tracks.get('reference');
+      const id=selected!=='reference'?selected:tracks.has(review?.id)?review.id:'current';
+      const track=tracks.get(id);
+      if(!saved || blind || !track) {
+        if(review) {
+          review=null;hide('Review');el('Section').replaceChildren();el('Difference').textContent='';
+          if(excerpt)setSection(null,false);else draw();
+        }
+        return;
+      }
+      el('Saved').setAttribute('aria-pressed',String(selected==='reference'));
+      el('Other').setAttribute('aria-pressed',String(selected===id));
+      if(review?.track===track)return;
+      // Quiet and loud cues belong to the saved sound. Dips are pair-specific.
+      const pair=review={id,track,sections:new Map()};
+      if(excerpt?.first!==undefined)setSection(null,false);
+      const menu=el('Section'), status=el('Difference'), label=soundLabel(id);
+      el('Other').textContent=label;el('Other').title=track.name;
+      menu.replaceChildren(new Option(room?'All speech':'Full take','all'));
+      status.className='';status.textContent='Comparing with saved sound…';
+      menu.disabled=true;hide('Review',false);draw();
+      track.review ??= rpc('review',{samples:saved.data,processed:track.data});
+      track.review.then(result=>{
+        if(closed || review!==pair)return;
+        pair.report=result;
+        function add(key,text,range) {
+          pair.sections.set(key,{...range,key});
+          menu.add(new Option(text,key));
+        }
+        for(const [key,title] of [['quiet','Quiet'],['loud','Loud']]) {
+          const r=result[key];
+          if(r)add(key,title+' · '+fmt(r.start)+'–'+fmt(r.end)+' s',r);
+        }
+        result.dips.forEach((dip,i)=>add('dip'+i,'Dip at '+dip.first.toFixed(2)+' s · −'+Math.round(dip.loss)+' dB',dip));
+        menu.disabled=!pair.sections.size;
+        menu.value=excerpt?.key || 'all';
+        const n=result.dips.length;
+        status.className=result.identical?'vl-ok':n?'vl-warn':'';
+        const shift=result.gain===null?'':fmtDb(Math.abs(result.gain)<.05?0:result.gain)+' typical · ';
+        status.textContent=result.identical?label+' matches the saved sound sample for sample.':
+          label+' vs saved · '+shift+(n?n+' possible dip'+(n===1?'':'s')+' in amber':
+          result.gain===null?'Too little clear audio to compare':'No sustained dips detected');
+        draw();
+      }).catch(()=>{
+        if(closed || review!==pair)return;
+        if(excerpt)setSection(null,false);
+        status.textContent='Section analysis unavailable. You can still switch sounds.';
+      });
+    }
+
     function display() {
       if(!take || closed)return;
       const track=tracks.get(selected);
+      showReview();
       const visibleList=names.filter(id=>tracks.has(id));
       for (const id of names) {
         const btn=trackBtn(id), item=tracks.get(id);
@@ -810,6 +921,8 @@ const VoiceLab=(()=>{
     function reset() {
       ++version;++matchId;controller.abort();controller=new AbortController();
       pause();stopWorker();jobs.clear();errors.clear();tracks.clear();
+      review=null;excerpt=null;hide('Review');el('Section').replaceChildren();el('Difference').textContent='';
+      el('Home').title='Return to the start of speech';
       take=null;room=true;duration=maxSeconds;analysis=null;quality=[];peakBars=[];blind=null;offset=0;selected='original';
       el('Seek').max=duration;el('Seek').disabled=true;el('Match').checked=true;
       el('Prompt').textContent='20-second microphone check';el('Guide').textContent=waitText;

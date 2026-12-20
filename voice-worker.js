@@ -90,6 +90,7 @@ self.onmessage=async ({data:{id,action,samples,settings,processed,versions,room}
     let result;
     switch(action) {
       case 'analyze': result=VoiceAnalysis.analyze(samples,settings,rate); break;
+      case 'review': result=VoiceAnalysis.reviewSaved(samples,processed,rate,room); break;
       case 'quality': result=VoiceAnalysis.analyzeProcessed(samples,processed,settings,rate,room); break;
       case 'match': result=VoiceAnalysis.comparisonGains(versions,rate,room); break;
       case 'opus': result=await opus(samples); break;
