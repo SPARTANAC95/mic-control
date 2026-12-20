@@ -218,11 +218,11 @@ class VoiceRenderTests(unittest.TestCase):
         substitute.start()
         self.addCleanup(substitute.stop)
 
-    def post(self, pcm=None, settings=None, **headers):
+    def post(self, pcm=None, settings=None, path="/api/voice/render", **headers):
         # Exercise the HTTP handler without binding TCP or invoking native effects.
         handler = object.__new__(server.Handler)
         pcm = self.pcm if pcm is None else pcm
-        handler.path = "/api/voice/render"
+        handler.path = path
         handler.rfile = io.BytesIO(pcm)
         handler.headers = Message()
         raw = json.dumps({} if settings is None else settings, ensure_ascii=False).encode("utf-8")
@@ -235,6 +235,29 @@ class VoiceRenderTests(unittest.TestCase):
         handler.do_POST()
         handler._send.assert_called_once()
         return handler._send.call_args
+
+    def test_reference_is_explicit_local_and_complete(self):
+        folder = server.STATE_FILE.parent / ".voice-reference"
+        folder.mkdir()
+        path = "/api/voice/reference"
+        headers = {"Origin": "http://127.0.0.1:47820", "Sec-Fetch-Site": "same-origin"}
+        self.assertFalse(server.voice_reference_size())
+        self.assertEqual(self.post(b"", path=path, **headers).args[0], 404)
+        (folder / "input.f32").write_bytes(self.pcm)
+        (folder / "approved.f32").write_bytes(self.pcm[:-4])
+        self.assertFalse(server.voice_reference_size())
+        saved = struct.pack("<f", -.25) * 19200
+        (folder / "approved.f32").write_bytes(saved)
+        self.assertTrue(self.engine.snapshot()["voiceReference"])
+        self.assertNotIn("voiceReference", self.engine.export())
+        for extra in ({"Origin": None}, {"X-Mic-Control": None}, {"Sec-Fetch-Site": "cross-site"},
+                      {"Origin": "http://localhost:47820"}):
+            self.assertEqual(self.post(b"", path=path, **{**headers, **extra}).args[0], 403)
+        self.assertEqual(self.post(b"{}", path=path, **headers).args[0], 400)
+        result = self.post(b"", path=path, **headers)
+        self.assertEqual(result.args, (200, self.pcm + saved, "application/octet-stream"))
+        self.assertEqual(result.kwargs["headers"]["Cross-Origin-Resource-Policy"], "same-origin")
+        self.render.assert_not_called()
 
     def test_render_without_lease_uses_voice_only_and_no_state_lock(self):
         e = self.engine

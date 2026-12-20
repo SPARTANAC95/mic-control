@@ -6,7 +6,7 @@ const VoiceLab=(()=>{
   let active=null;
   const waitText='Stay quiet for three seconds. Then speak at your usual distance, ending with a louder phrase.';
   const passage='Brate, je l’ me čuješ kako treba? Evo, pričam kao i svako veče kad smo na Discordu. Sad ću malo tiše, čisto da vidiš čuje li se svaka riječ. Čekaj, stani! S lijeve strane su, iza zida!';
-  const labels={original:'Original',current:'Current',variant:'Adaptive',focus:'Neural Focus',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
+  const labels={original:'Original',reference:'Saved sound',current:'Current',variant:'Adaptive',focus:'Neural Focus',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
   const names=Object.keys(labels);
   const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
   const db=x=>x>0?fmt(20*Math.log10(x))+' dBFS':'−∞ dBFS';
@@ -78,6 +78,10 @@ const VoiceLab=(()=>{
           <div id="vlStart">
             <h4>Use a reference take</h4>
             <p>Load a dry recording to compare presets without opening your microphone. A processed file will have effects applied twice.</p>
+            <div id="vlReferenceBox" hidden>
+              <button class="btn" id="vlReference">Open saved take</button>
+              <p>Compare your saved sound with the current mix using the same recording.</p>
+            </div>
             <input id="vlFile" type="file" accept="audio/*,.wav,.flac,.m4a,.ogg,.webm" hidden>
             <button class="btn" id="vlImport">Open audio file</button>
             <label class="vl-label"><input id="vlRoom" type="checkbox" checked>First 3 seconds are room tone</label>
@@ -104,7 +108,8 @@ const VoiceLab=(()=>{
           <div id="vlBlindHelp" hidden><h4>Listen without labels</h4><p>Choose A or B while playing. Switch at the same point in the take. Reveal both names when you’ve picked a favourite.</p></div>
         </aside>
       </div>
-      <footer><span id="vlStatus" role="status">Processed locally. No recording is kept when you close this panel.</span>
+      <footer><span id="vlStatus" role="status">New takes stay in memory until you close Voice Lab or save a WAV.</span>
+        <button id="vlMixExport" class="btn white" hidden title="Export the whole selection at its rendered level, without playback matching">Save selected WAV</button>
         <button id="vlExport" class="btn" hidden>Save original WAV</button>
         <button id="vlReset" class="btn" hidden>New take</button></footer>
     </div>`;
@@ -121,10 +126,11 @@ const VoiceLab=(()=>{
     const settings=clone(cur), dev=currentDevice(), device=state.deviceId;
     const detached=!!state.apo.detached;
     hide('NativeRow',!state.live?.available);
+    hide('ReferenceBox',!state.voiceReference);
     const adaptive=!!state.live?.adaptive, smartGate=adaptive || !!state.live?.smartGate;
     const focusEnabled=adaptive && !!state.live?.focus && settings.denoise?.model==='rnnoise';
     const focusPair=compareProfiles==='focus' || (focusEnabled && compareProfiles!==true);
-    el('Native').checked=!!state.live?.available && (compareProfiles===true || compareProfiles==='focus' || !!state.live?.active || adaptive);
+    el('Native').checked=!!state.live?.available && (compareProfiles===true || compareProfiles==='focus' || !!state.live?.active || adaptive || (detached && smartGate));
     const compareBoth=()=>el('Native').checked && settings.enabled;
     const compareFocus=()=>compareBoth() && settings.denoise?.on && settings.denoise.model==='rnnoise';
     const profileIds=['current','variant','focus'];
@@ -178,6 +184,9 @@ const VoiceLab=(()=>{
       el('Record').disabled=!!reason||loading;
       hide('Blocked',!reason);el('Blocked').textContent=reason;
       el('Import').disabled=loading;
+      el('Reference').disabled=loading;
+      el('Native').disabled=loading;
+      el('Room').disabled=loading;
     };
     function rpc(action, data) {
       if (closed) return Promise.reject(Error('Closed.'));
@@ -376,6 +385,28 @@ const VoiceLab=(()=>{
         if(!closed){alert(e.name==='EncodingError'?'This file could not be decoded. Export a WAV and try again.':e.message);say('No audio loaded.');}
       } finally {loading=false;el('File').value='';ready();}
     }
+    el('Reference').onclick=async()=>{
+      if(!state.voiceReference || loading || take || closed)return;
+      const generation=version;
+      alert('');loading=true;ready();say('Opening your saved take on this PC.');
+      try{
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]);
+        const res=await fetch('/api/voice/reference',{method:'POST',headers:{'X-Mic-Control':'1'},signal});
+        if(!res.ok)throw Error((await res.json().catch(()=>({}))).error||'Saved take unavailable.');
+        const bytes=await res.arrayBuffer();
+        if(closed || version!==generation)return;
+        const count=bytes.byteLength/8;
+        if(!Number.isInteger(count) || count<.4*rate || count>22*rate)throw Error('Incomplete saved take.');
+        const samples=new Float32Array(bytes,0,count), saved=new Float32Array(bytes,count*4,count);
+        if(!samples.every(v=>Number.isFinite(v)&&Math.abs(v)<=8) ||
+           !saved.every(v=>Number.isFinite(v)&&Math.abs(v)<=1) || !saved.some(v=>Math.abs(v)>.00001))
+          throw Error('Saved take contains unusable audio.');
+        room=el('Room').checked && count>=6*rate;
+        startTake(samples,'Dry recording',saved);
+      }catch(e){
+        if(!closed && version===generation){alert(e.message);say('No audio loaded.');}
+      }finally{loading=false;if(!closed)ready();}
+    };
     el('Record').onclick=record;
     el('Finish').onclick=()=>{el('Finish').disabled=true;capture?.node?.port.postMessage('finish');};
     el('Cancel').onclick=()=>cancel('');
@@ -476,16 +507,19 @@ const VoiceLab=(()=>{
       const visibleList=names.filter(id=>tracks.has(id));
       for (const id of names) {
         const btn=trackBtn(id), item=tracks.get(id);
-        btn.hidden=(id==='variant' && !compareBoth()) || (id==='focus' && !compareFocus());
+        btn.hidden=(id==='reference' && !item) || (id==='variant' && !compareBoth()) || (id==='focus' && !compareFocus());
         $('b',btn).textContent=soundLabel(id);
         btn.disabled=!item;
         btn.setAttribute('aria-pressed',String(id===selected));
         const sub=jobs.has(id)?'Rendering…':errors.has(id)?'Unavailable':item?item.name:id==='tuned'?'Choose changes':'Waiting';
         $('small',btn).textContent=sub;btn.title=errors.get(id)||sub;
       }
+      el('Tracks').dataset.count=String(names.filter(id=>!trackBtn(id).hidden).length);
       const isProfile=compareBoth() && profileIds.includes(selected);
       el('Caption').textContent=blind?'Blind comparison':isProfile ?
         soundLabel(selected)+' \u00b7 '+track.name : (track?.name||soundLabel(selected));
+      hide('MixExport',!!blind || selected==='original' || !track);
+      el('MixExport').title='Export '+soundLabel(selected)+' as a full 24-bit WAV at the rendered level';
       hide('Normal',!!blind);hide('Hidden',!blind);
       hide('Results',!!blind);hide('BlindHelp',!blind);
       el('Blind').disabled=visibleList.length<2 || !!jobs.size;
@@ -506,6 +540,7 @@ const VoiceLab=(()=>{
       hide('Retry',!errors.size);
       if(errors.size)el('Retry').textContent='Retry '+[...errors.keys()].map(k=>soundLabel(k)).join(', ');
       if(!saving && !blind) say(errors.size ? [...errors.values()][0] : jobs.size ? 'Rendering locally. Ready tracks are available now.' :
+        tracks.has('reference') ? 'Your saved take stays on this PC. Level matching only affects playback.' :
         'Use headphones. Space plays or pauses. The take is cleared when you close.');
     }
     el('Blind').onclick=()=>{
@@ -514,7 +549,9 @@ const VoiceLab=(()=>{
       el('BlindSetup').hidden=!el('BlindSetup').hidden;
       if(!el('BlindSetup').hidden){el('A').replaceChildren();el('B').replaceChildren();}
       display();
-      if(!el('BlindSetup').hidden && compareBoth()) {
+      if(!el('BlindSetup').hidden && tracks.has('reference') && tracks.has('current') && !focusPair){
+        el('A').value='reference';el('B').value='current';
+      } else if(!el('BlindSetup').hidden && compareBoth()) {
         const pair=focusPair && compareFocus() ?
           ['adaptive','focus'].map(name=>profileIds.find(id=>renderer(id)===name)) :
           ['current','variant'];
@@ -721,21 +758,29 @@ const VoiceLab=(()=>{
       } catch(e){if(!closed)alert(e.message);}
       finally {saving=false;el('Save').disabled=false;}
     };
-    el('Export').onclick=async()=>{
-      const original=take;
+    el('Export').onclick=()=>exportAudio('original');
+    el('MixExport').onclick=()=>exportAudio(selected);
+    async function exportAudio(id){
+      const item=tracks.get(id), raw=id==='original', button=el(raw?'Export':'MixExport');
+      if(!item || closed || button.disabled || (!raw && blind))return;
+      button.disabled=true;
       try{
-        const wav=await rpc('wav',{samples:original});
-        if(closed||take!==original)return;
-        const a=document.createElement('a');a.download='Voice-reference.wav';
+        const wav=await rpc(raw?'wav':'processedWav',{samples:item.data});
+        if(closed || tracks.get(id)!==item || (!raw && (blind || selected!==id)))return;
+        const a=document.createElement('a');
+        const label=soundLabel(id).replace(/[^a-z0-9]+/gi,'-');
+        a.download=raw?'Voice-reference.wav':'Mic-Control-'+label+'.wav';
         const url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
         a.href=url;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
-      }catch(e){if(!closed)alert(e.message);}
-    };
-    function startTake(samples,name){
+        say(raw?'Original WAV download started.':'24-bit WAV download started. Playback gain is excluded.');
+      }catch(e){if(!closed && tracks.get(id)===item)alert(e.message);}
+      finally{button.disabled=false;}
+    }
+    function startTake(samples,name,saved=null){
       let peak=0;
       for(const x of samples)peak=Math.max(peak,Math.abs(x));
       if(!Number.isFinite(peak)||peak>8||peak<.00001){reset();alert('No usable audio detected. Check the input and record again.');return;}
-      el('Device').textContent=[dev?.adapter,dev?.name,currentName,el('Native').checked?'Rust Live':''].filter(Boolean).join('  ·  ');
+      el('Device').textContent=[dev?.adapter,dev?.name,currentName,el('Native').checked?'Rust Live':'',el('Native').checked && smartGate && settings.enabled && settings.gate?.on?'Smart gate':''].filter(Boolean).join('  ·  ');
       take=samples;duration=samples.length/rate;offset=room?3:0;selected='original';
       el('Seek').max=duration;el('Seek').disabled=false;hide('Chapters');
       hide('Prep');hide('Start');hide('Compare',false);hide('Transport',false);
@@ -743,6 +788,10 @@ const VoiceLab=(()=>{
       makeWave(take);clock(offset);
       const mark=version;
       putTrack('original',samples,name);
+      if(saved){
+        putTrack('reference',saved,'Saved recording');
+        selected='reference';
+      }
       el('Advice').textContent='Measuring speech and room noise…';
       $('h4',el('Results')).textContent=compareBoth()?'Calibration \u00b7 '+soundLabel('current'):'Voice calibration';
       const analysisSettings={...settings,levelTarget:state.levelTarget,smartGate:el('Native').checked && smartGate};
@@ -766,9 +815,9 @@ const VoiceLab=(()=>{
       el('Prompt').textContent='20-second microphone check';el('Guide').textContent=waitText;
       el('Caption').textContent='One take, multiple sounds';
       for(const id of ['Options','Warnings','Stats','Advice','RevealText'])el(id).replaceChildren();
-      for(const id of ['Recording','Transport','Compare','Results','Actions','Reset','Export','BlindSetup','Hidden','BlindHelp'])hide(id);
+      for(const id of ['Recording','Transport','Compare','Results','Actions','Reset','Export','MixExport','BlindSetup','Hidden','BlindHelp'])hide(id);
       for(const id of ['Start','Prepare','Prep','Chapters','Normal'])hide(id,false);
-      say('Processed locally. No recording is kept when you close this panel.');
+      say('New takes stay in memory until you close Voice Lab or save a WAV.');
       alert('');clock(0);draw();ready();
     }
     el('Reset').onclick=()=>{if(!saving){reset();el('Import').focus();}};

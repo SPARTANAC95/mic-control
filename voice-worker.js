@@ -63,15 +63,27 @@ async function opus(samples) {
   }
 }
 
-function encodeWav(data) {
+function encodeWav(data, pcm24=false) {
   // IEEE float mono preserves the original samples, including very quiet room tone.
-  const bytes=new ArrayBuffer(44+data.byteLength), v=new DataView(bytes);
+  const width=pcm24?3:4, size=data.length*width;
+  const bytes=new ArrayBuffer(44+size), v=new DataView(bytes);
   const tag=(i,t)=>{for(const c of t)v.setUint8(i++,c.charCodeAt(0));};
-  tag(0,'RIFF');v.setUint32(4,36+data.byteLength,true);tag(8,'WAVE');tag(12,'fmt ');
-  v.setUint32(16,16,true);v.setUint16(20,3,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);
-  v.setUint32(28,rate*4,true);v.setUint16(32,4,true);v.setUint16(34,32,true);
-  tag(36,'data');v.setUint32(40,data.byteLength,true);
-  new Float32Array(bytes,44).set(data);return bytes;
+  tag(0,'RIFF');v.setUint32(4,36+size,true);tag(8,'WAVE');tag(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,pcm24?1:3,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);
+  v.setUint32(28,rate*width,true);v.setUint16(32,width,true);v.setUint16(34,width*8,true);
+  tag(36,'data');v.setUint32(40,size,true);
+  if(!pcm24){new Float32Array(bytes,44).set(data);return bytes;}
+  // PCM24, round nearest with ties to even. Do not apply listening gain.
+  for(let i=0,j=44;i<data.length;i++,j+=3){
+    const sample=data[i];
+    if(!Number.isFinite(sample) || Math.abs(sample)>1)
+      throw Error('This sound exceeds WAV headroom. Reduce the output level and try again.');
+    const scaled=sample*8388608, floor=Math.floor(scaled);
+    const rounded=scaled-floor===.5 ? floor+(floor&1) : Math.round(scaled);
+    const value=Math.min(8388607,rounded);
+    v.setUint8(j,value);v.setUint8(j+1,value>>8);v.setUint8(j+2,value>>16);
+  }
+  return bytes;
 }
 self.onmessage=async ({data:{id,action,samples,settings,processed,versions,room}})=>{
   try {
@@ -82,6 +94,7 @@ self.onmessage=async ({data:{id,action,samples,settings,processed,versions,room}
       case 'match': result=VoiceAnalysis.comparisonGains(versions,rate,room); break;
       case 'opus': result=await opus(samples); break;
       case 'wav': result=encodeWav(samples);break;
+      case 'processedWav': result=encodeWav(samples,true);break;
       default: throw Error('Unknown operation.');
     }
     const transfer=result instanceof ArrayBuffer?[result]:result instanceof Float32Array?[result.buffer]:[];

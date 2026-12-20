@@ -1729,6 +1729,7 @@ class MicControl:
             "updateProblem": self.update_problem,
             "level": self.level,
             "levelTarget": chain.LEVEL_TARGET,
+            "voiceReference": bool(voice_reference_size()),
             "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs, "crash": self.sound_crash,
                       "latency": chain.sound_latency_ms(self.lib, self.sound), "plugins": sound_plugins},
             "page": page_version(),
@@ -2124,6 +2125,23 @@ def soundboard_action(action, body):
     return board.handle(action, body)
 
 
+def voice_reference_size():
+    """Report availability only. The state response never contains audio or paths."""
+    folder = STATE_FILE.parent / ".voice-reference"
+    try:
+        dry = folder / "input.f32"
+        approved = folder / "approved.f32"
+        if not dry.is_file() or not approved.is_file():
+            return 0
+        size = dry.stat().st_size
+        if (size % 4 or not VOICE_MIN_SECONDS * VOICE_BYTES_PER_SECOND <= size <=
+                VOICE_MAX_SECONDS * VOICE_BYTES_PER_SECOND or approved.stat().st_size != size):
+            return 0
+        return size
+    except OSError:
+        return 0
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
@@ -2342,6 +2360,33 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Too many preview warnings. Try fewer effects.")
         return self._send(200, audio, "application/octet-stream", headers={"X-Voice-Warnings": encoded})
 
+    def _voice_reference(self):
+        # Only an explicit, same-origin Voice Lab request can load these two
+        # fixed files. Do not put them on the static server or read user paths.
+        origin = self.headers.get("Origin")
+        if origin != f"http://{self.headers.get('Host')}" or self.headers.get("Sec-Fetch-Site") != "same-origin":
+            return self._send(403, {"error": "Open the saved take from Voice Lab."})
+        slots = VOICE_SLOTS
+        if not slots.acquire(blocking=False):
+            return self._send(429, {"error": "Finish the current comparison first."})
+        try:
+            size = voice_reference_size()
+            if not size:
+                return self._send(404, {"error": "Saved take unavailable. Open a dry audio file instead."})
+            pair = []
+            for name in ("input.f32", "approved.f32"):
+                with (STATE_FILE.parent / ".voice-reference" / name).open("rb") as stream:
+                    data = stream.read(size + 1)
+                if len(data) != size:
+                    raise ValueError("Incomplete saved take.")
+                pair.append(data)
+            return self._send(200, b"".join(pair), "application/octet-stream",
+                              headers={"Cross-Origin-Resource-Policy": "same-origin"})
+        except OSError:
+            return self._send(404, {"error": "Could not read the saved take."})
+        finally:
+            slots.release()
+
     def do_POST(self):
         if not self._trusted() or self.headers.get("X-Mic-Control") != "1":
             return self._send(403, {"error": "forbidden"})
@@ -2357,6 +2402,11 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # don't read megabytes of junk; drop the connection after answering
             return self._send(413, {"error": "Request too large."})
         try:
+            if self.path == "/api/voice/reference":
+                if length:
+                    self.close_connection = True
+                    return self._send(400, {"error": "Expected an empty request."})
+                return self._voice_reference()
             if voice:
                 return self._voice_render(length)
             if upload:

@@ -51,15 +51,19 @@
 #vlTransport #vlPlay {min-width:74px}
 #vlPrep blockquote {color:#e4e9ff;background:#1b2030;border-left:2px solid var(--accent);border-radius:0 8px 8px 0;margin:15px 0 19px;padding:12px 15px;line-height:1.75;font-size:14px}
 #vlPrepare .vl-warn {font-size:12px}
-#vlImport {width:100%;margin-bottom:7px}
+#vlImport,#vlReference {width:100%;margin-bottom:7px}
+#vlReference {background:#193631;color:#a0f3e6;border:1px solid #31645c}
+#vlReference:hover {background:#254b44}
+#vlReferenceBox p {margin:0 0 12px}
+#vlMixExport {max-width:100%}
 #vlCompare .vl-line {margin-bottom:10px}
 #vlTracks {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
-#vlTracks:has([data-track=variant]:not([hidden])) [data-track=original] {grid-column:1/-1}
 #vlBlindSetup {margin-bottom:10px}
 @media(min-width:781px){
-  #vlTracks:has([data-track=focus]:not([hidden])) {grid-template-columns:repeat(6,minmax(0,1fr))}
-  #vlTracks:has([data-track=focus]:not([hidden])) button {grid-column:span 2}
-  #vlTracks:has([data-track=focus]:not([hidden])) [data-track=focus]~button {grid-column:span 3}
+  #vlTracks[data-count="7"] [data-track=original] {grid-column:1/-1}
+  #vlTracks[data-count="8"] {grid-template-columns:repeat(6,minmax(0,1fr))}
+  #vlTracks[data-count="8"] button {grid-column:span 2}
+  #vlTracks[data-count="8"] button:nth-child(-n+2 of :not([hidden])) {grid-column:span 3}
 }
 #vlTracks button,.vl-pair button {background:#202631;border-radius:8px;border:1px solid var(--line-2);color:var(--text);text-align:left;padding:10px;min-width:0}
 #vlTracks button:enabled:hover,.vl-pair button:hover {background:#2a3343}
@@ -97,7 +101,7 @@
   #studioBar .snapshots {width:auto}
   #studioBar .snapshots>span {display:none}
   #vlTracks {grid-template-columns:repeat(2,minmax(0,1fr))}
-  #vlTracks:has([data-track=focus]:not([hidden])) [data-track=original] {grid-column:auto}
+  #vlTracks:is([data-count="7"],[data-count="9"]) [data-track=original] {grid-column:1/-1}
 }
 @media(max-width:440px){
   #studioBar .lab-tools {gap:5px}

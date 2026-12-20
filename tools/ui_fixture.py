@@ -25,6 +25,14 @@ def main(folder):
     server.autostart_enabled = lambda: False
     server.Monitor.list_outputs = lambda self, **kw: self.outputs
     server.Monitor.sync = lambda *args: None
+    # The real personal recordings are never available to this server.
+    from array import array
+    reference = folder / ".voice-reference"
+    reference.mkdir()
+    for key, peak in (("input", .0625), ("approved", .125)):
+        raw = array("f", [0.]) * (48000 * 3)
+        raw.extend(array("f", [peak, -peak] * 80 + [0.] * 80) * 800)
+        (reference / (key + ".f32")).write_bytes(raw.tobytes())
     server.app = server.MicControl()
     server.app.startup()
     server.players = server.player.Player(root, folder, server.log)
