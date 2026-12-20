@@ -18,7 +18,8 @@ public partial class MainWindow : Window
     private readonly bool testMode;
     private readonly SemaphoreSlim flight = new(1,1);
     private readonly DispatcherTimer clock = new(DispatcherPriority.Background);
-    private JsonElement state, live, monitor;
+    private JsonElement state, live, monitor, directHealth;
+    private bool showStats, watchingMic;
     private bool connected, busy, connecting, closing, tray, muted, quitting;
     private string? actionError;
     private DateTime errorUntil;
@@ -34,7 +35,7 @@ public partial class MainWindow : Window
             UpperGap.Height=LowerGap.Height=new GridLength(compact?10:17);
             MicCard.Padding=EqCard.Padding=EngineCard.Padding=compact?new Thickness(17,10,17,11):new Thickness(22,19,22,19);
             HealthCard.Padding=compact?new Thickness(17,9,17,9):new Thickness(22,17,22,16);
-            ToneRow.Margin=HealthRow.Margin=compact?new Thickness(0,6,0,6):new Thickness(0,14,0,13);
+            DirectStats.Margin=ToneRow.Margin=HealthRow.Margin=compact?new Thickness(0,6,0,6):new Thickness(0,14,0,13);
             Response.MinHeight=compact?147:186;
         };
         Trace.ToolTip="Last 30 seconds. Mint shows local delay (0–100 ms). Blue shows the audio thread (0–100% of one core).";
@@ -92,7 +93,7 @@ public partial class MainWindow : Window
             "This stops the virtual cable feed, monitoring and Mic Control." :
             "This stops the virtual cable feed and monitoring. Saved Windows processing stays active. To remove it too, use Disconnect and quit in the tray.";
         if(state.Flag("dirty")) notice+=" Unapplied Studio changes will be lost.";
-        if(MessageBox.Show(this,notice+"\\n\\nQuit Mic Control?","Mic Control",MessageBoxButton.YesNo,
+        if(MessageBox.Show(this,notice+"\n\nQuit Mic Control?","Mic Control",MessageBoxButton.YesNo,
             MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes || closing) return;
         busy=true;clock.Stop();DisableActions();
         await flight.WaitAsync();
@@ -180,6 +181,7 @@ public partial class MainWindow : Window
             if(closing) return;
             if(!fresh.Has("current") || !fresh.Has("live")) throw new InvalidOperationException("Incomplete mixer response.");
             state=fresh;
+            directHealth=fresh.Get("directHealth");
             monitor=state.Get("monitor");
             RenderMix();
             live=state.Get("live");
@@ -187,14 +189,16 @@ public partial class MainWindow : Window
         else
         {
             var latest=ping.Get("live");
+            var health=ping.Get("directHealth");
             // A stopped engine can go hours without a change. Do not redraw
             // when a heartbeat only confirms the same state, or while a hidden
             // dashboard is not presenting the live meters.
-            if(!busy && tray==ping.Flag("tray") && actionError==null && !monitor.Flag("on") && !ping.Get("monitor").Flag("on") &&
+            if(!busy && JsonElement.DeepEquals(directHealth,health) && tray==ping.Flag("tray") && actionError==null && !monitor.Flag("on") && !ping.Get("monitor").Flag("on") &&
                 ((!latest.Flag("active") && JsonElement.DeepEquals(live,latest))
                  || ((WindowState==WindowState.Minimized || Editor.IsVisible) && !testMode)))
                 return;
             live=latest;
+            directHealth=health;
             monitor=ping.Get("monitor");
         }
         connected=true; tray=ping.Flag("tray");
@@ -252,7 +256,7 @@ public partial class MainWindow : Window
         await Command("live/game",new {action=live.Get("game").Flag("active")?"finish":"begin"});
 
     private void DisableActions() =>
-        Quit.IsEnabled=Listen.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
+        CompareTake.IsEnabled=CheckMic.IsEnabled=DirectStatsButton.IsEnabled=Quit.IsEnabled=Listen.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
 
     private void Offline(Exception ex)
     {
@@ -264,7 +268,9 @@ public partial class MainWindow : Window
         Response.Configure(default); Trace.Set(default); Levels.Set(0);
         MixName.Text="Engine offline"; InputName.Text="No fresh microphone or cable status";
         ListenText.Text="Monitor"; Listen.Foreground=Brushes.White; EqTitle.Text="Voice EQ";
-        ShowRoute(false); SessionTitle.Text="Voice settings";
+        showStats=watchingMic=false;
+        DirectStats.Visibility=MicLevel.Visibility=Visibility.Collapsed; MicLevel.Set(0);
+        ShowRoute(false); ToneRow.Visibility=Visibility.Visible; SessionTitle.Text="Voice settings";
         MicStatus.Text="Offline"; MicStatus.Foreground=MicDot.Fill=Paint.Warm;
         WindowsInput.Text="Unavailable"; Adapter.Text=MonitorInfo.Text=""; Phones.Text="No status";
         LowCut.Text=Bass.Text=Mids.Text=Presence.Text=Ratio.Text="-";
@@ -339,9 +345,71 @@ public partial class MainWindow : Window
 
     private void ShowRoute(bool cable)
     {
-        MicCard.Visibility=ToneRow.Visibility=cable?Visibility.Collapsed:Visibility.Visible;
+        DirectStatsButton.Visibility=MicCard.Visibility=cable?Visibility.Collapsed:Visibility.Visible;
+        CompareTake.Visibility=!cable && state.Flag("voiceReference")?Visibility.Visible:Visibility.Collapsed;
+        if(cable) ToneRow.Visibility=DirectStats.Visibility=MicLevel.Visibility=Visibility.Collapsed;
         EngineCard.Visibility=HealthRow.Visibility=DiagnosticsLink.Visibility=EqEdit.Visibility=
             cable?Visibility.Visible:Visibility.Collapsed;
+    }
+
+    private void Signal_Click(object sender,RoutedEventArgs e)
+    {
+        if(!connected || busy || live.Flag("active")) return;
+        showStats=!showStats;
+        RenderLive();
+    }
+
+    private string DirectReadout(bool apo,bool listening,bool hearing,bool measuring)
+    {
+        bool watching=listening && monitor.Str("source")=="mic";
+        if(watching!=watchingMic) showStats=watchingMic=watching;
+        bool direct=!live.Flag("active") && !state.Get("apo").Flag("detached");
+        DirectStatsButton.IsEnabled=direct;
+        CompareTake.IsEnabled=CheckMic.IsEnabled=direct && apo && !measuring && !listening && !muted;
+        if(!direct) showStats=false;
+        if(live.Flag("active")) return "";
+        ToneRow.Visibility=showStats?Visibility.Collapsed:Visibility.Visible;
+        DirectStats.Visibility=showStats?Visibility.Visible:Visibility.Collapsed;
+        SessionTitle.Text=showStats?"Signal health":"Voice settings";
+        DirectStatsButton.Content=showStats?"Voice settings":"Signal health";
+        if(!direct) { MicLevel.Visibility=Visibility.Collapsed; return ""; }
+        var s=monitor.Get("status");
+        bool fresh=watching && hearing && apo && monitor.Flag("fresh") && monitor.Number("ageMs",9999)<2200 &&
+            s.Number("capturedFrames")>0 && s.Number("captureAgeMs",9999)<250 && s.Has("inputPeak");
+        double peak=fresh?s.Number("inputPeak"):0;
+        MicLevel.Set(peak);
+        MicLevel.Visibility=watching?Visibility.Visible:Visibility.Collapsed;
+        DirectPeak.Text=!fresh?"-":peak<0.000001?"Silent":$"{20*Math.Log10(peak):0.0} dBFS";
+        DirectPeak.Foreground=!fresh?Paint.Label:peak>=1?Paint.Red:Paint.Mint;
+        DirectDelay.Text=apo && state.Has("latency")?$"{state.Number("latency"):0.#} ms":"-";
+        DirectClips.Text=fresh && s.Has("inputClippedFrames")?$"{s.Number("inputClippedFrames"):N0}":"-";
+        DirectClips.Foreground=fresh && s.Number("inputClippedFrames")>0?Paint.Red:Brushes.White;
+        DirectGaps.Text=fresh && s.Has("micGlitches")?$"{s.Number("micGlitches"):N0}":"-";
+        DirectGaps.Foreground=fresh && s.Number("micGlitches")>0?Paint.Warm:Brushes.White;
+        DirectRestarts.Text=directHealth.Has("recoveries")?$"{directHealth.Number("recoveries"):N0}":"-";
+        var last=directHealth.Has("lastRecoveryMs")?$"   Last recovery {directHealth.Number("lastRecoveryMs")/1000:0.0} s":"";
+        DirectRecoveryInfo.ToolTip=$"Windows mic interruptions since startup: {directHealth.Number("interruptions"):N0}.{last}";
+        string route=directHealth.Str("status");
+        if(route is "disconnected" or "recovering")
+        {
+            MicStatus.Text=route=="disconnected"?"Offline":"Reconnecting";
+            MicDot.Fill=MicStatus.Foreground=Paint.Warm;
+            return directHealth.Str("lastReason","Waiting for the selected Windows microphone.");
+        }
+        if(watching && !fresh)
+        {
+            MonitorInfo.Text="Waiting for microphone data";
+            MonitorInfo.Foreground=Paint.Warm;
+            return "Waiting for a fresh report from the selected microphone.";
+        }
+        if(!showStats || !apo || muted || measuring) return "";
+        if(!watching) return "Start Monitor mic for live levels and gaps, or use Check mic for a six-second recording.";
+        MonitorInfo.Text=$"{s.Number("latencyMs"):0.#} ms monitor delay   /   {s.Number("underruns"):N0} underruns";
+        if(s.Number("inputClippedFrames")>0) return "Input clipping detected during monitoring. Lower the interface gain if it continues.";
+        if(s.Number("invalidFrames")>0 || s.Number("micGlitches")>0 || s.Number("repeatedPackets")>0)
+            return $"Input events this session   /   {s.Number("micMissingMs"):0.#} ms missing   /   {s.Number("repeatedPackets"):N0} possible repeats   /   {s.Number("invalidFrames"):N0} invalid frames";
+        if(s.Number("underruns")>0 || s.Flag("rebuffering")) return "The headphone buffer ran short. Check output timing in Device settings.";
+        return "Levels are measured on the Windows input before headphone volume. Effects delay excludes hardware and Discord.";
     }
 
     private void RenderLive()
@@ -423,9 +491,10 @@ public partial class MainWindow : Window
         Game.IsEnabled=checking || ready;
         Game.Content=checking?"Finish game check   "+Elapsed(game.Number("seconds")):"Start game check";
         var sample=active?status:default;
-        SessionTitle.Text=!active?"Voice settings":checking?"Game check   ·   "+Elapsed(game.Number("seconds")):
+        if(active) SessionTitle.Text=checking?"Game check   ·   "+Elapsed(game.Number("seconds")):
             "Session health";
         Counters(checking?game:sample);
+        string directHint=DirectReadout(apo,listening,hearing,measuring);
         if(DateTime.UtcNow>=errorUntil) actionError=null;
         string warning=actionError ?? (monitorError.Length>0?monitorError:error);
         string listeningHint=source switch {
@@ -436,7 +505,7 @@ public partial class MainWindow : Window
         if(listening && hearing && source=="preview" && (monitor.Get("status").Flag("muted") || muted))
             listeningHint="The saved mix is muted. Stop monitoring, choose Connect mic and unmute when ready.";
         if(listening && monitorError.Length==0 && hearing && state.Get("monitor").Number("volume",1)==0)
-            listeningHint="Monitor volume is zero. Raise it in Settings to hear the mix.";
+            warning="Monitor volume is zero. Raise it in Settings to hear the mix.";
         if(warning.Length==0 && active)
         {
             var alert=pulse.Get("alert");
@@ -451,6 +520,7 @@ public partial class MainWindow : Window
         string hint=warning.Length>0?warning:
             editing && live.Flag("protected")?"Protected mode is holding the applied sound. Review changes in Studio.":
             editing?"Finish the current measurement or apply or revert Studio edits first.":
+            directHint.Length>0?directHint:
             listening?listeningHint:
             active && completed?$"Last game   ·   {Elapsed(game.Number("seconds"))}   ·   {game.Number("dropouts")} dropouts   ·   {game.Number("interruptions")} interruptions   ·   {game.Number("overBudget")} slow blocks":
             !active && live.Get("check").Flag("busy")?"An offline performance check is running. Open Diagnostics for progress.":

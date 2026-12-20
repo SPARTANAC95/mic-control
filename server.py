@@ -279,6 +279,37 @@ def boot_time():
     return time.time() - tick() / 1000
 
 
+def audio_service_pid():
+    """Read the Windows Audio service identity, even if registry devices never changed.
+    None means unobservable, 0 means known to be unavailable. Never control a service.
+    """
+    if APO_CONFIG_OVERRIDE or STATE_FILE.parent != APP_DIR or PORT != 47820:
+        return None
+    try:
+        svc = ctypes.WinDLL("advapi32")
+        handle, dword = ctypes.c_void_p, ctypes.c_uint32
+        svc.OpenSCManagerW.restype = svc.OpenServiceW.restype = handle
+        manager = svc.OpenSCManagerW(None, None, 1)  # SC_MANAGER_CONNECT
+        if not manager:
+            return None
+        try:
+            audio = svc.OpenServiceW(handle(manager), "Audiosrv", 4)  # SERVICE_QUERY_STATUS
+            if not audio:
+                return None
+            try:
+                # SERVICE_STATUS_PROCESS, all nine fields are DWORDs.
+                status, needed = (dword * 9)(), dword()
+                if svc.QueryServiceStatusEx(handle(audio), 0, status, ctypes.sizeof(status), ctypes.byref(needed)):
+                    return (status[7] or None) if status[1] == 4 else 0  # SERVICE_RUNNING
+            finally:
+                svc.CloseServiceHandle(handle(audio))
+        finally:
+            svc.CloseServiceHandle(handle(manager))
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
 def apo_paths():
     try:
         with winreg.OpenKey(HKLM, APO_KEY) as k:
@@ -538,13 +569,24 @@ class Monitor:
             if self.on and not MONITOR_EXE.exists():
                 self.error = "The monitor program is missing (monitor\\bin\\MicMonitor.exe)."
             elif self.on and not capture_guid:
-                self.error = "Choose a connected microphone in Settings."
+                self.error = "Monitoring paused. Waiting for the selected microphone and Windows processing."
             elif self.on and not want:
                 self.error = "Monitoring paused. Reconnect the selected output or choose another one."
             if not want:
                 self.running_for = None
             elif time.monotonic() >= self.retry_at:
                 self._start(want)
+
+    def reset_direct(self):
+        """Discard an obsolete driver stream during a direct device or service change."""
+        with self.lock:
+            if self.source != "mic" or not self.on:
+                return
+            if self.proc is not None:
+                self._stop(force=True)
+            self.running_for = None
+            self.failures, self.retry_at, self.error = 0, 0, None
+            self._recovering = True
 
     def _failed(self, reason):
         self._recovering = True
@@ -588,6 +630,7 @@ class Monitor:
                 elif (type(msg.get("latencyMs")) in (float, int) and msg["latencyMs"] >= 0
                       and all(not isinstance(v, float) or math.isfinite(v) for v in msg.values())):
                     self.status = msg
+                    self.error = None
                     self.last_status_at = time.monotonic()
                     if self._recovering:
                         self.recoveries += 1
@@ -639,18 +682,27 @@ class Monitor:
         worker = self.preview
         if worker is not None:
             s = worker.status
+            age = time.monotonic() - worker.last
             running = bool(worker.serial and not worker.done.is_set() and not s.get("ended")
-                           and time.monotonic() - worker.last < 1 and s.get("cableFrames"))
+                           and 0 <= age < 1 and s.get("cableFrames"))
             pending = worker.serial != worker.desired[0]
             stats = {"mode": "shared", "latencyMs": live_engine.path_delay(s),
                      "underruns": s.get("underruns", 0), "outputPeriodMs": s.get("outputPeriodMs", 0),
                      "muted": s.get("muted", False)} if running else {}
             return {"on": True, "source": "preview", "running": running, "status": stats,
+                    "fresh": running, "ageMs": round(age * 1000) if worker.serial and age >= 0 else None,
                     "pending": pending, "error": None, "retryInMs": 0,
                     "failures": 0, "recoveries": 0}
-        proc = self.proc
-        running = proc is not None and proc.poll() is None
-        return {"on": self.on, "source": self.source, "running": running, "status": self.status if running else {},
+        proc, last, status = self.proc, self.last_status_at, self.status
+        alive = self.on and proc is not None and proc.poll() is None and proc is self.proc
+        age = time.monotonic() - last if alive and last is not None else None
+        fresh = age is not None and 0 <= age < self.STATUS_TIMEOUT and not self.error
+        # A helper can be alive while opening a device or hung in a driver call.
+        # Never show a frozen peak or old latency as a current measurement.
+        visible = alive and not self.error and (age is None or fresh)
+        return {"on": self.on, "source": self.source, "running": fresh, "status": status if visible else {},
+                "fresh": fresh, "ageMs": round(age * 1000) if age is not None and age >= 0 else None,
+                "pending": alive and not fresh and not self.error,
                 "retryInMs": max(0, round((self.retry_at - time.monotonic()) * 1000)) if self.on and self.retry_at else 0,
                 "failures": self.failures, "recoveries": self.recoveries,
                 "error": self.error if self.on else self.stopped_reason}
@@ -1008,29 +1060,110 @@ class MicControl:
         self.update_problem = None  # why updated code on disk was not switched to (shown in the window)
         self.quit_requested = False
         self.engine_version = current_engine_version()
+        self._other_inputs = set()
+        self._service_pid = None
+        self._service_probe = 0
+        self._direct_lost_at = None
+        self._direct = dict(status="setup", interruptions=0, recoveries=0, lastReason="", lastRecoveryMs=None)
         self.refresh_devices()
 
     # ----- devices -------------------------------------------------------
-    def poll_devices(self, now, changed):
+    def publish_direct(self, reason=""):
+        """Publish immutable snapshots under the settings lock. Counts describe route loss,
+        not audio glitches. Deliberate stops never start or finish an outage timer.
+        """
+        dev = self.device()
+        if self.live.active:
+            status = "cable"
+        elif self.detached:
+            status = "detached"
+        elif reason or self._service_pid == 0:
+            status, reason = "recovering", reason or "Waiting for Windows Audio."
+        elif not dev:
+            status, reason = "disconnected", "Waiting for the selected microphone."
+        elif not self.config_dir or not dev["apo"] or (self._environment and self._environment[0]):
+            status, reason = "setup", "Check microphone setup in Windows."
+        elif not self.mic_connected():
+            status, reason = "recovering", "Reconnecting microphone effects."
+        else:
+            status = "healthy"
+        old = self._direct
+        if status == old["status"] and (not reason or reason == old["lastReason"]):
+            return
+        new = dict(old, status=status)
+        if status in ("detached", "cable"):
+            self._direct_lost_at = None
+            self._service_pid, self._service_probe = None, 0
+        elif status == "healthy":
+            if self._direct_lost_at is not None:
+                new["recoveries"] += 1
+                new["lastRecoveryMs"] = max(0, round((time.monotonic() - self._direct_lost_at) * 1000))
+                self._direct_lost_at = None
+        else:
+            new["lastReason"] = reason
+            if old["status"] == "healthy":
+                new["interruptions"] += 1
+                self._direct_lost_at = time.monotonic()
+        self._direct = new
+        self._generation += 1
+
+    def poll_devices(self, now, changed, *, resumed=False):
         """A hotplug wakes the next watchdog tick. Recheck periodically even if Windows misses one."""
         active = self.last_window is not None and now - self.last_window < 12
-        waiting = ((not self.detached and self.device_id and not self.device())
+        direct = not self.detached and not self.live.active
+        monitoring = getattr(self.monitor, "on", False)
+        service_changed = False
+        if direct and (resumed or now >= self._service_probe or now < self._service_probe - 5):
+            pid = audio_service_pid()
+            previous_pid = self._service_pid
+            self._service_probe = now + (1 if pid == 0 or monitoring or self._service_pid == 0 else 5)
+            if pid is not None:
+                self._service_pid = pid
+                service_changed = pid != previous_pid and (previous_pid is not None or pid == 0)
+                if service_changed:
+                    self.publish_direct("Windows Audio restarted." if pid else "Waiting for Windows Audio.")
+        if direct and self._service_pid == 0:
+            if monitoring:
+                self.monitor.sync(None)
+            self.check_voice()
+            if self.level_hold:
+                self.bypass, self.level_hold = self.level_hold[1], None
+                self.write_mic(now=True)
+            return
+        waiting = ((direct and self.device_id and not self.device())
                    or (self.live.active and not self.live.worker))
-        interval = 2 if waiting else 3 if active and changed is None else 15
+        interval = 2 if waiting or monitoring else 3 if active and changed is None else 15
+        if service_changed or resumed:
+            changed = True
+            if direct:
+                # Temporary bypass must not outlive a capture or auto-level session.
+                self.release_voice(write=False)
+                if self.level_hold:
+                    self.bypass, self.level_hold = self.level_hold[1], None
+                self.write_mic(now=True)
+                # An audio service restart and a late USB device form one outage.
+                # Confirm recovery only after re-enumerating the selected endpoint.
+                self.heal(publish=False)
+                if monitoring and (service_changed or not self.monitor.activity()["fresh"]):
+                    self.monitor.reset_direct()
         if not changed and 0 <= now - self._last_scan < interval:
             return
-        previous = self.outputs
+        previous, old_input = self.outputs, self.device()
         self.refresh_devices()
         # Even a tray-only session needs fresh mic status on unplug, replug or APO changes.
         self._environment = self.connection_state()
-        if active or getattr(self.monitor, "on", False):
+        self.publish_direct()
+        if active or monitoring:
             # The native helper also reports the Windows default and chat roles. Check those
             # occasionally even when the list itself is stable, and immediately on replug.
             max_age = 3 if changed else 10
-            self.monitor.list_outputs(max_age=0 if self.outputs != previous else max_age)
+            self.monitor.list_outputs(max_age=0 if self.outputs != previous or service_changed or resumed else max_age)
+        if direct and monitoring and old_input == self.device() and (service_changed or resumed or not self.mic_connected()):
+            self.monitor.sync(self.device_id if self.mic_connected() else None)
 
     def refresh_devices(self):
-        old_route = self.device_id if self.device() else None
+        old = self.device()
+        old_route = self.device_id if old else None
         devices, outputs = capture_devices(), playback_devices()
         self._last_scan = time.monotonic()
         if devices != self.devices or outputs != self.outputs:
@@ -1043,15 +1176,26 @@ class MicControl:
             # Windows gives a mic a new id when its driver is reinstalled or it moves to another USB port. The
             # saved one is gone but exactly one connected mic has its name: that is the same mic, follow it.
             same = [d for d in self.devices if (d["name"], d["adapter"]) == (self.device_info["name"], self.device_info["adapter"])]
-            if len(same) == 1:
+            if len(same) > 1:
+                self._other_inputs.update(d["id"] for d in same)
+            if len(same) == 1 and same[0]["id"] not in self._other_inputs:
                 self.device_id = same[0]["id"]
                 log(f"the saved microphone has a new Windows id; following it ({same[0]['name']}, {same[0]['adapter']})")
+        dev = self.device()
+        if dev:
+            # A simultaneously visible twin cannot become our microphone after
+            # unplugging the selected one, even when it now has the only matching name.
+            self._other_inputs.update(d["id"] for d in self.devices if d["id"] != self.device_id
+                                      and (d["name"], d["adapter"]) == (dev["name"], dev["adapter"]))
         self.config_device()
         if self.live.active:
             self.live.check_route(self)
-        if self.voice_hold and self.device() != self.voice_hold.device:
+        if self.voice_hold and dev != self.voice_hold.device:
             # Unplug, endpoint reassignment, APO removal or format change invalidates this take.
             self.release_voice()
+        if self.level_hold and old != dev:
+            self.bypass, self.level_hold = self.level_hold[1], None
+            self.write_mic(now=True)
         if self.device_info != previous:
             # A first plug-in or a renamed endpoint also changes the Device: selector in mic.txt.
             # At cold start, leave the first write to adopt_existing() / startup().
@@ -1060,10 +1204,12 @@ class MicControl:
             if self.last_text is not None or previous:
                 self._save_recovery()
         route = self.device_id if self.device() else None
-        if old_route != route and getattr(self.monitor, "on", False):
-            # Stop a vanished route even if the helper still has an open stream.
-            # A replug can reuse the GUID, so do not inherit its old retry delay.
-            self.monitor.sync(route)
+        if old != dev and getattr(self.monitor, "on", False) and self.monitor.source == "mic":
+            # Same GUID with different format or effect registration requires a fresh stream.
+            self._environment = self.connection_state()
+            if old_route == route and old and (old["channels"], old["rate"]) != (dev["channels"], dev["rate"]):
+                self.monitor.reset_direct()
+            self.monitor.sync(route if self.mic_connected() else None)
 
     def device(self):
         return next((d for d in self.devices if d["id"] == self.device_id), None)
@@ -1637,7 +1783,7 @@ class MicControl:
             self.flush_timer = None
             self.write_mic(now=True)  # renders whatever is current by now: the latest change wins
 
-    def heal(self):
+    def heal(self, *, publish=True):
         """Fix what other programs break: Peace or the Equalizer APO editor rewriting config.txt,
         a plugin file deleted, mic.txt removed. Runs every few seconds; cheap when all is fine."""
         if self._pending_recovery_save:
@@ -1646,16 +1792,24 @@ class MicControl:
             return
         try:
             needs_hook = not self.is_hooked()
-            if self.voice_hold and (needs_hook or not self.config_matches(self.mic_file, self.last_text)):
+            if needs_hook or not self.config_matches(self.mic_file, self.last_text):
+                if self._direct["status"] == "healthy":
+                    self.publish_direct("Restoring microphone configuration.")
                 self.release_voice()
             if not self.plugins_ok():
                 log("plugins missing, reinstalling")
                 self.install_plugins()
-                self.last_text = None
+                # Restart the inserts once a missing file is actually back. While
+                # a driver still holds it, only write if the fallback mix changed.
+                if self.plugins_ok():
+                    self.last_text = None
+                else:
+                    self.write_mic(now=True)
             if not self.sound_plugins_ok():
                 log("sound mode plugins missing, reinstalling")
                 self.install_sound_plugins()
-                self.last_sound_text = None
+                if self.sound_plugins_ok():
+                    self.last_sound_text = None
             if not self.config_matches(self.sound_file, self.last_sound_text):
                 self.last_sound_text = None
             if self.last_sound_text is None or self.sound_error:
@@ -1672,6 +1826,8 @@ class MicControl:
         except OSError as e:
             self.config_error = f"Couldn't repair Equalizer APO's config: {e}"
             log(self.config_error)
+        if publish:
+            self.publish_direct()
 
     def save(self):
         data = {"applied": self.applied, "presets": self.presets, "guitarPresets": self.guitar_presets,
@@ -1778,6 +1934,7 @@ class MicControl:
             self.write_sound()
             self.save()  # stores migrated settings in the current format
             self._environment = self.connection_state()
+            self.publish_direct()
 
     def finalize(self):
         """Drop any preview that was never applied."""
@@ -1821,7 +1978,7 @@ class MicControl:
     def mic_connected(self):
         """Cached prerequisites for a live mute. Bypass and missing effects do not disable routing."""
         dev = self.device()
-        if self.detached or not dev or not dev["apo"] or not self._environment:
+        if self.detached or self._service_pid == 0 or not dev or not dev["apo"] or not self._environment:
             return False
         restart, _, _, hooked, *_ = self._environment
         return bool(hooked and not restart and self.last_text and self._live_mixer is not None
@@ -1858,6 +2015,7 @@ class MicControl:
             self.last_player = self.last_ping
         return {"ok": True, "quitting": self.quit_requested, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
                 **self.mixer_status(), "live": self.live.public(self), "detached": self.detached, "tray": tray.alive(),
+                "directHealth": self._direct.copy(),
                 "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
                 "soundMode": self.sound, "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
@@ -1876,6 +2034,7 @@ class MicControl:
             self.monitor.list_outputs()
         dev = self.device()
         self._environment = self.connection_state()
+        self.publish_direct()
         restart_needed, output_restarts, autostart, hooked, plugins, sound_plugins, tray_problem = self._environment
         presets = [{"name": n, "builtin": True, "settings": s} for n, s in self.builtin.items()]
         presets += [{"name": n, "builtin": False, "settings": s} for n, s in sorted(self.presets.items())]
@@ -1887,6 +2046,7 @@ class MicControl:
                             "channels": o["channels"], "restartNeeded": restart})
         return {
             "revision": self.revision(),
+            "directHealth": self._direct.copy(),
             "live": self.live.public(self),
             "engine": self.engine_version,
             "notice": self.notice,
@@ -2124,7 +2284,8 @@ class MicControl:
                         self.device_id, self.device_info = previous
                         self.write_mic(now=True)
                         raise
-                    self.monitor.sync(self.device_id)
+                    self._environment = self.connection_state()
+                    self.monitor.sync(self.device_id if self.mic_connected() else None)
                 else:
                     raise ValueError("That microphone is no longer connected. Choose another input.")
             elif path == "/api/monitor":
@@ -2141,8 +2302,9 @@ class MicControl:
                     raise ValueError("Stop Monitor before changing the source.")
                 if m.on and m.source != "mic" and body.get("output", m.output) != m.output:
                     raise ValueError("Stop Monitor before changing headphones.")
-                if body.get("on") and not m.on and body.get("source", "mic") != "mic":
+                if body.get("on") and not m.on:
                     self.refresh_devices()
+                    self._environment = self.connection_state()
                 if body.get("on") and self.release_voice() and self.mic_error:
                     raise ValueError(self.mic_error)
                 # The watchdog can also call sync(). Keep the old live route until the save succeeds.
@@ -2168,7 +2330,7 @@ class MicControl:
                     self.sync_listening()
                 if m.volume != previous["volume"]:
                     m.set_volume(m.volume)
-                m.sync(self.device_id if self.device() else None)
+                m.sync(self.device_id if self.mic_connected() else None)
                 return {"monitor": m.public()}
             elif path in ("/api/presets/save", "/api/presets/delete", "/api/presets/rename"):
                 guitar = body.get("kind") == "guitar"
@@ -2752,12 +2914,15 @@ def watchdog(signals=()):
     last_tick, ticks, problems = time.monotonic(), 0, 0
     crashes = []
     updates = UpdateWatch(app.engine_version)
+    resume_pending = False
     while True:
         time.sleep(1)
         now = time.monotonic()
         ticks += 1
-        if now - last_tick > 10 and app.last_ping:
-            app.last_ping = now  # the PC slept: give the window time to wake up and ping again
+        if now - last_tick > 10:
+            resume_pending = True  # carry wake events across a busy settings lock
+            if app.last_ping:
+                app.last_ping = now  # give the window time to wake up and ping again
         last_tick = now
         if app.quit_requested:  # first, and outside everything that could fail: Quit always quits
             signal_desktop("Quit")
@@ -2773,8 +2938,8 @@ def watchdog(signals=()):
             silent = app.last_ping and now - app.last_ping > 180 and not background
             # Keep the regular Windows monitor responsive even if settings are
             # busy. Cable and preview routes need both session and endpoint checks.
-            if getattr(app.monitor, "source", "mic") == "mic":
-                app.monitor.sync(app.device_id if app.device_id and app.device() else None)
+            if not resume_pending and getattr(app.monitor, "source", "mic") == "mic":
+                app.monitor.sync(app.device_id if app.device_id and app.mic_connected() else None)
             closed = not background and app.window_closed(now)
             # reading the Windows crash log can take a moment: do it before taking the settings lock
             if not crashes and ticks % CRASH_CHECK_EVERY == 0:
@@ -2788,7 +2953,8 @@ def watchdog(signals=()):
                         crashes = []
                     events = [signal.changed() for signal in signals]
                     changed = True if any(events) else None if not events or None in events else False
-                    app.poll_devices(now, changed)
+                    app.poll_devices(now, changed, resumed=resume_pending)
+                    resume_pending = False
                     app.live.tick(app)
                     if getattr(app.monitor, "source", "mic") != "mic":
                         app.sync_listening()
@@ -2797,6 +2963,7 @@ def watchdog(signals=()):
                     if ticks % 5 == 0:
                         app.heal()
                     app.check_hold()
+                    app.publish_direct()
                     version = current_engine_version()
                     candidate = updates.ready(version, time.monotonic())
                     restart = not app.live.active and not app.live.checks.busy and (app.restart_requested or bool(

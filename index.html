@@ -526,6 +526,7 @@
           <div class="homePanel shortcuts">
             <h2>Quick access</h2>
             <button data-tool="voiceLabBtn"><i data-badge="lab"></i>Voice Lab<span data-glyph="open"></span></button>
+            <button id="directCompare"><i data-badge="lab"></i>Compare A/B<span data-glyph="open"></span></button>
             <button data-tool="voiceCheckBtn"><i data-badge="check"></i>Voice check<span data-glyph="open"></span></button>
             <button data-tool="liveBtn"><i data-badge="engine"></i>Advanced audio<span data-glyph="open"></span></button>
             <button id="deskDevice"><i data-badge="settings"></i>Audio devices<span data-glyph="open"></span></button>
@@ -1140,6 +1141,7 @@ function buildMic() {
   switchFor($('[data-switch="lowcut.on"]'), 'lowcut.on');
   slider($('#lowcutCtl'), { path: 'lowcut.freq', min: 20, max: 300, log: true, fmt: fmtHz, label: 'Cut below', def: 80 });
   switchFor($('[data-switch="gate.on"]'), 'gate.on');
+  $('#directCompare').onclick = () => {go('mic'); VoiceLab.openSavedAB();};
   $('#directGate').onclick = () => action(async () => {
     const on = !state.apo.smartGate;
     takeState(await api('/api/direct-gate', {on}));
@@ -1918,6 +1920,7 @@ function renderStatus() {
   $('#stDevice').title = dev ? `${dev.name} (${dev.adapter})` : 'No microphone connected';
   $('#stDevice span').textContent = dev ? `${dev.adapter.replace(' USB Audio', '')} · ${dev.name}` : 'No mic';
   const connected = micConnected();
+  $('#directCompare').hidden = !state.voiceReference || native || a.detached;
   const directGate = $('#directGate');
   $('#directGateRow').hidden = native || a.detached || typeof a.smartGate !== 'boolean' ||
     !cur.gate.on || !cur.denoise.on || cur.denoise.model !== 'df3';
@@ -2211,6 +2214,11 @@ async function openStream(request) {
     'The selected microphone is unavailable in the browser. Check Settings and reconnect it.');
   const opened = await media.getUserMedia({ audio: { deviceId: { exact: input.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 } } });
   if (request !== micRequest || dev.id !== state.deviceId) { opened.getTracks().forEach(t => t.stop()); return false; }
+  const actual = opened.getAudioTracks()[0]?.getSettings?.().deviceId;
+  if (actual && actual !== input.deviceId) {
+    opened.getTracks().forEach(t => t.stop());
+    throw Error('Windows opened a different microphone. Check Audio devices.');
+  }
   stream = opened;
   ctx = ctx || new AudioContext({ latencyHint: 'interactive' });
   await ctx.resume();
@@ -2307,7 +2315,11 @@ async function monitorApi(body) {
 }
 function renderMonitor() {
   const m = state?.monitor; if (!m) return;
-  const st = m.status || {}, live = m.on && m.running && Number.isFinite(st.latencyMs);
+  $('#directCompare').disabled = !micConnected() || !!m.on || bypass || !!state.voiceMeasuring || !!cur?.mute;
+  const st = m.status || {}, live = m.on && m.running && m.fresh !== false && !m.error && Number.isFinite(st.latencyMs);
+  const health=state.directHealth;
+  const currentInput=live && m.source==='mic' && m.ageMs!=null && m.ageMs<2200 && st.capturedFrames>0 &&
+    st.captureAgeMs!=null && st.captureAgeMs<250 && Number.isFinite(st.inputPeak);
   const source = m.on ? (m.source || monitorSource()) : monitorSource();
   const label = {preview:'Preview mix', cable:'Monitor cable', mic:'Monitor mic'}[source];
   const note = {
@@ -2345,7 +2357,12 @@ function renderMonitor() {
     shared: 'Goes through the Windows mixer, so other apps keep playing on this output. About 10 ms more delay.',
   }[m.mode];
   const k = (a, b) => `<span>${a}</span><div>${b}</div>`;
-  $('#monInfo').innerHTML = k('Source', note) + (m.error ? k('Status', '<b style="color:var(--red)">'+esc(m.error)+'</b>')
+  $('#monInfo').innerHTML = k('Source', note)
+    + (health && source==='mic' ? k('Windows input',Number(health.interruptions)+' interruptions, '+Number(health.recoveries)+' reconnections since app start') : '')
+    + (source==='mic' && live && st.capturedFrames!=null ? k('Mic peak', currentInput ?
+      (st.inputPeak>0 ? toDb(st.inputPeak).toFixed(1)+' dBFS before monitor volume':'Silent') : 'Waiting for new samples')
+      + k('Possible repeats',String(Number(st.repeatedPackets||0))) : '')
+    + (m.error ? k('Status', '<b style="color:var(--red)">'+esc(m.error)+'</b>')
     : !m.on ? k('Status', 'Off. Click '+label+' in the bottom bar.')
     : !live ? k('Status', 'Waiting for headphone audio.')
     : k('Estimated delay', '<b>'+Math.round(total)+' ms</b> before device and wireless delay')
@@ -2839,6 +2856,7 @@ async function ping() {
       }
     }
     misses = 0; $('#offline').hidden = true;
+    if (atStart === state && r.directHealth) state.directHealth = r.directHealth;
     if (atStart === state && !actionBusy && priorMonitor === monitorChange && state?.monitor && r.monitor &&
         (state.monitor.on || r.monitor.on || state.monitor.error !== r.monitor.error)) {
       Object.assign(state.monitor, r.monitor); renderMonitor();
@@ -2892,7 +2910,9 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
       new MutationObserver(syncTab).observe(document.body, {childList:true});
       desktop.addEventListener('message', ({data})=>{
         if (data === 'overview') {
-          if (recorder || micOpening || stream || !player.paused || actionBusy || previewTimer || previewPending || capturingHotkey) {
+          if ($('.voice-lab')) $('#vlClose')?.click();
+          if ($('.voice-check')) $('[data-vc=close]')?.click();
+          if ($('.modal') || recorder || micOpening || stream || !player.paused || actionBusy || previewTimer || previewPending || capturingHotkey) {
             toast('Finish the current recording, playback or edit first.'); syncTab(); return;
           }
           desktop.postMessage('overview');
@@ -2904,6 +2924,8 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
         }
         if (data === 'lab') { go('mic'); VoiceLab.open(); }
         if (data === 'diagnostics') LiveEngine.open();
+        if (data === 'compare') { go('mic'); VoiceLab.openSavedAB(); }
+        if (data === 'check') { go('mic'); $('#voiceCheckBtn').click(); }
         if (data === 'mic' || data === 'settings') go(data);
         syncTab();
       });

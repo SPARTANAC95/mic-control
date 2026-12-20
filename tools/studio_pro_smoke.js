@@ -9,6 +9,8 @@ async page => {
       async getUserMedia() {
         ++synth.requests;
         const c = new AudioContext(), osc=c.createOscillator(), mix=c.createGain(), dest=c.createMediaStreamDestination();
+        const track=dest.stream.getAudioTracks()[0], format=track.getSettings();
+        track.getSettings=()=>({...format,deviceId:"tone"});
         synth.contexts.push(c); synth.tracks.push(...dest.stream.getTracks());
         osc.frequency.value=110; mix.gain.value=.21; synth.gain=mix.gain;
         osc.connect(mix); mix.connect(dest); osc.start(); await c.resume();

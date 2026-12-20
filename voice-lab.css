@@ -125,3 +125,28 @@
   .vl-pair select {flex-basis:100%}
   .vl-wave {height:78px}
 }
+
+/* Single-take A/B. Leave playback and both choices in reach on small screens. */
+.vl-quick .vl {width:min(660px,96vw)}
+.vl-quick .vl-grid {display:block}
+.vl-quick aside {display:none}
+.vl-quick .vl-stage {margin-bottom:14px}
+.vl-quick .vl-switch {flex:1 0 220px;gap:4px}
+.vl-quick .vl-switch button {padding:7px 8px;display:flex;align-items:center;justify-content:center;gap:7px}
+.vl-quick .vl-switch button::before {content:attr(aria-keyshortcuts);display:inline-grid;place-items:center;width:19px;height:19px;
+  border-radius:4px;font-weight:600;font-size:11px;background:#0d121c;color:var(--muted)}
+.vl-quick .vl-switch button[aria-pressed=true]::before {background:var(--green);color:#0a241d}
+.vl-quick .vl-switch button[aria-pressed=true] {background:#21413d;color:#e2fff5}
+.vl-quick #vlSection {height:37px;flex-grow:0.8}
+.vl-quick .vl-outputs {display:flex;gap:10px;align-items:center}
+.vl-quick .vl-outputs label {font-size:12px;color:var(--muted)}
+.vl-quick .vl-outputs select {flex:1}
+.vl-quick #vlRevealOutputs {align-self:flex-start;margin-top:8px}
+.vl-quick #vlOutputHelp {color:var(--yellow);margin-bottom:0}
+.vl-quick .vl-outputs .btn {height:32px}
+@media(max-width:500px){
+  .vl-quick .vl-outputs {flex-wrap:wrap}
+  .vl-quick .vl-outputs label {flex-basis:100%}
+  .vl-quick #vlSection,.vl-quick .vl-switch {flex-basis:100%;flex-grow:1}
+  .vl-quick .vl-switch {order:-1}
+}

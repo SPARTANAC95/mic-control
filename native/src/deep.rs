@@ -116,12 +116,29 @@ struct Weights(&'static [f32]);
 fn sigmoid(v: f32) -> f32 {
     1. / (1. + (-v).exp())
 }
+#[inline(always)]
 fn add_scaled(out: &mut [f32], x: f32, w: &[f32]) {
     for (a, b) in out.iter_mut().zip(w) {
         *a += x * b;
     }
 }
 fn linear(out: &mut [f32], x: &[f32], w: &[f32]) {
+    // Dispatch once per matrix, not per row. No FMA or reassociation, so
+    // wider vectors preserve the reference model's order of accumulation.
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx") && out.len() >= 64 {
+        // SAFETY: guarded by the runtime CPU and OS feature probe.
+        return unsafe { linear_wide(out, x, w) };
+    }
+    linear_default(out, x, w)
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn linear_wide(out: &mut [f32], x: &[f32], w: &[f32]) {
+    linear_default(out, x, w)
+}
+#[inline(always)]
+fn linear_default(out: &mut [f32], x: &[f32], w: &[f32]) {
     for (&v, row) in x.iter().zip(w.chunks_exact(out.len())) {
         add_scaled(out, v, row)
     }
@@ -461,6 +478,22 @@ impl Deep {
         for (i, v) in x.iter_mut().enumerate() {
             *v = self.overlap[i] + p.fft[i].r * p.window[i];
             self.overlap[i] = p.fft[i + H].r * p.window[i + H];
+        }
+    }
+}
+
+#[cfg(test)]
+mod kernel_tests {
+    #[test]
+    fn dense_layers_preserve_multiply_and_accumulate_order() {
+        for width in [16, 32, 64, 768] {
+            let mut a = vec![0.037; width];
+            let mut b = a.clone();
+            let x: [f32; 256] = std::array::from_fn(|i| (i as f32 * 0.019).cos());
+            let w = &super::params()[..width * x.len()];
+            super::linear_default(&mut a, &x, w);
+            super::linear(&mut b, &x, w);
+            assert_eq!(a, b);
         }
     }
 }

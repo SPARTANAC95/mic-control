@@ -146,6 +146,28 @@ public partial class MainWindow
         Width=930;Height=680;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         SaveView("direct-compact");
+        var priorHealth=directHealth;
+        directHealth=JsonSerializer.SerializeToElement(new {status="healthy",interruptions=1,recoveries=1,lastRecoveryMs=430});
+        monitor=JsonSerializer.SerializeToElement(new {on=true, running=true, source="mic",fresh=true,ageMs=130,
+            status=new {latencyMs=16.8,inputPeak=.23,capturedFrames=96000,captureAgeMs=3,inputClippedFrames=0,micGlitches=0,underruns=0}});
+        RenderLive();
+        Require(DirectStats.IsVisible && !ToneRow.IsVisible && DirectGaps.Text=="0" && DirectClips.Text=="0" &&
+            DirectPeak.Text.Contains("dBFS") && DirectRestarts.Text=="1" && MicLevel.IsVisible && !CheckMic.IsEnabled,"Direct health");
+        SaveView("direct-health");
+        monitor=JsonSerializer.SerializeToElement(new {on=true,running=true,source="mic",fresh=true,ageMs=10,
+            status=new {inputPeak=.8,capturedFrames=32000,captureAgeMs=1500,inputClippedFrames=0,micGlitches=0}});
+        RenderLive();
+        Require(DirectPeak.Text=="-" && DirectGaps.Text=="-" && Hint.Text.Contains("fresh"),"Stale input looked healthy");
+        monitor=idleMonitor;
+        directHealth=JsonSerializer.SerializeToElement(new {status="recovering",lastReason="Waiting for Windows Audio."});
+        RenderLive();
+        Require(MicStatus.Text=="Reconnecting" && Hint.Text.Contains("Windows Audio"),"Recovery indication");
+        directHealth=priorHealth;
+        RenderLive();
+        Signal_Click(this,new RoutedEventArgs());
+        Require(DirectStats.IsVisible && DirectPeak.Text=="-" && DirectClips.Text=="-" && !MicLevel.IsVisible,"Idle signal measurements");
+        Signal_Click(this,new RoutedEventArgs());
+        Require(ToneRow.IsVisible && CheckMic.IsEnabled && CompareTake.IsEnabled,"Direct controls failed to return");
         Width=1150; Height=782;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         mixer["apo"]!["detached"]=true;
@@ -185,6 +207,15 @@ public partial class MainWindow
         Require(await browser!.ExecuteScriptAsync("!!document.querySelector('#vlReference')")=="true","Missing Voice Lab controls");
         await browser.ExecuteScriptAsync("document.querySelector('#vlClose').click()");
         await Until(()=>!labOpen);
+        await OpenEditor("check");
+        await Task.Delay(400);
+        Require(await browser.ExecuteScriptAsync("!!document.querySelector('.voice-check') && !stream")=="true","Mic check opened hardware or failed to load");
+        await browser.ExecuteScriptAsync("document.querySelector('[data-vc=close]').click()");
+        await OpenEditor("compare");
+        await Until(()=>labOpen);
+        Require(await browser.ExecuteScriptAsync("!!document.querySelector('.voice-lab') && !stream")=="true","Saved A/B failed to open privately");
+        Home_Click(this,new RoutedEventArgs());
+        await Until(()=>Overview.Visibility==Visibility.Visible && !labOpen);
         await OpenEditor("diagnostics");
         await Task.Delay(350);
         Require(await browser.ExecuteScriptAsync("document.querySelector('#liveEngine').offsetWidth>0")=="true","Missing Rust diagnostics");

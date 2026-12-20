@@ -371,7 +371,8 @@
   // the same active words and reduce the common target to preserve headroom.
   function comparisonGains(versions, rate = 48000, hasRoom = true) {
     if (!Array.isArray(versions) || !versions.length) return [];
-    const sets = versions.map(v => measure(v, rate));
+    // A saved reference may be 22 s long. Tail peaks also constrain both trims.
+    const sets = versions.map(v => measure(v, rate, 22));
     const raw = sets[0];
     const active = raw ? passages(raw, hasRoom) : [];
     let target = -22;

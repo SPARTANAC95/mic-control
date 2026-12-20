@@ -230,6 +230,11 @@ const Studio = (() => {
       <div class="check-capture"><button data-vc="record" class="btn white">Record 6 seconds</button>
         <span role="status">Stays in memory until you close this panel.</span></div>
       <div class="check-progress"><i></i></div>
+      <div class="check-results" hidden aria-live="polite">
+        <canvas width="900" height="92" aria-label="Local microphone waveform"></canvas>
+        <div><span>Mic peak<b data-vc="peak"></b></span><span>Clipped samples<b data-vc="clipped"></b></span><span>Duration<b data-vc="duration"></b></span></div>
+        <p class="desc" data-vc="note"></p>
+      </div>
       <div class="check-players">
         <button data-vc="pcm" disabled><strong>Local mic</strong><small>Windows input · mono PCM</small></button>
         <button data-vc="opus" disabled><strong>Voice chat</strong><small>Mono Opus · 32 kbps target</small></button>
@@ -252,7 +257,45 @@ const Studio = (() => {
       info.classList.toggle('caution',near);
     }
     let closed=false, session=null, audio=null, playId=0;
-    const clips=new Map();
+    const clips=new Map(), report=find('.check-results');
+    let generation=0;
+    const signature=s=>JSON.stringify([s.deviceId, !!s.bypass, !!s.monitor?.on, !!s.live?.active, !!s.apo?.detached,
+      !!s.apo?.smartGate, !!s.apo?.error, !!s.apo?.hooked, s.current?.route, !!s.current?.mute, !!s.current?.enabled]);
+    async function analyze(run) {
+      const pcm=await ctx.decodeAudioData(await run.pcm.arrayBuffer());
+      if (closed || run.id!==generation) return;
+      const x=pcm.getChannelData(0), canvas=find('canvas'), c=canvas.getContext('2d');
+      const w=canvas.width, h=canvas.height, bins=new Float32Array(w);
+      let peak=0, clips=0, zeros=0, gaps=0, started=false;
+      for (let i=0;i<x.length;i++) {
+        const a=Math.abs(x[i]), bin=Math.floor(i*w/x.length);
+        bins[bin]=Math.max(bins[bin],a);
+        peak=Math.max(peak,a);
+        if (a>=1) ++clips;
+        if (a===0) { ++zeros; continue; }
+        if (started && zeros>=pcm.sampleRate*.02) ++gaps;
+        if (a>.001) started=true;
+        zeros=0;
+      }
+      c.clearRect(0,0,w,h);
+      c.fillStyle='#40505f';c.fillRect(0,h/2,w,1);
+      const scale=(h-4)/Math.max(peak,.001);
+      for (let i=0;i<w;i++) {
+        const height=bins[i]*scale;
+        c.fillStyle=bins[i]>=1?'#ff8585':'#73dec1';
+        c.fillRect(i,(h-height)/2,1,height);
+      }
+      find('[data-vc=peak]').textContent=peak>1e-6?(20*Math.log10(peak)).toFixed(1)+' dBFS':'Silent';
+      find('[data-vc=clipped]').textContent=String(clips);
+      find('[data-vc=duration]').textContent=pcm.duration.toFixed(2)+' s';
+      const notes=[];
+      if (peak<.001) notes.push('Very little signal. Check mute and input gain.');
+      if (clips) notes.push('Full scale reached. Try less gain.');
+      if (gaps) notes.push('Digital silence of 20 ms or longer inside the take. The gate can also cause this.');
+      if (pcm.duration<run.duration-.25) notes.push('The recording ended up short. Listen for interruptions.');
+      find('[data-vc=note]').textContent=notes.join(' ') || 'Local Windows input. Waveform scaled to the loudest peak.';
+      report.hidden=false;
+    }
     const say=text=>{ status.textContent=text; };
     function stopAudio() {
       ++playId;
@@ -263,6 +306,10 @@ const Studio = (() => {
       for (const b of playback) b.setAttribute('aria-pressed','false');
     }
     function discard() {
+      ++generation;
+      report.hidden=true;
+      const graph=find('canvas');
+      graph.getContext('2d').clearRect(0,0,graph.width,graph.height);
       stopAudio();
       for (const url of clips.values()) URL.revokeObjectURL(url);
       clips.clear();
@@ -294,6 +341,7 @@ const Studio = (() => {
     function end(run) {
       if (session!==run || run.stopping) return;
       if (!run.recorders.length) return abort(run,'Cancelled.');
+      run.duration=(performance.now()-run.started)/1000;
       run.stopping=true; clearInterval(run.tick); clearTimeout(run.timer);
       button.disabled=true; say('Preparing both versions…');
       run.timeout=setTimeout(()=>abort(run,'The recording did not finish. Try again.'),2500);
@@ -307,12 +355,17 @@ const Studio = (() => {
         return say('This browser cannot compare both formats. Use Test or Discord’s Mic Test.');
       }
       discard();
-      const run=session={keep:!!stream?.active,recorders:[]};
+      const run=session={id:generation,keep:!!stream?.active,recorders:[]};
       button.textContent='Cancel'; say('Opening the selected microphone…');
       try {
         await flushPreview();
         if (session!==run) return;
         if (cur.mute && micConnected()) throw Error('Your mic is muted. Unmute it when ready.');
+        const before=await api('/api/state');
+        if (session!==run) return;
+        run.route=signature(before);
+        if (before.deviceId!==dev?.id || run.route!==signature(state) || before.monitor?.on)
+          throw Error('Mic settings changed. Close Voice check and reopen it.');
         const opening=ensureMic();
         run.request=micRequest;
         const ok=await opening;
@@ -330,14 +383,26 @@ const Studio = (() => {
           run.recorders.push(r);
           r.ondataavailable=e=>{ if (e.data.size) chunks.push(e.data); };
           r.onerror=()=>abort(run,'Recording failed. Try again.');
-          r.onstop=()=>{
+          r.onstop=async()=>{
             if (session!==run) return;
             if (!run.stopping || !chunks.length || performance.now()-run.started<400) return abort(run,'Record a longer sample.');
-            clips.set(codec,URL.createObjectURL(new Blob(chunks,{type:r.mimeType})));
+            const blob=new Blob(chunks,{type:r.mimeType});
+            if (codec==='pcm') run.pcm=blob;
+            clips.set(codec,URL.createObjectURL(blob));
             if (clips.size!==2) return;
+            // Close our capture before checking the controller or decoding the local take.
+            if (!run.keep && run.request===micRequest) releaseMic();
+            try {
+              const latest=await api('/api/state');
+              if (session!==run) return;
+              if (signature(latest)!==run.route)
+                return abort(run,'Mic settings changed during recording. Reopen Voice check and try again.');
+            } catch { return abort(run,'Could not confirm the input. Reconnect and try again.'); }
             cleanup(run);
             for (const b of playback) b.disabled=false;
             say('Listen to both versions at the same volume.');
+            try { await analyze(run); }
+            catch { if (!closed && run.id===generation) say('Meter unavailable. Both recordings are ready.'); }
           };
         }
         for (const r of run.recorders) r.start();

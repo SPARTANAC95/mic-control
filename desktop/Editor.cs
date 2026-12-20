@@ -45,6 +45,8 @@ public partial class MainWindow
     private void Lab_Click(object sender,RoutedEventArgs e) => _=OpenEditor("lab");
     private void Settings_Click(object sender,RoutedEventArgs e) => _=OpenEditor("settings");
     private void Edit_Click(object sender,RoutedEventArgs e) => _=OpenEditor("mic");
+    private void Compare_Click(object sender,RoutedEventArgs e) => _=OpenEditor("compare");
+    private void CheckMic_Click(object sender,RoutedEventArgs e) => _=OpenEditor("check");
     private void Diagnostics_Click(object sender,RoutedEventArgs e) => _=OpenEditor("diagnostics");
     private void Browser_Click(object sender,RoutedEventArgs e)
     {
@@ -80,7 +82,7 @@ public partial class MainWindow
         target=view;
         Overview.Visibility=Visibility.Collapsed;
         Editor.Visibility=Visibility.Visible;
-        SelectTab(view=="lab" || labOpen?"lab":"studio");
+        SelectTab((view is "lab" or "compare") || labOpen?"lab":"studio");
         if(loadingEditor) return;
         loadingEditor=true;
         try

@@ -16,6 +16,8 @@ async page => {
         const ctx=new AudioContext({sampleRate:48000}), dest=ctx.createMediaStreamDestination();
         const tone=ctx.createOscillator(), amp=ctx.createGain();
         amp.gain.value=.1;tone.frequency.value=220;tone.connect(amp);amp.connect(dest);tone.start();await ctx.resume();
+        const track=dest.stream.getAudioTracks()[0], format=track.getSettings();
+        track.getSettings=()=>({...format,deviceId:test.wrong ? "other" : "mock"});
         test.contexts.push(ctx);test.streams.push(dest.stream);return dest.stream;
       }
     }});
@@ -46,6 +48,11 @@ async page => {
   check(await page.evaluate(()=>{const m=document.querySelector('.voice-check .modal-panel');return m.scrollWidth<=m.clientWidth+1;}),'Narrow voice check overflow');
   await page.setViewportSize({width:1320,height:900});
   await record();await page.waitForSelector('[data-vc=pcm]:enabled',{timeout:10000});
+  await page.waitForSelector('.check-results:visible',{timeout:2500});
+  check(await page.textContent('[data-vc=peak]')==='-20.0 dBFS','Measured PCM peak differs from the generated tone');
+  check(await page.textContent('[data-vc=clipped]')==='0','False clipping detected');
+  check(parseFloat(await page.textContent('[data-vc=duration]'))>5.5,'Truncated waveform');
+  await page.locator('.voice-check .modal-panel').screenshot({path:'output/voice-report.png'});
   const formats=await page.evaluate(async()=> {
     const c=testVoice.contexts[0];const result=[];
     for(const file of testVoice.urls.values()){
@@ -77,6 +84,12 @@ async page => {
   await open();await record();await page.waitForSelector('[data-vc=record].red');await close();
   check(await page.evaluate(()=>stream?.active),'Closed unrelated meter');
   await page.click('#meterBtn');
+  await page.evaluate(()=>testVoice.wrong=true);
+  await open();await record();
+  await page.waitForFunction(()=>document.querySelector('.check-capture [role=status]')?.textContent.includes('Check microphone access'));
+  check(await clean(),'Alternate input remained open');
+  check(!await page.locator('.check-results').isVisible(),'Stale recording report');
+  await close();
   if (await page.isEnabled('#revertBtn')) await page.click('#revertBtn');
   await page.waitForFunction(()=>!actionBusy && !state.dirty);
 }

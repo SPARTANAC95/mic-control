@@ -6,6 +6,8 @@ mod direct;
 #[cfg(feature = "direct-gate")]
 #[allow(dead_code)] // the standalone engine also displays the instantaneous threshold
 mod gate;
+#[cfg(feature = "direct-gate")]
+mod guard;
 
 use std::ffi::{c_char, c_void};
 type Ptr = *mut c_void;
@@ -42,6 +44,8 @@ struct Adapter {
     net: deep::Deep,
     #[cfg(feature = "direct-gate")]
     gate: direct::Detector,
+    #[cfg(feature = "direct-gate")]
+    guard: guard::InputGuard,
     io: [f32; 480],
     used: usize,
     enabled: bool,
@@ -52,6 +56,8 @@ impl Adapter {
             net: deep::Deep::new(),
             #[cfg(feature = "direct-gate")]
             gate: direct::Detector::new(),
+            #[cfg(feature = "direct-gate")]
+            guard: guard::InputGuard::default(),
             io: [0.; 480],
             used: 0,
             enabled: true,
@@ -62,13 +68,17 @@ impl Adapter {
             return x;
         }
         let y = self.io[self.used];
-        self.io[self.used] = if x.is_finite() {
+        self.io[self.used] = if cfg!(feature = "direct-gate") {
+            x // guard interpolates damaged samples before running DF3
+        } else if x.is_finite() {
             x.clamp(-128., 128.)
         } else {
             0.
         };
         self.used += 1;
         if self.used == 480 {
+            #[cfg(feature = "direct-gate")]
+            self.guard.repair(&mut self.io);
             self.net.process(&mut self.io);
             #[cfg(feature = "direct-gate")]
             self.gate.inner.process(&mut self.io, Some(self.net.snr_db));
@@ -111,7 +121,13 @@ unsafe extern "C" fn dispatch(
             #[cfg(feature = "direct-gate")]
             6..=8 | 26 => direct::describe(e, op, _index, p),
             10 => {
-                (*(*e).object).enabled = opt == 48000.;
+                let state = &mut *(*e).object;
+                let enabled = opt == 48000.;
+                if enabled != state.enabled {
+                    // Never replay audio buffered before a format transition.
+                    *state = Adapter::new();
+                    state.enabled = enabled;
+                }
                 1
             }
             12 => {

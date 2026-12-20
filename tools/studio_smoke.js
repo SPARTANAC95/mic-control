@@ -15,6 +15,8 @@ async page => {
       async getUserMedia() {
         if (media.delay) await new Promise(r => { media.release = r; });
         const ctx = new AudioContext(), test = ctx.createMediaStreamDestination().stream;
+        const track=test.getAudioTracks()[0], format=track.getSettings();
+        track.getSettings=()=>({...format,deviceId:"mock"});
         media.tracks.push(...test.getTracks());
         window.addEventListener('pagehide', () => ctx.close());
         return test;

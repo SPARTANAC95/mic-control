@@ -224,6 +224,118 @@ sealed partial class Monitor
         Console.WriteLine("PASS: isolated impulses, packet boundaries, input clipping, tones, gaps, allocation-free detection");
     }
 
+    static void CheckDirectHealth()
+    {
+        var m = Synthetic(48000, 2, 48);
+        var src = new float[96]; var dst = new float[96];
+        Array.Fill(src, .125f);
+        using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+            Require(doc.RootElement.GetProperty("captureAgeMs").ValueKind == System.Text.Json.JsonValueKind.Null,
+                "reported samples before capture");
+        m.QueueCapture(src, 48, 0, 1000, 100);
+        m.QueueCapture(src, 48, 0, 1000, 100);  // same position, timestamp and samples
+        Require(m.writePos == 48 && m.duplicatePackets == 1, "stale packet replayed");
+        m.QueueCapture(src, 48, 0, 1048, 10100); // repeated signal, progressing time
+        Require(m.writePos == 96 && m.duplicatePackets == 1, "discarded valid periodic signal");
+        int got = m.Pull(dst, 48, 0);
+        m.PrepareOutput(dst, got, 48, 0);
+        using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+        {
+            var s = doc.RootElement;
+            Require(s.GetProperty("capturedFrames").GetInt32() == 96 &&
+                s.GetProperty("captureAgeMs").GetInt32() >= 0 && s.GetProperty("inputPeak").GetDouble() == .125 &&
+                s.GetProperty("inputRms").GetDouble() == .125 && s.GetProperty("peak").GetDouble() == 0 &&
+                s.GetProperty("repeatedPackets").GetInt32() == 2 && s.GetProperty("duplicatePackets").GetInt32() == 1,
+                "input meter must precede monitor gain and count real frames");
+        }
+        Array.Clear(src);
+        m.QueueCapture(src, 48, 2, 1096, 20100);
+        m.QueueCapture(src, 48, 2, 1144, 30100);
+        using (var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0)))
+        {
+            var s = doc.RootElement;
+            Require(s.GetProperty("inputPeak").GetDouble() == 0 && s.GetProperty("inputRms").GetDouble() == 0 &&
+                s.GetProperty("repeatedPackets").GetInt32() == 2 && s.GetProperty("capturedFrames").GetInt32() == 192,
+                "silence marked as repeat, stale level, or lost frames");
+        }
+        m.QueueCapture(src, 12, 0, 23, 40100); // new clock epoch
+        Require(m.micGlitches == 1 && m.resyncs == 1 && m.writePos - m.readPos == 12 &&
+            m.Pull(dst, 48, 0) == 0 && m.underruns == 0, "partial packet from a reset clock was rendered");
+        m.QueueCapture(src, 36, 0, 35, 42600);
+        Require(m.Pull(dst, 48, 0) == 48 && m.silencedFrames == 48, "reset did not resume on a full render period");
+        Console.WriteLine("PASS: capture freshness, input meters, unchanged silence, duplicate packet rejection and clock reset");
+    }
+
+    static void CheckShortRelease()
+    {
+        foreach (int hz in new[] { 44100, 48000, 96000, 192000 })
+        {
+            var m = Synthetic(hz, 2, 48);
+            m.gain = m.gainGoal = 1;
+            var block = new float[96];
+            Array.Fill(block, .75f);
+            m.PrepareOutput(block, 47, 48, 1);
+            Require(block[94] > .73 && block[94] < .75, "one-frame starvation caused a hard cut");
+            float previous = block[94];
+            for (int n = 1; n <= m.releaseFrames; n++)
+            {
+                m.PrepareOutput(block, 0, 1, 1);
+                Require(block[0] == block[1] && block[0] <= previous && previous - block[0] < .01f,
+                    "decay discontinuity at a callback boundary");
+                previous = block[0];
+            }
+            Require(previous == 0, "decay did not clear");
+            Array.Fill(block, .75f);
+            m.gain = m.gainGoal = 1;
+            m.PrepareOutput(block, 48, 48, 1);
+            m.restartGain = true;
+            block[0] = block[1] = -.75f;
+            m.PrepareOutput(block, 1, 1, 1);
+            Require(block[0] > .73 && block[0] < .75 && block[0] == block[1], "resync cut short");
+        }
+        Console.WriteLine("PASS: gradual starvation release and restart across 1-frame callbacks at 44.1-192 kHz");
+    }
+
+    static void CheckDrift()
+    {
+        // Replay the actual capture, buffer and output path with 2 ms packets
+        // and independently varying input clocks, both directions. Every fifth
+        // second deliberately split a send to delay part of its payload.
+        foreach (int direction in new[] { -1, 1 })
+        {
+            var m = Synthetic(48000, 2, 96);
+            m.priming = true;
+            var src = new float[4 * 96]; var dst = new float[2 * 96];
+            Array.Fill(src, .125f);
+            int min = int.MaxValue, max = 0;
+            for (int n = 0; n < 30000; n++)
+            {
+                int frames = 96 + (n % 50 == 40 ? direction : 0); // +/-208 ppm
+                if (n % 2500 == 90) frames -= 12;
+                if (n % 2500 == 91) frames += 12;
+                m.QueueCapture(src, frames, 0, (ulong)m.writePos, 0, frames / 48.0);
+                int got = m.Pull(dst, 96, 0);
+                m.PrepareOutput(dst, got, 96, 1);
+                if (n > 5)
+                {
+                    Require(got == 96 && Math.Abs(dst[0] - .125f) < 1e-6f, "drift produced a dropout");
+                    int fill = (int)(m.writePos - m.readPos);
+                    min = Math.Min(min, fill); max = Math.Max(max, fill);
+                }
+            }
+            Require(m.underruns == 0 && m.resyncs == 0 && m.silencedFrames == 0 &&
+                min > 0 && max < 180 && (m.trimmed - m.stretched) * direction > 350, "unbounded clock drift");
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            for (int n = 0; n < 1000; n++)
+            {
+                m.QueueCapture(src, 96, 0, (ulong)m.writePos, 0);
+                m.PrepareOutput(dst, m.Pull(dst, 96, 0), 96, 1);
+            }
+            Require(GC.GetAllocatedBytesForCurrentThread() == allocated, "allocation on the continuous monitor path");
+        }
+        Console.WriteLine("PASS: 120 s simulated jitter and +/-208 ppm clock skew, zero dropouts or callback allocations");
+    }
+
     static unsafe void CheckSignal()
     {
         foreach (int sampleRate in new[] { 44100, 48000, 96000, 192000 })
@@ -265,6 +377,19 @@ sealed partial class Monitor
             m.PrepareOutput(output, span, span, 1);
             Require(output[0] < .001 && output[^1] == 1, "missing recovery ramp");
         }
+
+        var mono = Synthetic(48000, 2, 48);
+        mono.measuredCh = 1;
+        var values = new[] { .25f, -.25f, float.MaxValue, .25f };
+        var stereo = new float[8];
+        fixed (float* ptr = values)
+            mono.ReadCapture(stereo, (IntPtr)ptr, 4, 1, true, 32, false);
+        mono.QueueCapture(stereo, 4, 0, 0, 0);
+        Require(stereo.AsSpan().SequenceEqual(new[] { .25f, .25f, -.25f, -.25f, 0f, 0f, .25f, .25f }) &&
+            mono.invalidFrames == 1, "mono conversion and corrupt data filtering");
+        using (var doc = System.Text.Json.JsonDocument.Parse(mono.Status(0, 0)))
+            Require(Math.Abs(doc.RootElement.GetProperty("inputRms").GetDouble() - Math.Sqrt(3.0 / 64)) < .000001,
+                "mono input energy changed on stereo playback");
 
         var meter = Synthetic(48000, 2, 48);
         var raw = new[] { float.PositiveInfinity, float.NaN, -.25f, float.NegativeInfinity, .5f, .75f };
@@ -330,6 +455,9 @@ sealed partial class Monitor
         CheckSignal();
         CheckAdaptive();
         CheckDetection();
+        CheckDirectHealth();
+        CheckShortRelease();
+        CheckDrift();
 #endif
         foreach (int channels in new[] { 1, 2, 6, 8 }) CheckPackets(channels);
         CheckSplice(72);

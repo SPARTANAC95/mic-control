@@ -141,6 +141,7 @@
         <Grid>
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <DockPanel>
+          <Button x:Name="CompareTake" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Compare A/B" Click="Compare_Click" Foreground="{StaticResource Mint}" Margin="0,-6,-8,-6" ToolTip="Your saved recording with the approved sound and the current mic effects at matched volume"/>
           <Button x:Name="EqEdit" Style="{StaticResource ghost}" DockPanel.Dock="Right" Content="Edit in Studio  ↗" HorizontalAlignment="Right" Click="Edit_Click" Foreground="{StaticResource Mint}" Margin="0,0,-10,0"/>
           <TextBlock x:Name="EqTitle" Style="{StaticResource heading}" Text="Voice EQ"/>
          </DockPanel>
@@ -174,6 +175,7 @@
          <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,8,0,9">
           <TextBlock x:Name="WindowsInput" FontSize="21" FontWeight="SemiBold" Text="Select input"/>
           <TextBlock x:Name="Adapter" Style="{StaticResource muted}" Margin="0,3,0,0"/>
+           <local:LevelBar x:Name="MicLevel" Height="7" Margin="0,10,0,0" Visibility="Collapsed" AutomationProperties.Name="Microphone peak before monitor volume"/>
          </StackPanel>
          <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="#303338" Padding="0,9,0,8">
           <StackPanel VerticalAlignment="Center">
@@ -182,7 +184,11 @@
            <TextBlock x:Name="MonitorInfo" Style="{StaticResource muted}" Margin="0,4,0,0"/>
           </StackPanel>
          </Border>
-         <Button Grid.Row="3" Click="Settings_Click" Content="Device settings" Margin="0,5,0,0"/>
+         <Grid Grid.Row="3" Margin="0,5,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="9"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Button x:Name="CheckMic" Click="CheckMic_Click" Content="Check mic" Padding="5,8" ToolTip="Review your Windows input. Recording only starts when you press Record."/>
+          <Button Grid.Column="2" Click="Settings_Click" Content="Device settings" Padding="5,8"/>
+         </Grid>
         </Grid>
        </Border>
        <Border x:Name="EngineCard" Grid.Column="2" Style="{StaticResource tile}" Visibility="Collapsed">
@@ -223,6 +229,7 @@
        <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel>
+         <Button x:Name="DirectStatsButton" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Signal health" Click="Signal_Click" Foreground="{StaticResource Mint}" Margin="0,-6,-10,-6"/>
          <Button x:Name="DiagnosticsLink" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Diagnostics  ↗" Click="Diagnostics_Click" Foreground="{StaticResource Mint}" Margin="0,-4,-10,-4"/>
          <TextBlock x:Name="SessionTitle" Style="{StaticResource heading}" Text="Voice settings"/>
         </DockPanel>
@@ -232,6 +239,13 @@
          <StackPanel><TextBlock Text="Low mids" Style="{StaticResource muted}"/><TextBlock x:Name="Mids" FontSize="19" Margin="0,4,0,0"/></StackPanel>
          <StackPanel><TextBlock Text="Presence" Style="{StaticResource muted}"/><TextBlock x:Name="Presence" FontSize="19" Margin="0,4,0,0"/></StackPanel>
          <StackPanel><TextBlock Text="Compression" Style="{StaticResource muted}"/><TextBlock x:Name="Ratio" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+        </UniformGrid>
+        <UniformGrid x:Name="DirectStats" Visibility="Collapsed" Grid.Row="1" Columns="5" Margin="0,14,0,13">
+         <StackPanel ToolTip="Reported latency of the selected voice effects, excluding hardware, headphones and Discord"><TextBlock Text="Effects delay" Style="{StaticResource muted}"/><TextBlock x:Name="DirectDelay" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel ToolTip="Peak of the Windows input before headphone volume, per monitor report"><TextBlock Text="Mic peak" Style="{StaticResource muted}"/><TextBlock x:Name="DirectPeak" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel ToolTip="Clipped input frames since this monitoring session started"><TextBlock Text="Clipped frames" Style="{StaticResource muted}"/><TextBlock x:Name="DirectClips" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel ToolTip="Capture discontinuities reported by Windows since monitoring started"><TextBlock Text="Mic gaps" Style="{StaticResource muted}"/><TextBlock x:Name="DirectGaps" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel x:Name="DirectRecoveryInfo"><TextBlock Text="Reconnections" Style="{StaticResource muted}"/><TextBlock x:Name="DirectRestarts" FontSize="19" Margin="0,4,0,0"/></StackPanel>
         </UniformGrid>
         <UniformGrid x:Name="HealthRow" Visibility="Collapsed" Grid.Row="1" Columns="5" Margin="0,14,0,13">
          <StackPanel ToolTip="Suspected gaps in processed audio">

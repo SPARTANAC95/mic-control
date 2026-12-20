@@ -14,7 +14,10 @@ async page => {
       async getUserMedia(constraints) {
         window.testAudioRequests.push(constraints);
         const ctx = new AudioContext(); contexts.push(ctx);
-        return ctx.createMediaStreamDestination().stream;
+        const fake = ctx.createMediaStreamDestination().stream;
+        const track=fake.getAudioTracks()[0], format=track.getSettings();
+        track.getSettings=()=>({...format,deviceId:"synthetic-mic"});
+        return fake;
       }
     } });
     HTMLMediaElement.prototype.play = function () { return Promise.reject(new Error('Synthetic playback failure')); };

@@ -17,6 +17,8 @@ async page=>{
       if(test.delay)await new Promise(res=>test.resolve=res);
       const ctx=new AudioContext({sampleRate:48000}), dest=ctx.createMediaStreamDestination(), osc=ctx.createOscillator(),gain=ctx.createGain();
       gain.gain.value=.0008;osc.frequency.value=220;osc.connect(gain).connect(dest);osc.start();await ctx.resume();
+      const track=dest.stream.getAudioTracks()[0], format=track.getSettings();
+      track.getSettings=()=>({...format,deviceId:"mock"});
       test.gain=gain;test.streams.push(dest.stream);test.contexts.push(ctx);return dest.stream;
     };
     Object.defineProperty(navigator,'mediaDevices',{value:media});

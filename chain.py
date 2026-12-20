@@ -26,7 +26,7 @@ CATALOG_FILE = APP_DIR / "plugins" / "catalog.json"
 GATE_DLL = "reagate-standalone.dll"   # Cockos ReaGate: proven gate, set by parameter names
 COMP_DLL = "reacomp-standalone.dll"   # Cockos ReaComp: zero-latency compressor for the guitar (playing feel)
 # These are direct inserts, not user-selectable rack plugins, but they still need crash protection.
-SMART_DLL = "MicDeepGate.dll"  # DF3 and Smart Gate share one 480-sample hop
+SMART_DLL = "MicDeepGate2.dll"  # DF3 and Smart Gate share one 480-sample hop
 FIXED_INSERTS = {"reagate": (GATE_DLL, "ReaGate"), "reacomp": (COMP_DLL, "ReaComp"),
                  "smartgate": (SMART_DLL, "DeepFilterNet3 with Smart Gate")}
 GATE_RANGE_MUTE = 60                  # a gate range at the top of the slider means fully closed
@@ -157,6 +157,8 @@ class Library:
 
     def pid_for_file(self, name):
         name = name.lower()
+        if name == "micdeepgate.dll":  # legacy install may still be mapped when updating
+            return "smartgate"
         for pid, (filename, _) in FIXED_INSERTS.items():
             if filename.lower() == name:
                 return pid
