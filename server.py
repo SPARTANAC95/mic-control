@@ -942,6 +942,10 @@ class MicControl:
         self.lib = chain.Library()
         data, restored = load_settings()
         self.live = live_engine.Engine(data.get("live") if isinstance(data.get("live"), dict) else {})
+        # Carry forward a previous Smart Gate choice just once. After migration
+        # direct microphone settings are independent of optional cable profiles.
+        self.lib.direct_smart = data.get("directSmartGate", self.live.smart or self.live.adaptive) is True
+        self.lib.smart_installed = False
         # shown once in the window, then dismissed
         self.notice = "Your settings file was damaged. Mic Control restored the last good copy." if restored else None
         self.applied = chain.sanitize(data.get("applied"), self.lib)
@@ -1129,8 +1133,30 @@ class MicControl:
         if not target:
             return
         target.mkdir(parents=True, exist_ok=True)
+        self.lib.smart_installed = False
         for src in (APP_DIR / "plugins").glob("*.dll"):
             dst = target / src.name
+            if src.name == chain.SMART_DLL:
+                # Never select a partial or incompatible DLL. An in-use older
+                # copy can stay locked until the Windows audio stream ends.
+                tmp = dst.with_name(f"{dst.name}.{os.getpid()}.tmp")
+                try:
+                    expected = file_hash(src)
+                    if not dst.exists() or file_hash(dst) != expected:
+                        shutil.copyfile(src, tmp)
+                        if file_hash(tmp) != expected:
+                            raise OSError("Incomplete Smart Gate copy")
+                        os.replace(tmp, dst)
+                        log(f"installed {dst.name}")
+                    self.lib.smart_installed = True
+                except OSError as e:
+                    log(f"Smart Gate unavailable, using the original microphone chain: {e}")
+                finally:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                continue
             # Compare contents, not timestamps: the audio service keeps plugins it uses locked, so an
             # identical file must never be copied again.
             if dst.exists() and dst.stat().st_size == src.stat().st_size and file_hash(dst) == file_hash(src):
@@ -1651,7 +1677,8 @@ class MicControl:
         data = {"applied": self.applied, "presets": self.presets, "guitarPresets": self.guitar_presets,
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
-                "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached}
+                "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached,
+                "directSmartGate": self.lib.direct_smart}
         if self.live.protected or self.live.smart or self.live.adaptive or self.live.distance or self.live.focus:
             data["live"] = self.live.settings()
         keep_history()
@@ -1808,11 +1835,16 @@ class MicControl:
         muted, guitar_on, guitar_mute = self.mixer_switches() if self.live.active else (self._live_mixer or self.mixer_switches())
         return {"micConnected": self.mic_connected(), "muted": muted, "guitarOn": guitar_on, "guitarMute": guitar_mute}
 
+    def smart_active(self):
+        dev = self.device()
+        return bool(self.mic_connected() and not self.live.active and dev and dev.get("rate") == 48000
+                    and chain.SMART_DLL in (self.last_text or ""))
+
     def revision(self):
         # Saves, previews and device changes advance the generation. The remaining independent
         # switches can change without saving. Live monitor counters travel in each ping instead.
         return format(hash((self._generation, self._environment, self.notice, self.update_problem,
-                            self.error, self.mic_connected(), self.bypass, bool(self.voice_hold), self.held, self.sound, self.sound_crash,
+                            self.error, self.mic_connected(), self.smart_active(), self.lib.smart_installed, self.bypass, bool(self.voice_hold), self.held, self.sound, self.sound_crash,
                             self.hotkey_ok, self.mute_hotkey, self.detached, self.device_id,
                             self.live.active, self.live.protected, self.live.smart, self.live.adaptive, self.live.distance, self.live.focus,
                             self.current["mute"], self.current["guitar"]["mute"], self.current["route"],
@@ -1886,6 +1918,9 @@ class MicControl:
                 "installed": self.config_dir is not None,
                 "onDevice": bool(dev and dev["apo"]),
                 "micConnected": self.mic_connected(),
+                "smartGate": self.lib.direct_smart,
+                "smartAvailable": self.lib.smart_ready(),
+                "smartActive": self.smart_active(),
                 "restartNeeded": restart_needed,
                 "hooked": hooked,
                 "detached": self.detached,
@@ -1904,6 +1939,28 @@ class MicControl:
             threading.Thread(target=reveal, daemon=True, name='show-window').start()
             return {'ok': True}
         with self.lock:
+            if path == "/api/direct-gate":
+                if set(body) != {"on"} or type(body["on"]) is not bool:
+                    raise ValueError("Choose Smart Gate on or off.")
+                if self.live.active or self.detached or not self.mic_connected():
+                    raise ValueError("Connect your Windows microphone to change Smart Gate.")
+                if self.live.protected or self.current != self.applied or self.bypass or self.voice_hold or self.level_hold:
+                    raise ValueError("Finish editing or measuring and turn off protected mode first.")
+                if body["on"] and not self.lib.smart_ready():
+                    raise ValueError("Smart Gate is unavailable. Check your microphone plugins.")
+                previous = self.lib.direct_smart
+                if previous != body["on"]:
+                    self.lib.direct_smart = body["on"]
+                    try:
+                        self.write_mic(now=True)
+                        if self.mic_error:
+                            raise ValueError(self.mic_error)
+                        self.save()
+                    except (OSError, ValueError):
+                        self.lib.direct_smart = previous
+                        self.write_mic(now=True)
+                        raise
+                return self.snapshot()
             if path == "/api/live/game":
                 return self.live.game_check(body)
             if path == "/api/live/check":
@@ -2445,6 +2502,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 rate = (app.device() or {}).get("rate") or 48000
                 disabled = sorted(app.lib.disabled)
+                direct_smart = app.lib.direct_smart and app.lib.smart_ready()
                 native = self.headers.get("X-Mic-Engine") == "rust"
                 smart = native and getattr(getattr(app, "live", None), "smart", False)
                 distance = native and getattr(getattr(app, "live", None), "distance", False)
@@ -2475,7 +2533,8 @@ class Handler(BaseHTTPRequestHandler):
                             samples, settings, disabled, smart, adaptive=adaptive, distance=distance, focus=focus)
                     else:
                         import voice_render
-                        result["audio"], result["warnings"] = voice_render.render(samples, settings, disabled, rate=rate)
+                        result["audio"], result["warnings"] = voice_render.render(
+                            samples, settings, disabled, rate=rate, direct_smart=direct_smart)
                 except ValueError as error:
                     result["error"] = str(error)[:200]
                 except Exception:  # Avoid putting take data or renderer internals in the log.

@@ -1,6 +1,12 @@
 //! Single-channel VST2 adapter for Equalizer APO and the desktop renderer.
 //! A fourth hop buffers arbitrary host packets. Rust Live feeds exact hops.
 mod deep;
+#[cfg(feature = "direct-gate")]
+mod direct;
+#[cfg(feature = "direct-gate")]
+#[allow(dead_code)] // the standalone engine also displays the instantaneous threshold
+mod gate;
+
 use std::ffi::{c_char, c_void};
 type Ptr = *mut c_void;
 type Callback = unsafe extern "C" fn(*mut Effect, i32, i32, isize, Ptr, f32) -> isize;
@@ -34,6 +40,8 @@ struct Effect {
 const _: () = assert!(size_of::<Effect>() == 192);
 struct Adapter {
     net: deep::Deep,
+    #[cfg(feature = "direct-gate")]
+    gate: direct::Detector,
     io: [f32; 480],
     used: usize,
     enabled: bool,
@@ -42,6 +50,8 @@ impl Adapter {
     fn new() -> Self {
         Self {
             net: deep::Deep::new(),
+            #[cfg(feature = "direct-gate")]
+            gate: direct::Detector::new(),
             io: [0.; 480],
             used: 0,
             enabled: true,
@@ -60,19 +70,25 @@ impl Adapter {
         self.used += 1;
         if self.used == 480 {
             self.net.process(&mut self.io);
+            #[cfg(feature = "direct-gate")]
+            self.gate.inner.process(&mut self.io, Some(self.net.snr_db));
             self.used = 0;
         }
         if y.is_finite() { y } else { 0. }
     }
 }
+#[cfg(feature = "direct-gate")]
+use direct::{get, set};
+#[cfg(not(feature = "direct-gate"))]
 unsafe extern "C" fn set(_: *mut Effect, _: i32, _: f32) {}
+#[cfg(not(feature = "direct-gate"))]
 unsafe extern "C" fn get(_: *mut Effect, _: i32) -> f32 {
     0.
 }
 unsafe extern "C" fn dispatch(
     e: *mut Effect,
     op: i32,
-    _: i32,
+    _index: i32,
     val: isize,
     p: Ptr,
     opt: f32,
@@ -86,10 +102,14 @@ unsafe extern "C" fn dispatch(
         match op {
             0 | 11 | 71 | 72 => 1,
             1 => {
+                #[cfg(feature = "direct-gate")]
+                drop(Box::from_raw((*e).user.cast::<direct::Controls>()));
                 drop(Box::from_raw((*e).object));
                 drop(Box::from_raw(e));
                 1
             }
+            #[cfg(feature = "direct-gate")]
+            6..=8 | 26 => direct::describe(e, op, _index, p),
             10 => {
                 (*(*e).object).enabled = opt == 48000.;
                 1
@@ -107,6 +127,8 @@ unsafe extern "C" fn dispatch(
             45 | 47 | 48 if !p.is_null() => {
                 let name = if op == 47 {
                     c"Mic Control"
+                } else if cfg!(feature = "direct-gate") {
+                    c"DF3 Smart Gate"
                 } else {
                     c"DeepFilterNet3"
                 };
@@ -139,6 +161,8 @@ unsafe extern "C" fn audio<const ADD: bool>(
             return;
         }
         let a = &mut *(*e).object;
+        #[cfg(feature = "direct-gate")]
+        a.gate.configure(&*(*e).user.cast::<direct::Controls>());
         for i in 0..count as usize {
             let y = a.step(*input.add(i));
             if ADD {
@@ -159,6 +183,9 @@ extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
         set,
         get,
         programs: 1,
+        #[cfg(feature = "direct-gate")]
+        parameters: direct::N as i32,
+        #[cfg(not(feature = "direct-gate"))]
         parameters: 0,
         inputs: 1,
         outputs: 1,
@@ -169,8 +196,15 @@ extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
         offline: 0,
         ratio: 1.,
         object: Box::into_raw(Box::new(Adapter::new())),
+        #[cfg(feature = "direct-gate")]
+        user: Box::into_raw(Box::new(direct::Controls::default())).cast(),
+        #[cfg(not(feature = "direct-gate"))]
         user: std::ptr::null_mut(),
-        id: i32::from_be_bytes(*b"McD3"),
+        id: i32::from_be_bytes(if cfg!(feature = "direct-gate") {
+            *b"McG3"
+        } else {
+            *b"McD3"
+        }),
         version: 1000,
         replacing: audio::<false>,
         double: std::ptr::null_mut(),
@@ -184,6 +218,8 @@ mod tests {
     fn arbitrary_packet_delay_matches_native_hops() {
         let mut a = Adapter::new();
         let mut d = deep::Deep::new();
+        #[cfg(feature = "direct-gate")]
+        let mut detector = direct::Detector::new();
         let mut prev = [0.; 480];
         for j in 0..55 {
             let mut x = std::array::from_fn(|i| ((480 * j + i) as f32 * 0.031).sin() * 0.1);
@@ -191,6 +227,8 @@ mod tests {
                 assert_eq!(a.step(v), p)
             }
             d.process(&mut x);
+            #[cfg(feature = "direct-gate")]
+            detector.inner.process(&mut x, Some(d.snr_db));
             prev = x;
         }
     }

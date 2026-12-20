@@ -127,12 +127,21 @@ public partial class MainWindow
         mixer["apo"]!["onDevice"]=true;
         mixer["apo"]!["detached"]=false;
         mixer["apo"]!["micConnected"]=true;
+        mixer["apo"]!["smartActive"]=true;
         mixer["apo"]!["missingPlugins"]=new System.Text.Json.Nodes.JsonArray();
         state=JsonSerializer.SerializeToElement(mixer);
         RenderMix(); RenderLive();
         Require(MicStatus.Text=="Connected" && ListenText.Text=="Monitor mic" && LiveText.Text=="Edit voice" &&
             MuteButton.IsEnabled && ToneRow.IsVisible && !EngineCard.IsVisible && !Standard.IsVisible &&
             Hint.Text.Contains("Analogue 1 + 2") && !Hint.Text.Contains("CABLE"),"Direct microphone view");
+        Require(GateLabel.Text=="Smart Gate" && Gate.Text=="-45 dB","Direct Smart Gate indicator");
+        mixer["apo"]!["smartActive"]=false;
+        state=JsonSerializer.SerializeToElement(mixer);
+        RenderMix(); RenderLive();
+        Require(GateLabel.Text=="Gate","Inactive cable preference leaked into the direct gate");
+        mixer["apo"]!["smartActive"]=true;
+        state=JsonSerializer.SerializeToElement(mixer);
+        RenderMix(); RenderLive();
         SaveView("direct");
         Width=930;Height=680;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

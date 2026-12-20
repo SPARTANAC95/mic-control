@@ -236,6 +236,16 @@ class VoiceRenderTests(unittest.TestCase):
         handler._send.assert_called_once()
         return handler._send.call_args
 
+    def test_direct_preview_uses_only_the_physical_gate_preference(self):
+        lib = self.engine.lib
+        lib.files.update({"MicDeepFilter3.dll", server.chain.SMART_DLL})
+        lib.direct_smart = lib.smart_installed = True
+        self.assertEqual(self.post().args[0], 200)
+        self.assertTrue(self.render.call_args.kwargs["direct_smart"])
+        lib.disabled.add("smartgate")
+        self.assertEqual(self.post().args[0], 200)
+        self.assertFalse(self.render.call_args.kwargs["direct_smart"])
+
     def test_reference_is_explicit_local_and_complete(self):
         folder = server.STATE_FILE.parent / ".voice-reference"
         folder.mkdir()
@@ -266,7 +276,8 @@ class VoiceRenderTests(unittest.TestCase):
         e.lib.disabled.add("rnnoise")
         original = e.mic_file.read_bytes(), copy.deepcopy(e.current), e.revision()
 
-        def render(payload, settings, disabled, rate):
+        def render(payload, settings, disabled, rate, *, direct_smart):
+            self.assertFalse(direct_smart)
             self.assertFalse(e.lock.locked())
             self.assertEqual(payload, self.pcm)
             self.assertEqual(disabled, ["rnnoise"])

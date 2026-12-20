@@ -270,6 +270,7 @@ public partial class MainWindow : Window
         LowCut.Text=Bass.Text=Mids.Text=Presence.Text=Ratio.Text="-";
         LiveText.Text="Edit voice"; RunIcon.Visibility=Visibility.Collapsed; MuteText.Text="Mute unavailable"; Game.Content="Start game check";
         Standard.Tag=Adaptive.Tag=null;
+        GateLabel.Text="Gate";
         Denoise.Text=Gate.Text=Ceiling.Text=Latency.Text=Cpu.Text=OutputPeak.Text="—";
         Counters(default);
         Dot.Fill=Status.Foreground=Paint.Warm; Status.Text="Offline";
@@ -308,9 +309,8 @@ public partial class MainWindow : Window
         Response.Configure(enabled?mix:default);
         var suppress=mix.Get("denoise");
         Denoise.Text=enabled && suppress.Flag("on")?suppress.Str("model")=="df3"?"DeepFilterNet3":"RNNoise":"Off";
-        Gate.Text=enabled && mix.Get("gate").Flag("on")?
-            (state.Get("apo").Flag("detached") && (state.Get("live").Flag("smartGate") || state.Get("live").Flag("adaptive"))?"Smart  ":"")+
-              $"{mix.Get("gate").Number("thresh"):0.#} dB":"Off";
+        bool gating=enabled && mix.Get("gate").Flag("on");
+        Gate.Text=gating?$"{mix.Get("gate").Number("thresh"):0.#} dB":"Off";
         Ceiling.Text=enabled && mix.Get("limiter").Flag("on")?$"{mix.Get("limiter").Number("ceiling"):0.#} dB":"Off";
     }
 
@@ -377,6 +377,9 @@ public partial class MainWindow : Window
         ShowRoute(active);
         var current=state.Get(live.Flag("protected")?"applied":"current");
         bool bypassed=measuring || !current.Flag("enabled");
+        bool smart=active || (listening && source=="preview") ? live.Flag("smartGate") || live.Flag("adaptive") :
+            apo && state.Get("apo").Flag("smartActive");
+        GateLabel.Text=smart && !bypassed && current.Get("gate").Flag("on")?"Smart Gate":"Gate";
         bool missing=state.Get("apo").List("missingPlugins").Any() || state.List("crashGuard").Any();
         EqTitle.Text=active?"Voice EQ  /  Cable":apo?"Voice EQ":
             listening && source=="preview"?"Voice EQ  /  Headphones":"Voice EQ  /  Inactive";

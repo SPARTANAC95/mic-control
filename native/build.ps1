@@ -38,6 +38,14 @@ try {
     if ($LASTEXITCODE) { throw 'Native tests failed.' }
     & $compiler build @flags
     if ($LASTEXITCODE) { throw 'Native build failed.' }
+    # Same DF3 adapter, distinct plugin ID and file so in-use Windows filters stay intact.
+    $deep = Join-Path $target 'release\mic_deep_filter.dll'
+    $classic = Join-Path $target 'MicDeepFilter3.dll'
+    [IO.File]::Copy($deep, $classic, $true)
+    & $compiler test @flags --lib --features direct-gate -- @tests
+    if ($LASTEXITCODE) { throw 'Direct Smart Gate tests failed.' }
+    & $compiler build @flags --lib --features direct-gate
+    if ($LASTEXITCODE) { throw 'Direct Smart Gate build failed.' }
     # Keep the previous engine installed if the enrolled voice changes.
     # The worker looks up plugins two directories above its own directory.
     if (Test-Path -LiteralPath (Join-Path $root '.voice-reference') -PathType Container) {
@@ -55,7 +63,8 @@ try {
     }
     New-Item -Path $bin -ItemType Directory -Force | Out-Null
     Publish-MicBinary (Join-Path $target 'release\mic-live.exe') (Join-Path $bin 'MicLive.exe')
-    Publish-MicBinary (Join-Path $target 'release\mic_deep_filter.dll') (Join-Path $root 'plugins\MicDeepFilter3.dll')
+    Publish-MicBinary $classic (Join-Path $root 'plugins\MicDeepFilter3.dll')
+    Publish-MicBinary $deep (Join-Path $root 'plugins\MicDeepGate.dll')
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     $env:CARGO_TARGET_DIR = $oldTarget

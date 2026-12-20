@@ -98,6 +98,32 @@ class ReferenceMetrics(unittest.TestCase):
 
 
 class ReferenceVoice(unittest.TestCase):
+    def test_direct_smart_gate_preserves_speech(self):
+        if not REFERENCE.is_dir():
+            self.skipTest("No personal speech sample enrolled on this PC")
+        if not (ROOT / "plugins" / chain.SMART_DLL).is_file():
+            self.skipTest("Build the direct Smart Gate VST first")
+        import voice_render
+        dry = (REFERENCE / "input.f32").read_bytes()
+        profile = json.loads((REFERENCE / "mix.json").read_bytes())
+        approved = array("f", (REFERENCE / "approved.f32").read_bytes())
+        for db in (0, -12):
+            with self.subTest(input_db=db):
+                data = dry if db == 0 else array("f", (v*10**(db/20) for v in array("f", dry))).tobytes()
+                baseline = dict(profile, gate=dict(profile["gate"], on=False))
+                ungated, notices = voice_render.render(data, baseline, [])
+                self.assertFalse(notices)
+                audio, notices = voice_render.render(data, profile, [], direct_smart=True)
+                self.assertFalse(notices)
+                audio = array("f", audio)
+                count, lost, worst, _ = loss(array("f", ungated), audio)
+                self.assertGreater(count, 10)
+                self.assertEqual(lost, 0, f"{lost}/{count} speech windows attenuated, worst {worst:.1f} dB")
+                if db == 0:
+                    _, missing, _, error = loss(approved, audio)
+                    self.assertEqual(missing, 0)
+                    self.assertLess(error, -35., f"Direct voice changed. Relative error {error:.1f} dB")
+
     def test_voice_at_normal_and_lower_level(self):
         if not REFERENCE.is_dir():
             self.skipTest("No personal speech sample enrolled on this PC")

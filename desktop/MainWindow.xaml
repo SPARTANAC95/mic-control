@@ -151,7 +151,7 @@
            <TextBlock x:Name="Denoise" Margin="0,5,0,0" Text="—" FontSize="14"/>
           </StackPanel>
           <StackPanel>
-           <TextBlock Text="Gate" Style="{StaticResource muted}"/>
+           <TextBlock x:Name="GateLabel" Text="Gate" Style="{StaticResource muted}"/>
            <TextBlock x:Name="Gate" Margin="0,5,0,0" Text="—" FontSize="14"/>
           </StackPanel>
           <StackPanel>

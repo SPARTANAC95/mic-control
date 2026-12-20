@@ -1,7 +1,7 @@
 """Sound logic for Mic Control: settings, the plugin library, and the Equalizer APO config it writes.
 Also the Sound modes (Movie, Night, Game...) for what you hear; see the end of this file.
 
-Signal flow (mic):  boost -> rumble cut -> AI noise removal (DeepFilterNet3 or RNNoise) -> gate (ReaGate)
+Signal flow (mic):  boost -> rumble cut -> AI noise removal (DeepFilterNet3 or RNNoise) -> gate (Smart Gate or ReaGate)
                     -> tone EQ (Equalizer APO's own filters) -> warmth (TDR SlickEQ "Deep" stage)
                     -> de-esser (TDR Nova)
                     -> compressor (TDR Kotelnikov) -> effects rack -> limiter (LoudMax)
@@ -26,7 +26,9 @@ CATALOG_FILE = APP_DIR / "plugins" / "catalog.json"
 GATE_DLL = "reagate-standalone.dll"   # Cockos ReaGate: proven gate, set by parameter names
 COMP_DLL = "reacomp-standalone.dll"   # Cockos ReaComp: zero-latency compressor for the guitar (playing feel)
 # These are direct inserts, not user-selectable rack plugins, but they still need crash protection.
-FIXED_INSERTS = {"reagate": (GATE_DLL, "ReaGate"), "reacomp": (COMP_DLL, "ReaComp")}
+SMART_DLL = "MicDeepGate.dll"  # DF3 and Smart Gate share one 480-sample hop
+FIXED_INSERTS = {"reagate": (GATE_DLL, "ReaGate"), "reacomp": (COMP_DLL, "ReaComp"),
+                 "smartgate": (SMART_DLL, "DeepFilterNet3 with Smart Gate")}
 GATE_RANGE_MUTE = 60                  # a gate range at the top of the slider means fully closed
 MAX_RACK = 8                          # effects per rack
 
@@ -107,6 +109,8 @@ class Library:
             self.plugins["df3"] = dict(id="df3", file="MicDeepFilter3.dll", name="DeepFilterNet3",
                                        vendor="Mic Control", category="Noise", rack=False,
                                        route="names", latency=1920, params=[])
+        self.direct_smart = False   # direct input preference, independent of presets and the cable
+        self.smart_installed = True  # the Windows host additionally validates its installed copy
         self.hosts = {}       # plugin id -> loaded VST instance, only for chunk-based plugins
         self.chunk_cache = {}  # (plugin id, values) -> base64 chunk
         self.failures = []     # plugins that couldn't produce their state (logged by the server)
@@ -137,6 +141,14 @@ class Library:
 
     def has_file(self, name):
         return name in self.files
+
+    def smart_ready(self):
+        return (self.usable("df3") and self.has_file(SMART_DLL) and self.smart_installed
+                and "smartgate" not in self.disabled)
+
+    def use_smart(self, s):
+        return (self.direct_smart and s["gate"]["on"] and s["denoise"]["on"]
+                and s["denoise"]["model"] == "df3" and self.smart_ready())
 
     def effect_name(self, pid):
         if pid in FIXED_INSERTS:
@@ -355,6 +367,15 @@ def vst_names_line(dll, params):
     return f'VSTPlugin: Library "{dll}" {args}'
 
 
+def smart_gate_params(g):
+    # Match native/src/direct.rs. VST2 uses normalized controls, including time values.
+    params = {}
+    for key in ("thresh", "range", "attack", "hold", "release"):
+        lo, hi = LIMITS["gate." + key]
+        params[key.capitalize()] = round((g[key] - lo) / (hi - lo), 7)
+    return params
+
+
 def gate_params(g):
     dry = 0.0 if g["range"] >= GATE_RANGE_MUTE else _amp(-g["range"])
     # It closes 4 dB below where it opens (hysteresis): the fading end of a word, hovering right at the
@@ -414,7 +435,16 @@ def voice_lines(s, lib, plugin_dir):
         f = s["lowcut"]["freq"]
         # two stacked high-passes = 24 dB/octave Butterworth
         lines += [f"Filter: ON HPQ Fc {f:g} Hz Q 0.54", f"Filter: ON HPQ Fc {f:g} Hz Q 1.31"]
-    if s["denoise"]["on"] and s["denoise"].get("model") == "df3":
+    smart = lib.use_smart(s)
+    classic = s["gate"]["on"] and "reagate" not in lib.disabled and lib.has_file(GATE_DLL)
+    if smart:
+        lines += ["If: sampleRate == 48000",
+                  vst_names_line(Path(plugin_dir) / SMART_DLL, smart_gate_params(s["gate"]))]
+        if classic:
+            # Switch back to the regular gate if Windows changes sample rate.
+            lines += ["Else:", vst_names_line(Path(plugin_dir) / GATE_DLL, gate_params(s["gate"]))]
+        lines.append("EndIf:")
+    elif s["denoise"]["on"] and s["denoise"].get("model") == "df3":
         if lib.usable("df3"):
             lines += ["If: sampleRate == 48000", lib.line("df3", {}, plugin_dir).rstrip(), "EndIf:"]
     elif s["denoise"]["on"] and lib.usable("rnnoise"):
@@ -424,7 +454,7 @@ def voice_lines(s, lib, plugin_dir):
                                        "VAD Grace Period (10ms per unit)": lib.norm("rnnoise", "VAD Grace Period (10ms per unit)", 20)},
                            plugin_dir),
                   "EndIf:"]
-    if s["gate"]["on"] and "reagate" not in lib.disabled and lib.has_file(GATE_DLL):
+    if classic and not smart:
         lines.append(vst_names_line(Path(plugin_dir) / GATE_DLL, gate_params(s["gate"])))
     for name, kind in BAND_FILTERS:
         b = s[name]

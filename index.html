@@ -606,6 +606,10 @@
               <div style="margin-top:18px">
                 <div class="row" data-dim="lowcut.on"><div class="txt"><b>Low cut</b><span>Removes rumble, desk bumps and pops below this.</span><div class="sub-ctls" id="lowcutCtl"></div></div><button class="tg" data-switch="lowcut.on" role="switch" aria-label="Low cut"></button></div>
                 <div class="row" data-dim="gate.on"><div class="txt"><b>Noise gate</b><span>Turns the room down whenever you stop talking.</span><div class="sub-ctls" id="gateCtl"></div></div><button class="tg" data-switch="gate.on" role="switch" aria-label="Noise gate"></button></div>
+                <div class="row" id="directGateRow" hidden>
+                  <div class="txt"><b>Smart Gate</b><span id="directGateHint"></span></div>
+                  <button class="tg" id="directGate" role="switch" aria-checked="false" aria-label="Smart Gate for the Windows microphone" aria-describedby="directGateHint"></button>
+                </div>
               <div class="row" data-dim="hicut.on" style="margin-top:14px"><div class="txt"><b>Hiss cut</b><span>Rolls off hiss and fizz above this.</span><div class="sub-ctls" id="hicutCtl"></div></div><button class="tg" data-switch="hicut.on" role="switch" aria-label="Hiss cut"></button></div>
               </div>
             </section>
@@ -1136,6 +1140,11 @@ function buildMic() {
   switchFor($('[data-switch="lowcut.on"]'), 'lowcut.on');
   slider($('#lowcutCtl'), { path: 'lowcut.freq', min: 20, max: 300, log: true, fmt: fmtHz, label: 'Cut below', def: 80 });
   switchFor($('[data-switch="gate.on"]'), 'gate.on');
+  $('#directGate').onclick = () => action(async () => {
+    const on = !state.apo.smartGate;
+    takeState(await api('/api/direct-gate', {on}));
+    toast(on ? 'Smart Gate enabled for this mic.' : 'Restored the original gate.');
+  });
   slider($('#gateCtl'), { path: 'gate.thresh', min: -80, max: -10, step: 1, fmt: fmtDb, label: 'Opens above', def: -50 });
   slider($('#gateCtl'), { path: 'gate.range', min: 6, max: 60, step: 1, fmt: (v) => v >= 60 ? 'Mute' : '−' + v + ' dB', label: 'Room turned down by', def: 30 });
   slider($('#gateCtl'), { path: 'gate.hold', min: 0, max: 500, step: 10, fmt: fmtMs, label: 'Hold', def: 100, adv: true });
@@ -1909,6 +1918,20 @@ function renderStatus() {
   $('#stDevice').title = dev ? `${dev.name} (${dev.adapter})` : 'No microphone connected';
   $('#stDevice span').textContent = dev ? `${dev.adapter.replace(' USB Audio', '')} · ${dev.name}` : 'No mic';
   const connected = micConnected();
+  const directGate = $('#directGate');
+  $('#directGateRow').hidden = native || a.detached || typeof a.smartGate !== 'boolean' ||
+    !cur.gate.on || !cur.denoise.on || cur.denoise.model !== 'df3';
+  directGate.setAttribute('aria-checked', String(!!a.smartGate));
+  const gateLock = !connected ? 'Check your microphone connection.' :
+    !a.smartAvailable ? 'Smart Gate is unavailable. Check the microphone plugins.' :
+    dev?.rate !== 48000 ? 'Use 48 kHz for Smart Gate. The original gate handles other rates.' :
+    state.live?.protected ? 'Turn off protected mode to change Smart Gate.' :
+    state.dirty || previewFailure ? 'Apply or revert edits before changing Smart Gate.' :
+    bypass || !cur.enabled || state.voiceMeasuring ? 'Resume processing to change Smart Gate.' : '';
+  directGate.disabled = !!gateLock;
+  $('#directGateHint').textContent = gateLock || (a.smartGate ?
+    'Keeps soft words audible by lowering the opening threshold up to 12 dB. Saved separately from presets.' :
+    'Uses DeepFilterNet3 to follow quiet speech. Turn off to keep a fixed threshold.');
   const routed = native ? state.live.running && !state.live.mutePending &&
     (state.live.status?.muted ?? cur.mute) === cur.mute : connected;
   $('#stMute').disabled = !!a.detached && !native;

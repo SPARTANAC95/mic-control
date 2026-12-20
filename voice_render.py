@@ -35,13 +35,14 @@ def _check_size(data):
         raise RenderError("Choose a 0.4 to 22 second mono take at 48 kHz.")
 
 
-def render(samples_bytes, settings, disabled, rate=RATE):
+def render(samples_bytes, settings, disabled, rate=RATE, *, direct_smart=False):
     """Return (mono little-endian float32 bytes, warnings) or raise ValueError."""
     _check_size(samples_bytes)
     if not isinstance(settings, dict) or not isinstance(disabled, (list, tuple, set, frozenset)):
         raise RenderError("Invalid voice settings.")
     try:
-        header = json.dumps({"settings": settings, "disabled": list(disabled), "rate": rate},
+        header = json.dumps({"settings": settings, "disabled": list(disabled), "rate": rate,
+                             "direct_smart": direct_smart is True},
                             separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
     except (TypeError, ValueError, OverflowError, RecursionError):
         raise RenderError("Invalid voice settings.") from None
@@ -184,15 +185,15 @@ def _insert(samples, lib, pid, values, warnings):
     if pid in lib.disabled:
         warnings.append(f"{name} skipped by crash protection.")
         return samples
-    gate = pid == "reagate"
-    available = lib.has_file(chain.GATE_DLL) if gate else lib.usable(pid)
+    fixed = chain.FIXED_INSERTS.get(pid)
+    available = lib.has_file(fixed[0]) if fixed else lib.usable(pid)
     if not available:
         warnings.append(f"{name} is unavailable and was skipped.")
         return samples
     # No caller-controlled DLL paths. Even a catalog entry must resolve to a
     # direct child of the local bundled plugins directory.
     directory = (ROOT / "plugins").resolve()
-    filename = chain.GATE_DLL if gate else lib.plugins[pid]["file"]
+    filename = fixed[0] if fixed else lib.plugins[pid]["file"]
     path = (directory / filename).resolve()
     if path.parent != directory or path.name != filename or path.suffix.lower() != ".dll":
         raise RenderError("Invalid local voice effect.")
@@ -200,7 +201,7 @@ def _insert(samples, lib, pid, values, warnings):
     try:
         plugin = Plugin(str(path), block=480 if pid == "rnnoise" else 512)
         try:
-            if gate:
+            if fixed:
                 params = ((plugin.index(key), value) for key, value in values.items())
             else:
                 params = ((q["index"], values.get(q["name"], q["default"])) for q in lib.plugins[pid]["params"])
@@ -217,7 +218,7 @@ def _insert(samples, lib, pid, values, warnings):
         raise RenderError(f"Could not render {name}. Disable this effect and try again.") from None
 
 
-def _render_pcm(raw, settings, disabled, rate):
+def _render_pcm(raw, settings, disabled, rate, direct_smart=False):
     _check_size(raw)
     samples = array.array("f", raw)
     if not all(map(math.isfinite, samples)) or max(map(abs, samples)) > 8:
@@ -237,9 +238,13 @@ def _render_pcm(raw, settings, disabled, rate):
     if s["lowcut"]["on"]:
         for q in (0.54, 1.31):
             _biquad(samples, "HPQ", s["lowcut"]["freq"], q)
+    lib.direct_smart = direct_smart is True
+    smart = rate == RATE and lib.use_smart(s)
     if s["denoise"]["on"]:
         if rate != RATE:
             warnings.append("Noise removal is skipped because the microphone is not at 48 kHz.")
+        elif smart:
+            samples = _insert(samples, lib, "smartgate", chain.smart_gate_params(s["gate"]), warnings)
         elif s["denoise"]["model"] == "df3":
             samples = _insert(samples, lib, "df3", {}, warnings)
         else:
@@ -247,7 +252,7 @@ def _render_pcm(raw, settings, disabled, rate):
             params = {"VAD Threshold": chain.DENOISE[s["denoise"]["strength"]],
                       grace: lib.norm("rnnoise", grace, 20)} if lib.usable("rnnoise") else {}
             samples = _insert(samples, lib, "rnnoise", params, warnings)
-    if s["gate"]["on"]:
+    if s["gate"]["on"] and not smart:
         samples = _insert(samples, lib, "reagate", chain.gate_params(s["gate"]), warnings)
     for name, kind in chain.BAND_FILTERS:
         band = s[name]
