@@ -10,6 +10,21 @@ $target = Join-Path $root 'output\cargo'
 $bin = Join-Path $PSScriptRoot 'bin'
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $oldTarget = $env:CARGO_TARGET_DIR
+function Publish-MicBinary([string]$Source, [string]$Destination) {
+    # An unchanged binary can still be in use by a preview or offline check.
+    $exists = Test-Path -LiteralPath $Destination -PathType Leaf
+    if ($exists -and (Get-FileHash -LiteralPath $Source).Hash -eq (Get-FileHash -LiteralPath $Destination).Hash) {
+        return
+    }
+    $temporary = $Destination + '.' + [guid]::NewGuid() + '.tmp'
+    try {
+        [IO.File]::Copy($Source, $temporary)
+        if ($exists) { [IO.File]::Replace($temporary, $Destination, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $Destination) }
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    }
+}
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $env:CARGO_TARGET_DIR = $target
@@ -23,9 +38,24 @@ try {
     if ($LASTEXITCODE) { throw 'Native tests failed.' }
     & $compiler build @flags
     if ($LASTEXITCODE) { throw 'Native build failed.' }
+    # Keep the previous engine installed if the enrolled voice changes.
+    # The worker looks up plugins two directories above its own directory.
+    if (Test-Path -LiteralPath (Join-Path $root '.voice-reference') -PathType Container) {
+        $python = if ($env:PYTHON) { $env:PYTHON } else { 'python' }
+        $testDir = Join-Path $root 'output\voice-check'
+        New-Item -Path $testDir -ItemType Directory -Force | Out-Null
+        $candidate = Join-Path $testDir ('MicLive-' + [guid]::NewGuid() + '.exe')
+        try {
+            Copy-Item -LiteralPath (Join-Path $target 'release\mic-live.exe') -Destination $candidate
+            & $python -B (Join-Path $root 'tools\test_voice_reference.py') --candidate $candidate
+            if ($LASTEXITCODE) { throw 'Voice reference check failed. Installed engine unchanged.' }
+        } finally {
+            if (Test-Path -LiteralPath $candidate) { Remove-Item -LiteralPath $candidate }
+        }
+    }
     New-Item -Path $bin -ItemType Directory -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $target 'release\mic_deep_filter.dll') -Destination (Join-Path $root 'plugins\MicDeepFilter3.dll') -Force
-    Copy-Item -LiteralPath (Join-Path $target 'release\mic-live.exe') -Destination (Join-Path $bin 'MicLive.exe') -Force
+    Publish-MicBinary (Join-Path $target 'release\mic-live.exe') (Join-Path $bin 'MicLive.exe')
+    Publish-MicBinary (Join-Path $target 'release\mic_deep_filter.dll') (Join-Path $root 'plugins\MicDeepFilter3.dll')
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     $env:CARGO_TARGET_DIR = $oldTarget

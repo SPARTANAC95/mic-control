@@ -154,6 +154,7 @@ struct Bridge {
     interpolation: crate::interpolate::Interpolator,
     correction: f64,
     base: usize,
+    trim_allowed: bool,
     target: usize,
     stable: usize,
     settling: usize,
@@ -188,6 +189,9 @@ impl Bridge {
             interpolation: crate::interpolate::Interpolator::new(),
             correction: 0.0,
             base,
+            // Only trim on matched 10 ms endpoints. Other packet ratios
+            // require the full quarter-period reserve for clock slips.
+            trim_allowed: input_period == crate::dsp::BLOCK && output_period == input_period,
             target: base,
             stable: 0,
             settling: 0,
@@ -254,7 +258,13 @@ impl Bridge {
         true
     }
 
+    fn restore_margin(&mut self) {
+        self.trim_allowed = false;
+        self.target = self.target.max(self.base);
+    }
+
     fn increase_target(&mut self) {
+        self.restore_margin();
         if self.settling == 0 {
             self.target = (self.target + 5 * MS).min(self.base + 35 * MS);
             self.settling = RATE / 2;
@@ -293,6 +303,7 @@ impl Bridge {
                 self.len
                     .saturating_sub(self.target.saturating_sub(samples.len())),
             );
+            self.restore_margin();
             self.stats.overruns += 1;
             self.stats.resyncs += 1;
             self.ramp();
@@ -343,7 +354,16 @@ impl Bridge {
         // per second after ten clean seconds. No block drops on normal shrink.
         self.stable += frames;
         if self.stable >= 11 * RATE {
-            self.target = self.target.saturating_sub(MS).max(self.base);
+            // A clean, matched pair can give back 2 ms via the drift
+            // controller. Keep two whole periods plus interpolation room.
+            // Any clock discontinuity, queue fault or low padding latches
+            // the conservative margin until the next engine start.
+            let floor = if self.trim_allowed {
+                self.base - 2 * MS
+            } else {
+                self.base
+            };
+            self.target = self.target.saturating_sub(MS).max(floor);
             self.stable -= RATE;
         }
         let error = self.len as f64 - self.target as f64;
@@ -953,7 +973,10 @@ pub fn run<const TIMING_ONLY: bool>(
             reserve = Reserve::default();
         } else if !bridge.filling && padding < goal + reserve.extra {
             let low = reserve.update(now, padding, speaker.period, speaker.size - goal, late);
-            bridge.stats.low_padding += u64::from(low);
+            if low {
+                bridge.restore_margin();
+                bridge.stats.low_padding += 1;
+            }
         }
         bridge.stats.render_reserve_ms = ms(reserve.extra);
         let available = bridge.refill(goal + reserve.extra, padding, speaker.period);
@@ -1201,6 +1224,35 @@ mod tests {
         assert_eq!(b.target, b.base);
         assert!(!b.filling);
         assert!((out[479] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn delay_trims_gradually_only_on_stable_matched_endpoints() {
+        for (input, output) in [(480, 480), (240, 480), (480, 240)] {
+            let mut b = Bridge::new(input, output);
+            let mut out = [0.; 480];
+            for t in 0..3000 {
+                b.enqueue(&[0.25; 480]);
+                b.output(&mut out, 1);
+                if t < 1100 {
+                    assert_eq!(b.target, b.base);
+                }
+            }
+            let trim = if input == output { 2 * MS } else { 0 };
+            assert_eq!(b.target, b.base - trim);
+            assert!((b.len + 480).abs_diff(b.target) < 5);
+            assert_eq!(
+                (b.stats.underruns, b.stats.overruns, b.stats.resyncs),
+                (0, 0, 0)
+            );
+            b.restore_margin();
+            for _ in 0..3000 {
+                b.enqueue(&[0.25; 480]);
+                b.output(&mut out, 1);
+            }
+            assert_eq!(b.target, b.base);
+            assert!((b.len + 480).abs_diff(b.target) < 5);
+        }
     }
 
     #[test]

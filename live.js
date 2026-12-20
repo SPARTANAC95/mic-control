@@ -618,6 +618,8 @@ const LiveEngine = (() => {
       (gateOn ? 'Included in Adaptive. Standard restores your gate preference.' : 'Enable effects and Noise gate on the Mic page to use Smart gate.') :
       gateLock || (l.smartGate && !gateOn ?
       'Enable effects and Noise gate on the Mic page to use this.' :
+      cur.denoise?.on && cur.denoise.model==='df3' ?
+      'Use DeepFilterNet3 to follow quiet words and reduce isolated taps. Noise gate sets the highest opening threshold.' :
       'Adapt the noise gate to your room in Rust Live. Requires Noise gate on.'));
     linkPanel(l);
     gamePanel(l);

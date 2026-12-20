@@ -1,5 +1,6 @@
 # personal: settings and presets, logs, recordings
 settings.json
+/.voice-reference/
 settings.backup.json
 settings.broken-*.json
 backups/

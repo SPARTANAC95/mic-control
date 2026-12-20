@@ -30,6 +30,9 @@ pub struct SmartGate {
     quietest: f32,
     loudest: f32,
     peak_power: f32,
+    trigger_db: f32,
+    recent_voice: u8,
+    evidence: u8,
 }
 
 impl SmartGate {
@@ -59,11 +62,14 @@ impl SmartGate {
             quietest: f32::INFINITY,
             loudest: 0.0,
             peak_power: 0.0,
+            trigger_db: opening_db,
+            recent_voice: 0,
+            evidence: 0,
         }
     }
 
     pub fn threshold(&self) -> f32 {
-        self.opening_db
+        self.trigger_db
     }
 
     fn learn(&mut self, power: f32, peak_power: f32) {
@@ -93,7 +99,7 @@ impl SmartGate {
         self.peak_power = 0.0;
     }
 
-    pub fn process(&mut self, samples: &mut [f32; 480]) {
+    pub fn process(&mut self, samples: &mut [f32; 480], snr_db: Option<f32>) {
         let mut peak = 0.0_f32;
         let mut energy = 0.0_f64;
         for x in samples.iter_mut() {
@@ -110,12 +116,45 @@ impl SmartGate {
         // Peak detection preserves consonants. Limit the weight of an
         // isolated spike to 12 dB above the block RMS.
         let level = peak_power.min(power * 16.0);
+        // DF3 estimates local SNR, not a binary voice decision. A confident
+        // vowel can be much quieter than a key press. For a few hundred ms
+        // keep sensitivity through gaps in the same phrase. Never extend the
+        // audio hold itself or open a silent mic based on the estimate alone.
+        self.trigger_db = self.opening_db;
+        let mut trigger = self.opening_power;
+        let mut isolated = false;
+        if let Some(snr) = snr_db.filter(|v| v.is_finite()) {
+            self.recent_voice = self.recent_voice.saturating_sub(1);
+            let in_phrase = self.recent_voice > 0;
+            // Smoothly return to the user's threshold in noise. Once
+            // speaking, let weaker consonants through at lower local SNR.
+            let lower = if in_phrase { -14. } else { -10. };
+            let confidence = ((snr - lower) / 5.).clamp(0., 1.);
+            self.trigger_db = self.ceiling + confidence * (self.opening_db - self.ceiling);
+            trigger = db_amp(self.trigger_db).powi(2);
+            // A low-confidence impulse alone should not start a full hold.
+            // Allow sustained energy even if the model is uncertain, and
+            // let loud speech and clean word onsets open immediately.
+            self.evidence = if level >= trigger {
+                self.evidence.saturating_add(1)
+            } else {
+                0
+            };
+            isolated = !self.open
+                && !in_phrase
+                && snr < -2.
+                && self.evidence < 3
+                && level < db_amp(self.ceiling + 15.).powi(2);
+            if !isolated && snr > -5. && level >= self.opening_power * 0.25 {
+                self.recent_voice = 45;
+            }
+        }
         let threshold = if self.open {
-            self.opening_power * HYSTERESIS_POWER
+            trigger * HYSTERESIS_POWER
         } else {
-            self.opening_power
+            trigger
         };
-        let present = level >= threshold;
+        let present = !isolated && level >= threshold;
         if present {
             self.open = true;
             self.remaining = self.hold;
@@ -124,8 +163,8 @@ impl SmartGate {
         // Ease it in over the last 6 dB if it clears recent room RMS by 12 dB.
         // This does not trigger hold, and the full-mute setting stays strict.
         let mut closed = self.floor_gain;
-        if !present && closed > 0.0 && power > 16.0 * self.room_power {
-            let knee = ((level / self.opening_power - 0.25) / 0.75).clamp(0.0, 1.0);
+        if !present && !isolated && closed > 0.0 && power > 16.0 * self.room_power {
+            let knee = ((level / trigger - 0.25) / 0.75).clamp(0.0, 1.0);
             closed += (1.0 - closed) * knee.sqrt();
         }
         for x in samples {
@@ -162,7 +201,7 @@ mod tests {
     fn tone(g: &mut SmartGate, db: f32) -> f32 {
         let amp = db_amp(db);
         let mut block = [amp; 480];
-        g.process(&mut block);
+        g.process(&mut block, None);
         block[479] / amp
     }
 
@@ -193,14 +232,14 @@ mod tests {
                 *x = db_amp(-46.0);
             }
             let prior = g.threshold();
-            g.process(&mut frame);
+            g.process(&mut frame, None);
             assert!((-51.0..=-39.0).contains(&g.threshold()));
             assert!((0.0..=2.0).contains(&(g.threshold() - prior)));
         }
         assert!(g.threshold() > -40.0);
         assert!(tone(&mut g, -46.0) < 0.07);
         for _ in 0..50 {
-            g.process(&mut [0.0; 480]);
+            g.process(&mut [0.0; 480], None);
         }
         assert_eq!(g.threshold(), -51.0);
         assert!(tone(&mut g, -46.0) > 0.99);
@@ -214,9 +253,9 @@ mod tests {
         }
         let mut isolated = [0.; 480];
         isolated[27] = 0.9;
-        g.process(&mut isolated);
+        g.process(&mut isolated, None);
         for _ in 0..50 {
-            g.process(&mut [0.; 480]);
+            g.process(&mut [0.; 480], None);
         }
         assert_eq!(g.threshold(), -51.);
     }
@@ -225,7 +264,7 @@ mod tests {
     fn smooth_open_hysteresis_and_sample_hold() {
         let mut g = SmartGate::new(-39., 25., 1., 12., 20.);
         let mut frame = [0.1; 480];
-        g.process(&mut frame);
+        g.process(&mut frame, None);
         assert!(frame[0] > 0.0 && frame[0] < frame[47] && frame[47] > 0.098);
         assert!(frame.windows(2).all(|w| w[0] <= w[1]));
         for _ in 0..30 {
@@ -234,7 +273,7 @@ mod tests {
         assert_eq!(tone(&mut g, -70.), 1.0);
         let level = db_amp(-70.);
         let mut frame = [level; 480];
-        g.process(&mut frame);
+        g.process(&mut frame, None);
         assert_eq!(frame[95], level); // 2 ms since previous complete block
         assert!(frame[96] < level && frame[96] > frame[479]);
         assert!(frame.windows(2).all(|w| w[1] <= w[0]));
@@ -245,17 +284,56 @@ mod tests {
         let mut g = podcast();
         let mut hard = SmartGate::new(-39., 60., 1., 100., 200.);
         for _ in 0..50 {
-            g.process(&mut [0.; 480]);
-            hard.process(&mut [0.; 480]);
+            g.process(&mut [0.; 480], None);
+            hard.process(&mut [0.; 480], None);
         }
         let partial = tone(&mut g, -54.);
         assert!((0.45..0.75).contains(&partial) && !g.open);
         assert_eq!(tone(&mut hard, -54.), 0.0);
         assert!(tone(&mut hard, -50.) > 0.999);
         for _ in 0..100 {
-            hard.process(&mut [0.; 480]);
+            hard.process(&mut [0.; 480], None);
         }
         assert_eq!(tone(&mut hard, -75.), 0.0);
+    }
+
+    #[test]
+    fn deep_snr_rejects_single_click_but_keeps_soft_syllables() {
+        let mut g = SmartGate::new(-45., 25., 1., 100., 200.);
+        for _ in 0..60 {
+            g.process(&mut [0.; 480], Some(-15.));
+        }
+        let mut click = [0.; 480];
+        click[200] = 0.12;
+        g.process(&mut click, Some(-8.));
+        assert!(!g.open && click[200] < 0.007);
+        assert!((-57. ..=-45.).contains(&g.threshold()));
+        let mut vowel = [db_amp(-55.); 480];
+        g.process(&mut vowel, Some(8.));
+        assert!(g.open && vowel[47] > 0.98 * db_amp(-55.));
+        for _ in 0..15 {
+            g.process(&mut [0.; 480], Some(-15.));
+        }
+        let mut ending = [db_amp(-52.); 480];
+        g.process(&mut ending, Some(-8.));
+        assert!(g.open && ending[479] > 0.99 * db_amp(-52.));
+        for _ in 0..80 {
+            g.process(&mut [0.; 480], Some(20.));
+        }
+        assert!(!g.open && g.recent_voice == 0);
+        g.process(&mut [0.; 480], Some(f32::NAN));
+        assert!(g.threshold().is_finite());
+    }
+
+    #[test]
+    fn uncertain_sustained_signal_still_opens_at_user_threshold() {
+        let mut g = podcast();
+        g.process(&mut [db_amp(-36.); 480], Some(-15.));
+        assert!(!g.open);
+        g.process(&mut [db_amp(-36.); 480], Some(-15.));
+        assert!(!g.open);
+        g.process(&mut [db_amp(-36.); 480], Some(-15.));
+        assert!(g.open);
     }
 
     #[test]
@@ -265,7 +343,7 @@ mod tests {
             let mut frame = [f32::NAN; 480];
             frame[1] = f32::INFINITY;
             frame[2] = f32::NEG_INFINITY;
-            g.process(&mut frame);
+            g.process(&mut frame, None);
             assert_eq!(frame, [0.; 480]);
             assert!(g.threshold() >= -80.0 && g.threshold() <= thresh);
             assert!(tone(&mut g, -9.) > 0.999);

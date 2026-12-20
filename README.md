@@ -85,9 +85,9 @@ Select **Compare** beside Neural Focus to try it without enabling it. Import a d
 
 Use **Compare in Voice Lab** to audition Rust profiles on the same take without switching the live sound. Enable effects first. **Match levels** is on by default and **Blind test** preselects the pair. The voice chat simulation follows the selected Rust profile at the time you opened the lab. To test a different profile with Opus, switch profiles and reopen the lab.
 
-**Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Leave it off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
+**Smart gate** uses the saved threshold as a ceiling. It can open up to 12 dB lower during quiet speech. Podcast Deep starts at −45 dB. Smart gate is a Rust Live preference shared by presets. With DeepFilterNet3 it reads the model's local signal-to-noise estimate every 10 ms. It keeps sensitivity across short pauses and checks uncertain sounds for persistence before opening. The first part of a soft sound can still fade in slowly in a noisy room. Leave Smart gate off for the existing ReaGate sound. **Protected mode** holds edits until Apply and pauses automatic reloads on either engine. Mute remains available. Both switches are optional and saved independently of presets.
 
-The DSP uses 480-sample blocks and aligns effects to 1,920 samples for smooth switching. The fixed processing delay is 40 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
+The DSP uses 480-sample blocks and aligns effects to 1,890 samples for smooth switching. The fixed processing delay is 39.375 ms at 48 kHz. The stream submits each completed block immediately. Partial packets can leave up to 479 samples waiting for the next packet. The device queues, virtual cable and Discord add latency. With two 10 ms device periods, a stable bridge can gradually lower its queue target from 22.5 to 20.5 ms after ten clean seconds. Low playback headroom, a queue fault or a discontinuity restores the full safety margin for the session. Changes warm up for 120 ms and crossfade over 30 ms. Racks exceeding the alignment budget need fewer lookahead effects. Only supported installed plugin builds are accepted.
 
 **Cable signal** indicates a recent write to CABLE Input containing a peak at or above −60 dBFS. **Cable quiet** means Windows accepted writes without a recent signal at that level. These confirm the local output only. A background noise can trigger the indicator, and Discord may use a different input or suppress the sound. A missing report clears confirmation after one second. Status updates every 400 ms while the window is visible. The local delay estimate combines DSP, partial block and queued frames, excluding microphone hardware, the network and Discord. Audio CPU shows one thread as a percentage of one core over a roughly two-second interval.
 
@@ -114,7 +114,7 @@ In **Settings → Rust Live**, mute your call in Discord, keep the cable feed ru
 1. With permission, record the same spoken passage on your local cable and the listener's device. Keep other voices and music out. Use clips of 2 to 20 seconds each, up to 12 MB. WAV works well.
 2. Open **Settings → Rust Live → Compare received audio**. Load the local clip, or use **Use for comparison** after an eight-second cable preview. Add the listener's recording. Importing files does not require a live session or open your microphone.
 3. Choose physical headphones and press **Play**. Switch between **Local** and **Received** at the same position. Playback attenuates the louder clip to match typical speech. The reported change is before matching.
-4. Check any highlighted dips by ear. The app aligns energy patterns in 20 ms steps, rejects ambiguous matches and marks sustained drops of at least 80 ms. File offsets do not measure network delay. Gain, filters, codecs and recording conditions can all affect the difference. The app cannot confirm the origin of an uploaded clip or attribute a dip to packet loss.
+4. Check any highlighted dips by ear. Use **Listen to** to choose a gap. Play **Local** and **Received** to hear the same passage with up to 650 ms on either side. Select **Full comparison** to replay both tracks from the start. The app aligns energy patterns in 20 ms steps, rejects ambiguous matches and marks sustained drops of at least 80 ms. File offsets do not measure network delay. Gain, filters, codecs and recording conditions can all affect the difference. The app cannot confirm the origin of an uploaded clip or attribute a dip to packet loss.
 5. Closing the panel, leaving Settings or hiding the page clears both clips. Audio is processed in the local page and never sent to a server.
 
 ### Performance checks
@@ -325,6 +325,14 @@ All plugins belong to their makers and are used under their own licenses.
 Fonts: Lexend, SIL Open Font License (`fonts/OFL.txt`).
 
 ## Offline checks
+
+### Personal voice reference
+
+With DeepFilterNet3 and Smart gate enabled, `python tools/test_voice_reference.py --enroll dry.wav settings.json` creates a private `.voice-reference` directory. Use a 48 kHz mono take of 2 to 20 seconds with pauses, normal and quiet speech. It stores dry and processed float samples plus a frozen mix on this PC, excluded from Git. Move the directory aside to disable or replace the check. No device is opened.
+
+Run `python tools/test_voice_reference.py` to compare an engine against that reference. The Windows test suite and `native/build.ps1` run the check automatically on this PC. The build tests the candidate before replacing the installed worker. A failing comparison leaves the installed worker intact. Results use 50 ms RMS windows above −50 dBFS with the same gate disabled as a control. A drop over 6 dB at normal or reduced input (−6 dB), clipping, invalid samples or relative waveform error above −35 dB against the saved render fails the check. These measurements flag regressions. They cannot establish intelligibility or predict a real call.
+
+### Test suite
 
 Run `python -m unittest discover -s tools -p "test*.py"` for the full Windows regression suite.
 For browser checks, install Playwright for Node.js with Chromium, then run the following from

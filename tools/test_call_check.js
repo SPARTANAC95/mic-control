@@ -25,6 +25,13 @@ assert.equal(c.duration,8);
 assert.ok(Math.abs(c.delta+6.02)<.01);
 assert.ok(c.dips.some(d=>Math.abs(d.at-3)<.1));
 assert.equal(compare(b,a).lag,-50);
+// Soft speech 25 dB below the loudest phrase, surrounded by natural pauses.
+const soft=a.slice();
+for(let i=3*rate;i<3.4*rate;i++)soft[i]=.009*Math.sin(i*Math.PI/120);
+const received=soft.slice();
+received.fill(0,3*rate,3.4*rate);
+assert.ok(compare(soft,received).dips.some(d=>Math.abs(d.at-3)<.08));
+assert.deepEqual(compare(soft,soft).dips,[]);
 assert.ok(c.gains.every((g,i)=>g*c.peaks[i]<=.841));
 assert.deepEqual(a,before);
 assert.throws(()=>compare(a,speech(101)),/No clear match/);

@@ -55,12 +55,16 @@ const CallCheck=(()=>{
       if(A.shape[left+i]>-16 && B.shape[right+i]>-24)
         changes.push(B.frames[right+i]-A.frames[left+i]);
     }
+    if(changes.length<12)throw Error('No clear match. Use a longer passage of shared speech.');
     const delta=percentile(changes,.5);
+    // Include quiet words that still clear the local noise floor. Exclude
+    // low-level room tone even if the other end has a hard silence gate.
+    const minimum=Math.max(A.top-28,Math.min(A.top-20,percentile(A.frames,.12)+8));
     const dips=[];
     let run=0;
     for(let i=0;i<=n;i++) {
       const j=right+i;
-      const quiet=i<n && A.shape[left+i]>-20 &&
+      const quiet=i<n && A.frames[left+i]>minimum &&
         Math.max(B.frames[j-1]??-140,B.frames[j],B.frames[j+1]??-140)-A.frames[left+i]-delta < -16;
       if(quiet)run++;
       else {
@@ -105,6 +109,9 @@ const CallCheck=(()=>{
         <dl class="live-measures" id="ccStats"></dl>
         <div class="cc-chart"><svg viewBox="0 0 600 96" role="img" aria-label="Aligned speech levels, local above and received below" preserveAspectRatio="none">
           <path id="ccA"/><path id="ccB"/><path id="ccGaps"/></svg><i id="ccHead"></i></div>
+        <label id="ccRange" hidden>Listen to
+          <select id="ccSection" class="sel" aria-label="Playback section"></select>
+        </label>
         <div class="cp-row">
           <div class="seg h" role="group" aria-label="Audition a recording"><button id="ccBefore" aria-pressed="true">Local</button><button id="ccAfter" aria-pressed="false">Received</button></div>
           <select class="sel" id="ccOutput" aria-label="Playback headphones"></select>
@@ -124,6 +131,11 @@ const CallCheck=(()=>{
       el('Status').textContent=msg;
       el('Status').classList.toggle('cp-warn',warn);
     };
+    function bounds(){
+      const dip=result?.dips[Number(el('Section').value)-1];
+      if(!dip)return [0,result?.duration || 0];
+      return [Math.max(0,dip.at-.65),Math.min(result.duration,dip.at+dip.length+.65)];
+    }
     function stop() {
       const old=job; job=null;
       if(old) {
@@ -131,7 +143,7 @@ const CallCheck=(()=>{
         for(const s of old.sources){s.onended=null;try{s.stop();}catch{}}
         old.ctx?.close().catch(()=>{});
       }
-      el('Head').style.left='0%';
+      el('Head').style.left=(result ? 100*bounds()[0]/result.duration : 0)+'%';
       el('Play').textContent='Play';
       el('Output').disabled=false;
     }
@@ -147,6 +159,10 @@ const CallCheck=(()=>{
       el('Result').hidden=true;
       el('Output').replaceChildren();
       el('Stats').replaceChildren();
+      el('Section').replaceChildren();
+      el('Range').hidden=true;
+      el('Play').disabled=true;
+      el('Head').style.left='0%';
       for(const id of ['A','B','Gaps'])el(id).removeAttribute('d');
       select(0);
     }
@@ -170,6 +186,10 @@ const CallCheck=(()=>{
         el(i?'B':'A').setAttribute('d',curve);
       });
       el('Gaps').setAttribute('d',dips.map(d=>'M'+(d.at/duration*600)+' 94h'+(600*d.length/duration)).join(''));
+      el('Range').hidden=!dips.length;
+      el('Section').replaceChildren(new Option('Full comparison','0'));
+      dips.forEach((d,i)=>el('Section').add(new Option(
+        'Gap '+(i+1)+' at '+d.at.toFixed(2)+' s ('+Math.round(d.length*1000)+' ms)',String(i+1))));
       const notes=['Speech aligned. Changes can also come from recording gain or the playback device.'];
       if(dips.length)notes.push('Listen near '+dips[0].at.toFixed(2)+' s for a drop in the received clip.');
       if(peaks[1]>=.99999)notes.push('Received audio reaches full scale.');
@@ -237,10 +257,11 @@ const CallCheck=(()=>{
         clearTimeout(self.timeout);
         const when=ctx.currentTime+.04;
         self.sources[0].onended=()=>{if(job===self)stop();};
-        for(const source of self.sources)source.start(when);
+        const [from,to]=bounds();
+        for(const source of self.sources)source.start(when,from,to-from);
         function cursor(){
           if(job!==self)return;
-          el('Head').style.left=Math.min(100,Math.max(0,(ctx.currentTime-when)*100/result.duration))+'%';
+          el('Head').style.left=Math.min(100,(from+Math.max(0,ctx.currentTime-when))*100/result.duration)+'%';
           self.frame=requestAnimationFrame(cursor);
         }
         cursor();
@@ -256,6 +277,7 @@ const CallCheck=(()=>{
     };
     el('Before').onclick=()=>select(0);el('After').onclick=()=>select(1);
     el('Output').onchange=()=>{el('Play').disabled=!el('Output').value;};
+    el('Section').onchange=stop;
     el('Play').onclick=play;
     el('Clear').onclick=clear;
     panel.ontoggle=()=>{if(!panel.open)clear();};

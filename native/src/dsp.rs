@@ -14,8 +14,8 @@ pub type Frame = [f32; BLOCK];
 // Align graphs at a common point, including when a preset swaps suppressors.
 // Publish the block in the same callback that completes it. Packets shorter
 // than a block can leave 0..479 frames in the assembler (reported separately).
-// DeepFilterNet3 needs 30 ms plus downstream VST lookahead.
-pub const ALIGN: usize = 4 * BLOCK;
+// 3 DF3 hops, Nova, Kotelnikov, LoudMax ISP, optional Adaptive repair.
+pub const ALIGN: usize = 3 * BLOCK + 184 + 184 + 66 + LOOK;
 pub const LATENCY: usize = ALIGN;
 // On an interruption allow for every unsubmitted partial block too.
 pub const FLUSH: usize = LATENCY + BLOCK;
@@ -241,16 +241,20 @@ impl Graph {
                 0.
             };
         }
+        let mut snr = None;
         for s in &mut self.stages {
             match s {
                 Stage::Repair(r) => r.process(block),
-                Stage::DeepFilter(net) => net.process(block),
+                Stage::DeepFilter(net) => {
+                    net.process(block);
+                    snr = Some(net.snr_db);
+                }
                 Stage::Cleanup(c) => self.invalid += c.process(block),
                 Stage::Distance(d) => d.process(block),
                 Stage::Leveler(l) => l.process(block),
                 Stage::Filter(f) => f.apply(block),
                 Stage::Gate(g) => {
-                    g.process(block);
+                    g.process(block, snr);
                     self.threshold = Some(g.threshold())
                 }
                 Stage::Effect(p) => {

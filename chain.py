@@ -568,7 +568,7 @@ def builtin_presets(lib):
     # every preset lands on the same loudness (-17 LUFS), so switching changes the sound, not the volume.
     return {
         "Podcast Deep": p(lowcut={"on": True, "freq": 75}, denoise={"on": True, "model": "df3", "strength": "light"},
-                          gate={"on": True, "thresh": -48, "range": 25}, bass={"gain": 4, "freq": 140, "q": 0.8},
+                          gate={"on": True, "thresh": -45, "range": 25}, bass={"gain": 4, "freq": 140, "q": 0.8},
                           mud={"gain": -4, "freq": 380, "q": 1.2}, presence={"gain": 2.5, "freq": 3800, "q": 0.9},
                           deesser={"on": True, "freq": 6500, "thresh": -36, "q": 1.0},
                           comp={"on": True, "thresh": -29, "ratio": 3, "attack": 8, "release": 140, "knee": 6, "makeup": 9}),

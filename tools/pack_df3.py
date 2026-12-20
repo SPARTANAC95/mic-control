@@ -82,6 +82,14 @@ def pack(folder):
                 if op == 'Conv' and a.ndim == 4 and a.shape[2:] == (1, 1):
                     a = a.reshape(a.shape[:2]).T
                 data.extend(a.tobytes())
+        if name == "enc":
+            # Encoder's local signal-to-noise estimate, taken from the
+            # same verified graph. This head does not modify the waveform.
+            for key, shape in (("onnx::MatMul_337", [512, 1]), ("lsnr_fc.0.bias", [1])):
+                t = weights[key]
+                if items(t, 1) != shape:
+                    raise ValueError("Unexpected local SNR head")
+                data.extend(val(t, 9))
     return data
 
 

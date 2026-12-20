@@ -11,7 +11,7 @@ const BANDS: [usize; 32] = [
 ];
 const CHANNELS: usize = 64;
 const HISTORY: usize = LOW * CHANNELS;
-const COUNT: usize = 2_133_871;
+const COUNT: usize = 2_133_871 + 513;
 #[repr(C, align(64))]
 struct Aligned([u8; COUNT * 4]);
 static PARAMS: Aligned = Aligned(*include_bytes!("df3.bin"));
@@ -283,7 +283,7 @@ impl Network {
             down: vec![0.; HISTORY / 2],
         }
     }
-    fn forward(&mut self, e: &[f32; 32], s: &[f32; 192]) -> ([f32; 32], [f32; N]) {
+    fn forward(&mut self, e: &[f32; 32], s: &[f32; 192]) -> ([f32; 32], [f32; N], f32) {
         let mut w = Weights(params());
         self.erb.copy_within(32.., 0);
         self.erb[64..].copy_from_slice(e);
@@ -306,6 +306,15 @@ impl Network {
         relu(&mut c);
         add_scaled(&mut c, 1., &e3);
         let emb = w.recurrent(&c, &mut self.hidden[..1]);
+
+        // The verified encoder also outputs local SNR. Reuse its embedding
+        // for the sidechain without adding a second detector or lookahead.
+        let weights = w.take(512);
+        let mut score = w.take(1)[0];
+        for (value, weight) in emb.iter().zip(weights) {
+            score += value * weight;
+        }
+        let snr = 50. * sigmoid(score) - 15.;
 
         let mut a = w.recurrent(&emb, &mut self.hidden[1..3]);
         let mut b = [0.; 512];
@@ -346,7 +355,7 @@ impl Network {
             *a += b.tanh()
         }
         debug_assert!(w.0.is_empty());
-        (mask, coef)
+        (mask, coef, snr)
     }
 }
 
@@ -359,6 +368,7 @@ pub struct Deep {
     means: [f32; 32],
     unit: [f32; LOW],
     startup: u8,
+    pub snr_db: f32,
 }
 impl Deep {
     pub fn new() -> Self {
@@ -371,6 +381,7 @@ impl Deep {
             means: std::array::from_fn(|i| -60. - 30. * i as f32 / 31.),
             unit: std::array::from_fn(|i| 0.001 - 0.0009 * i as f32 / 95.),
             startup: 2,
+            snr_db: -15.,
         }
     }
     pub fn process(&mut self, x: &mut [f32; H]) {
@@ -415,7 +426,8 @@ impl Deep {
             x.fill(0.);
             return;
         }
-        let (mask, coef) = self.net.forward(&features, &low);
+        let (mask, coef, snr) = self.net.forward(&features, &low);
+        self.snr_db = snr;
         let mut i = 0;
         for (gain, count) in mask.into_iter().zip(BANDS) {
             for _ in 0..count {

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 EXE = ROOT / "native" / "bin" / "MicLive.exe"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LABEL = "CABLE Input (VB-Audio Virtual Cable)"
-LATENCY = 40.0  # 1920 frames. The partial input packet is measured separately.
+LATENCY = 1890 / 48  # 39.375 ms. The partial input packet is measured separately.
 
 
 def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=False):

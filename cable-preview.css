@@ -44,6 +44,8 @@
 #ccB {stroke:#a991fb}
 #ccGaps {stroke:var(--yellow); stroke-width:3px}
 #ccHead {position:absolute; top:0; bottom:0; width:1px; background:var(--text)}
+#ccRange:not([hidden]) {display:flex; align-items:center; gap:12px; font-size:12px; color:var(--muted); margin:12px 0}
+#ccSection {min-width:0; flex:1; max-width:320px}
 #ccOutput {flex:1 1 190px; min-width:0; max-width:100%}
 #ccResult .seg {min-width:182px}
 #ccGuide {font-size:12px; color:var(--muted)}

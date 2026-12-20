@@ -323,7 +323,7 @@ fn main() {
         Some("--live") => run(false, &dir),
         Some("--simulate") => run(true, &dir),
         Some("--version") => {
-            println!("Mic Control Rust Live 1.7");
+            println!("Mic Control Rust Live 1.8");
             Ok(())
         }
         _ => Err("Choose a valid Mic Control mode".into()),

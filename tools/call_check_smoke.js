@@ -46,13 +46,17 @@ async page=>{
   check((await page.innerText('#ccStats')).includes('-6.0 dB'),'Incorrect level change');
   check((await page.innerText('#ccStatus')).includes('Listen near'),'Missing gap');
   check(await page.locator('#ccOutput option').count()===2 && await page.isDisabled('#ccPlay'),'Unsafe output');
+  check(await page.isVisible('#ccRange'),'Missing gap selector');
+  await page.selectOption('#ccSection','1');
+  check(await page.locator('#ccHead').evaluate(el=>parseFloat(el.style.left)>20),'Gap cue did not move');
   await page.selectOption('#ccOutput','hp');
   await page.click('#ccPlay');
   await page.waitForFunction(()=>sinkCalls.length===1 && parseFloat(document.querySelector('#ccHead').style.left)>0);
   await page.click('#ccAfter');
   check(await page.getAttribute('#ccAfter','aria-pressed')==='true','Did not switch');
   check(await page.evaluate(()=>sinkCalls.join()==='hp'),'Changed device to switch versions');
-  await page.click('#ccPlay');
+  await page.selectOption('#ccSection','0');
+  check((await page.innerText('#ccPlay'))==='Play','Changing range left playback running');
   await page.locator('#callCheck').screenshot({path:'output/call.png'});
   for(const width of [320,375,760,1320]){
     await page.setViewportSize({width,height:840});
