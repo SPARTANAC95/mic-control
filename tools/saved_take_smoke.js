@@ -10,7 +10,7 @@ async page=>{
   await page.click('[data-go=mic]');
   const initial=await page.evaluate(()=>{
     Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:()=>{throw Error('Unexpected input');}});
-    state.apo.detached=true;
+    Object.assign(state.apo,{installed:true,onDevice:true,detached:true,hooked:false,micConnected:false});
     state.monitor.output='default';
     const start=AudioBufferSourceNode.prototype.start;
     window.played=[];
@@ -23,7 +23,7 @@ async page=>{
     renderStatus();
     return JSON.stringify([cur,state.applied,bypass]);
   });
-  check((await page.innerText('#banners')).includes('Rust Live settings'),'Disconnected route hint');
+  check((await page.innerText('#banners')).includes('Connect mic'),'Disconnected route hint');
   await page.click('#voiceLabBtn');
   check(await page.isChecked('#vlNative'),'Smart gate preview did not use Rust Live');
   check(!reads && await page.isVisible('#vlReference'),'Unexpected auto load or missing control');

@@ -127,10 +127,10 @@
           <TextBlock x:Name="MuteText" Text="Mute mic"/>
          </StackPanel>
         </Button>
-        <Button x:Name="LiveButton" Click="Live_Click" IsEnabled="False" Background="{StaticResource Mint}" Foreground="#092A20" Margin="10,0,0,0" MinWidth="153" MinHeight="41" FontWeight="SemiBold" AutomationProperties.Name="Start or stop Rust Live">
+        <Button x:Name="LiveButton" Click="Live_Click" IsEnabled="False" Background="{StaticResource Mint}" Foreground="#092A20" Margin="10,0,0,0" MinWidth="153" MinHeight="41" FontWeight="SemiBold" AutomationProperties.Name="Microphone action">
          <StackPanel Orientation="Horizontal">
-          <Path x:Name="RunIcon" Data="M1,1 L11,7 L1,13 Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-          <TextBlock x:Name="LiveText" Text="Start Rust Live"/>
+          <Path x:Name="RunIcon" Visibility="Collapsed" Data="M1,1 H12 V12 H1 Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+          <TextBlock x:Name="LiveText" Text="Edit voice"/>
          </StackPanel>
         </Button>
        </StackPanel>
@@ -141,7 +141,7 @@
         <Grid>
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <DockPanel>
-          <Button Style="{StaticResource ghost}" DockPanel.Dock="Right" Content="Edit in Studio  ↗" HorizontalAlignment="Right" Click="Edit_Click" Foreground="{StaticResource Mint}" Margin="0,0,-10,0"/>
+          <Button x:Name="EqEdit" Style="{StaticResource ghost}" DockPanel.Dock="Right" Content="Edit in Studio  ↗" HorizontalAlignment="Right" Click="Edit_Click" Foreground="{StaticResource Mint}" Margin="0,0,-10,0"/>
           <TextBlock x:Name="EqTitle" Style="{StaticResource heading}" Text="Voice EQ"/>
          </DockPanel>
          <local:ResponsePlot x:Name="Response" Grid.Row="1" MinHeight="186" Margin="0,9,0,13" AutomationProperties.Name="Frequency response of configured EQ"/>
@@ -161,7 +161,31 @@
          </UniformGrid>
         </Grid>
        </Border>
-       <Border x:Name="EngineCard" Grid.Column="2" Style="{StaticResource tile}">
+       <Border x:Name="MicCard" Grid.Column="2" Style="{StaticResource tile}">
+        <Grid>
+         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+         <DockPanel Margin="0,3,0,6">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+           <Ellipse x:Name="MicDot" Width="7" Height="7" Fill="#939AA3" Margin="0,0,7,0"/>
+           <TextBlock x:Name="MicStatus" FontSize="12.5" Text="Checking"/>
+          </StackPanel>
+          <TextBlock Style="{StaticResource heading}" Text="Microphone"/>
+         </DockPanel>
+         <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,8,0,9">
+          <TextBlock x:Name="WindowsInput" FontSize="21" FontWeight="SemiBold" Text="Select input"/>
+          <TextBlock x:Name="Adapter" Style="{StaticResource muted}" Margin="0,3,0,0"/>
+         </StackPanel>
+         <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="#303338" Padding="0,9,0,8">
+          <StackPanel VerticalAlignment="Center">
+           <TextBlock Style="{StaticResource muted}" Text="Headphone monitor"/>
+           <TextBlock x:Name="Phones" Margin="0,5,0,0" FontSize="14" Text="Off"/>
+           <TextBlock x:Name="MonitorInfo" Style="{StaticResource muted}" Margin="0,4,0,0"/>
+          </StackPanel>
+         </Border>
+         <Button Grid.Row="3" Click="Settings_Click" Content="Device settings" Margin="0,5,0,0"/>
+        </Grid>
+       </Border>
+       <Border x:Name="EngineCard" Grid.Column="2" Style="{StaticResource tile}" Visibility="Collapsed">
         <Grid>
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <DockPanel Margin="0,3,0,12">
@@ -199,10 +223,17 @@
        <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel>
-         <Button DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Diagnostics  ↗" Click="Diagnostics_Click" Foreground="{StaticResource Mint}" Margin="0,-4,-10,-4"/>
-         <TextBlock x:Name="SessionTitle" Style="{StaticResource heading}" Text="Session health"/>
+         <Button x:Name="DiagnosticsLink" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Diagnostics  ↗" Click="Diagnostics_Click" Foreground="{StaticResource Mint}" Margin="0,-4,-10,-4"/>
+         <TextBlock x:Name="SessionTitle" Style="{StaticResource heading}" Text="Voice settings"/>
         </DockPanel>
-        <UniformGrid x:Name="HealthRow" Grid.Row="1" Columns="5" Margin="0,14,0,13">
+        <UniformGrid x:Name="ToneRow" Grid.Row="1" Columns="5" Margin="0,14,0,13">
+         <StackPanel><TextBlock Text="Low cut" Style="{StaticResource muted}"/><TextBlock x:Name="LowCut" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel><TextBlock Text="Bass" Style="{StaticResource muted}"/><TextBlock x:Name="Bass" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel><TextBlock Text="Low mids" Style="{StaticResource muted}"/><TextBlock x:Name="Mids" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel><TextBlock Text="Presence" Style="{StaticResource muted}"/><TextBlock x:Name="Presence" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel><TextBlock Text="Compression" Style="{StaticResource muted}"/><TextBlock x:Name="Ratio" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+        </UniformGrid>
+        <UniformGrid x:Name="HealthRow" Visibility="Collapsed" Grid.Row="1" Columns="5" Margin="0,14,0,13">
          <StackPanel ToolTip="Suspected gaps in processed audio">
           <TextBlock Text="Dropouts" Style="{StaticResource muted}"/><TextBlock x:Name="Dropouts" FontSize="20" Margin="0,2,0,0" Text="—"/>
          </StackPanel>

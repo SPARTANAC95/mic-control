@@ -56,6 +56,11 @@ public partial class MainWindow
         // This endpoint exists only on the isolated fixture. Exercise the
         // real JSON routes against its temporary mixer and never start audio.
         bool startingMute=muted, startingProfile=live.Flag("adaptive");
+        await Command("detach",new {});
+        Require(LiveButton.IsEnabled && LiveText.Text=="Connect mic","Missing one-click reconnect");
+        Live_Click(this,new RoutedEventArgs());
+        await Until(()=>!busy);
+        Require(state.Get("apo").Flag("micConnected") && !live.Flag("active") && LiveText.Text=="Edit voice","Reconnect required a cable");
         await Command("mixer",new {micMute=!startingMute});
         Require(muted!=startingMute,"Native mute command was not applied to the fixture.");
         await Command("mixer",new {micMute=startingMute});
@@ -113,12 +118,36 @@ public partial class MainWindow
         live=state.Get("live");
         RenderMix(); RenderLive();
         SaveView("idle");
+        Require(LiveText.Text=="Connect mic" && LiveButton.IsEnabled && EngineCard.Visibility==Visibility.Collapsed,
+            "Detached overview must offer direct connection without starting a cable.");
+        mixer["apo"]!["onDevice"]=false;
+        state=JsonSerializer.SerializeToElement(mixer);
+        RenderLive();
+        Require(LiveButton.IsEnabled && LiveText.Text=="Set up mic","Missing setup link for an unregistered mic");
+        mixer["apo"]!["onDevice"]=true;
+        mixer["apo"]!["detached"]=false;
+        mixer["apo"]!["micConnected"]=true;
+        mixer["apo"]!["missingPlugins"]=new System.Text.Json.Nodes.JsonArray();
+        state=JsonSerializer.SerializeToElement(mixer);
+        RenderMix(); RenderLive();
+        Require(MicStatus.Text=="Connected" && ListenText.Text=="Monitor mic" && LiveText.Text=="Edit voice" &&
+            MuteButton.IsEnabled && ToneRow.IsVisible && !EngineCard.IsVisible && !Standard.IsVisible &&
+            Hint.Text.Contains("Analogue 1 + 2") && !Hint.Text.Contains("CABLE"),"Direct microphone view");
+        SaveView("direct");
+        Width=930;Height=680;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        SaveView("direct-compact");
+        Width=1150; Height=782;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        mixer["apo"]!["detached"]=true;
+        mixer["apo"]!["micConnected"]=false;
+        state=JsonSerializer.SerializeToElement(mixer);
         var trend=Enumerable.Range(0,60).Select(i=>new double[]{59-i,68+4*Math.Sin(i*.4),12+3*Math.Cos(i*.65),i==35?1:0});
         live=JsonSerializer.SerializeToElement(new{active=true,available=true,running=true,
             status=new {elapsedSec=734, peak=.32, recentCpuPct=12.3,dropouts=0,crackles=0,underruns=0,repeats=0,overBudget=0},
             pulse=new {link="signal",pathMs=68.5,trend},game=new{active=false}});
         RenderLive();
-        Require(Status.Text=="Cable signal" && Game.IsEnabled && MuteButton.IsEnabled,"Ready cable");
+        Require(Status.Text=="Cable signal" && Game.IsEnabled && MuteButton.IsEnabled && EngineCard.IsVisible && LiveText.Text=="Stop cable" && MuteText.Text=="Mute cable","Ready cable");
         Require(Listen.IsEnabled && ListenText.Text=="Monitor cable","Missing cable return");
         SaveView("running");
         Width=930; Height=680;

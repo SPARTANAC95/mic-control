@@ -9,6 +9,11 @@
 #stStopLive:hover {color:#ffb9c2}
 #liveStop {border-color:#6e3d4c; background:#39212c}
 #liveStop:hover:enabled {background:#482833}
+#cableOptions {min-width:0}
+#cableOptions > summary {cursor:pointer; padding:14px 18px; border:1px solid var(--line); border-radius:12px; background:var(--card); font-size:14px; font-weight:600}
+#cableOptions > summary:hover {border-color:var(--accent)}
+#cableOptions > summary span {display:inline-block; margin-left:8px; font-size:13px; font-weight:400; color:var(--muted)}
+#cableOptions[open] > summary:not([hidden]) {margin-bottom:10px}
 #liveEngine {scroll-margin-top:12px; overflow-wrap:anywhere; container-type:inline-size}
 #liveEngine:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
 #liveEngine button:disabled {opacity:.55; cursor:not-allowed}

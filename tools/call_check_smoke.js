@@ -20,6 +20,7 @@ async page=>{
       Object.defineProperty(this,'sinkId',{value:id});
     }});
   });
+  await page.click('#cableOptions > summary');
   await page.click('#callCheck summary');
   const voice=(delay,amp,seed=31)=>{
     const n=48000*(8+delay), buf=Buffer.alloc(44+n*2);

@@ -39,6 +39,7 @@ const LiveEngine = (() => {
 
   function open() {
     go('settings');
+    $('#cableOptions').open = true;
     requestAnimationFrame(() => {
       if (page !== 'settings') return;
       const card = $('#liveEngine');
@@ -244,7 +245,8 @@ const LiveEngine = (() => {
     $('#perfLoad').onclick = () => test('load');
     $('#perfCompare').onclick = () => test('compare');
     $('#perfCancel').onclick = () => test('cancel');
-    $('#liveBtn').onclick = $('#stLive').onclick = open;
+    $('#liveBtn').onclick = open;
+    $('#stLive').onclick = () => state.live?.active ? open() : go('settings');
     $('#liveSetup').onclick = () => {
       $('#detachBtn').scrollIntoView({block:'center'});
       $('#detachBtn').focus({preventScroll:true});
@@ -566,7 +568,7 @@ const LiveEngine = (() => {
     const s = status();
     const edits = dirty() ? 'Apply or revert your edits first.' : '';
     const startBlock = edits || (l.check?.busy ? 'Finish the performance test first.' : '') || l.blocked || (!l.available ? 'The native engine is unavailable.' :
-      attached ? 'Disconnect Equalizer APO before starting Rust Live.' :
+      attached ? 'Disconnect Microphone effects before starting the cable.' :
       state.monitor?.on ? 'Turn off Monitor before starting Rust Live.' : '');
     const lock = edits || (pending ? 'Wait for the engine to finish switching.' : '');
     const gateLock = lock || (active && l.protected ? 'Turn off protected mode to change the gate while live.' : '');
@@ -597,8 +599,8 @@ const LiveEngine = (() => {
       (l.running && l.pulse?.link!=='stale' ? 'CABLE Output' : 'Wait for Rust Live') : dev.name);
     set($('#liveRail'), active ?
       'Rust Live sends to CABLE Input. Cable mute silences this voice feed only. Apps using your physical mic still hear it. Quit stops the feed.' :
-      apo ? 'Select your physical mic in Discord to hear Equalizer APO. Closing Mic Control leaves APO connected. Use Disconnect to stop its processing.' :
-      state.apo.detached ? 'The physical mic bypasses Mic Control. Start Rust Live to use CABLE Output or reconnect Equalizer APO for the physical mic.' :
+      apo ? 'Choose your microphone in Discord. Closing the window keeps your saved effects on this input.' :
+      state.apo.detached ? 'Reconnect to restore effects directly on your mic. Start cable only if you want to use CABLE Output instead.' :
       'Check the microphone and Equalizer APO connection before relying on effects or mute.');
     $('#liveProtect').disabled = !!lock;
     $('#liveProtect').setAttribute('aria-checked', String(!!l.protected));
@@ -647,7 +649,10 @@ const LiveEngine = (() => {
 
   function render() {
     const l = state.live;
-    $('#liveEngine').hidden = $('#liveBtn').hidden = !l;
+    const options = $('#cableOptions');
+    options.hidden = $('#liveBtn').hidden = !l;
+    if (l?.active) options.open = true;
+    options.querySelector('summary').hidden = !!l?.active;
     if (!l) return;
     confirmMute();
     const active = !!l.active;
@@ -666,7 +671,7 @@ const LiveEngine = (() => {
     $('#latChip').title = active ? 'Estimated local delay includes DSP, partial block and queued frames. Microphone hardware and Discord add delay.'
       : 'Estimated delay reported by active plugins. Device and wireless delays are additional.';
     if (active) updateStrip(l);
-    else $('#stLive').title='Open audio engine settings';
+    else $('#stLive').title='Open microphone settings';
     if (page === 'settings') renderPanel();
   }
 

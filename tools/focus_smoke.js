@@ -10,6 +10,7 @@ async page=>{
     takeState(await api('/api/apply',{}));
   },voice);
   await page.click('[data-go=settings]');
+  await page.click('#cableOptions > summary');
   await page.click('#profileAdaptive');await idle();
   if(!before.denoise.on)check(await page.isDisabled('#liveFocus'),'Enabled without noise suppression');
   await apply({...before,enabled:true,denoise:{on:true,model:'rnnoise',strength:'light'}});
@@ -17,6 +18,7 @@ async page=>{
   await page.waitForSelector('#liveFocus[aria-checked=true]');
   await page.reload();await idle();
   await page.click('[data-go=settings]');
+  await page.click('#cableOptions > summary');
   await page.waitForSelector('#liveFocus[aria-checked=true]');
   await page.locator('#voiceProfiles').screenshot({path:'output/focus-switch.png'});
   const seen=[];

@@ -2,11 +2,11 @@
 
 ## Windows app
 
-Open **MicControl.exe** in the project folder. Keep it next to `server.py`. The dashboard is a native .NET 9 WPF window. It starts or reuses the local Python controller. The Rust worker still owns the audio stream. Launching the window does not start Rust Live.
+Open **MicControl.exe** in the project folder. Keep it next to `server.py`. The dashboard is a native .NET 9 WPF window. It starts or reuses the local Python controller. Opening the window keeps the selected microphone and saved preset. The optional virtual cable starts only on request.
 
-- **Overview** displays the configured 48 kHz EQ curve. Hover over it for the calculated gain at a frequency. The curve excludes the preamp and dynamic effects. The separate cable meter only displays a current signal from the Rust worker.
-- Choose **Standard** for your saved sound or **Adaptive** for additional speech protection. The selection applies to Rust Live and is stored separately from the preset. Use **Start Rust Live** only when ready to send to VB-CABLE. While live, **Mute** silences that feed only.
-- The last 30 seconds of estimated local delay (mint, 0–100 ms) and audio thread CPU (blue, 0–100% of one core) appear under the readouts. Open **Diagnostics** for event history, tests and reports. **Start game check** marks a period of a live session without storing audio.
+- **Overview** shows your Windows microphone, voice settings and the configured EQ curve at 48 kHz. Hover over the curve to see the calculated gain at a frequency. The curve excludes the preamp and dynamic effects.
+- For direct use, select the same input in Discord and games that you see under **Microphone**, for example **Analogue 1 + 2 (Focusrite USB Audio)**. **Connect mic** restores the saved effects through Equalizer APO. **Monitor mic** lets you listen to the Windows input. **Edit voice** opens the microphone editor.
+- **Studio** → **Settings** → **Advanced audio** contains the optional Rust Live virtual cable, its Standard and Adaptive profiles, and diagnostics. While the cable is active, Overview shows its signal, estimated delay, audio thread CPU and session counters. **Mute cable** affects only this feed. **Stop cable** ends it. To restore direct processing, choose **Connect mic** and use the physical input in your apps.
 - **Studio** loads the full editor on demand using the Windows WebView2 runtime. **Voice Lab** opens the comparison tools inside that editor. Browser-specific favorites and tabs may differ. Presets and audio settings are shared. Use **Mic-Control-Browser.bat** for the standalone browser fallback.
 - Closing the window keeps the tray running when available. **Quit** stops Rust Live and monitoring. Equalizer APO keeps any connected, applied Windows processing. Choose **Disconnect and quit** from the tray to remove that too.
 
@@ -67,7 +67,7 @@ Closing Voice Lab clears its working copies. Any previously enrolled reference r
 
 **Voice check** records six seconds only after you press Record. Local mic plays the Windows input as mono PCM. Voice chat plays a parallel mono Opus encode targeting 32 kbps. Both use your chosen test output. Closing the panel discards both recordings. Discord filters and network effects are outside this comparison. Try **User Settings → Voice & Video → Mic Test → Let’s Check** in Discord.
 
-**Quit and keep saved sound** stops the controller and restores your saved processing in Windows. **Disconnect and quit** removes processing until **Settings → Equalizer APO → Reconnect**. Disconnect also removes software mute. Mute in the call or on the device before disconnecting.
+**Quit and keep saved sound** stops the controller and restores your saved processing in Windows. **Disconnect and quit** removes processing until **Settings → Microphone effects → Reconnect**. Disconnect also removes software mute. Mute in the call or on the device before disconnecting.
 
 ### Editing
 
@@ -80,15 +80,15 @@ The highlighted name follows the last matching preset you chose, even if several
 - **Spectrum** opens the same input as **Meter**. **Freeze** holds the graph while the input meter continues. The two bars show RMS levels. Click the peak readout to clear the 1.5-second hold and the overload count. These are sample peaks. The graph uses a separate scale for the live spectrum and the filter response.
 - On **Guitar**, start the tuner and pluck one string at a time. It listens to the processed mix, so stay quiet and turn off pitch effects. Leaving the page stops tuning. A meter already running stays on.
 
-## Rust Live for Discord
+## Optional virtual cable for Discord (Rust Live)
 
-Rust Live is an optional Windows x64 engine. It runs the selected mic through the installed voice effects and sends mono audio to VB-Audio **CABLE Input**. Discord receives **CABLE Output**. Normal startup keeps your existing engine and saved mix. Rust Live never starts automatically on launch. **Settings → Rust Live** shows the selected microphone, its processing path and which input to choose in Discord. This is guidance. Mic Control cannot see Discord’s current selection.
+Rust Live is an optional Windows x64 engine. It runs the selected mic through the installed voice effects and sends mono audio to VB-Audio **CABLE Input**. Discord receives **CABLE Output**. Normal startup keeps your existing engine and saved mix. Rust Live never starts automatically on launch. **Settings → Advanced audio** shows the selected microphone, its processing path and which input to choose in Discord. This is guidance. Mic Control cannot see Discord’s current selection.
 
 1. To audition it first, open **Voice Lab**, check **Compare Rust Live profiles** and load a dry recording. This processes the take locally without changing the live route. The Opus track approximates voice chat.
 2. Mute yourself in the call. Choose a 48 kHz microphone in Settings and use input 1, input 2 or a mono mix. With Guitar enabled, mute Guitar to use input 1. Turn off Monitor and any Soundboard mic feed. Clips alone can still play.
-3. Apply or revert pending edits. In **Settings → Equalizer APO** choose **Disconnect**. This removes Mic Control processing and mute from the physical input and disables Sound modes. Other applications can hear the physical mic.
-4. In **Settings → Rust Live** select **Start Rust Live**. Wait for a running status. In Discord select **CABLE Output** as the input device and use Mic Test before unmuting. The cable playback endpoint must be the standard VB-Audio CABLE Input at 48 kHz, mono or stereo.
-5. **Mute cable** and the tray shortcut mute only this voice feed. The raw microphone and independent audio such as Soundboard clips stay available. Closing to the tray leaves the session running. **Stop Rust Live** or Quit ends it. To return to the original setup, mute the call, stop Rust Live, choose **Reconnect** and select the physical mic in Discord again.
+3. Apply or revert pending edits. In **Settings → Microphone effects** choose **Disconnect**. This removes Mic Control processing and mute from the physical input and disables Sound modes. Other applications can hear the physical mic.
+4. In **Settings → Advanced audio** select **Start cable**. Wait for a running status. In Discord select **CABLE Output** as the input device and use Mic Test before unmuting. The cable playback endpoint must be the standard VB-Audio CABLE Input at 48 kHz, mono or stereo.
+5. **Mute cable** and the tray shortcut mute only this voice feed. The raw microphone and independent audio such as Soundboard clips stay available. Closing to the tray leaves the session running. **Stop cable** or Quit ends it. To return to the original setup, mute the call, stop Rust Live, choose **Reconnect** and select the physical mic in Discord again.
 
 **Mic → Noise suppression** selects one filter at a time. **DeepFilterNet3** is the default model for new settings and the **Podcast Deep** preset. **Off** bypasses suppression. **RNNoise** exposes Light, Medium and Strong voice thresholds. Existing saved sounds using RNNoise retain it. Both filters require 48 kHz. The model is part of the voice preset and does not change your microphone gain or gate threshold.
 
@@ -124,12 +124,12 @@ The engine adjusts queue depth for jitter and corrects device clock drift. It wa
 
 ### Preview and performance
 
-In **Settings → Rust Live**, mute your call in Discord, keep the cable feed running and choose **Discord input preview → Record 8 s**. Grant microphone permission for this site in Chrome or Edge if needed. The preview accepts a single named VB-Audio CABLE Output and includes any soundboard clips sent there. Choose your headphones and press **Play**. The take stays in browser memory and is discarded when you leave Settings or hide the page. This is the local input before Discord applies its own processing. Remote call quality also depends on the network and receiving device.
+In **Settings → Advanced audio**, mute your call in Discord, keep the cable feed running and choose **Discord input preview → Record 8 s**. Grant microphone permission for this site in Chrome or Edge if needed. The preview accepts a single named VB-Audio CABLE Output and includes any soundboard clips sent there. Choose your headphones and press **Play**. The take stays in browser memory and is discarded when you leave Settings or hide the page. This is the local input before Discord applies its own processing. Remote call quality also depends on the network and receiving device.
 
 ### Compare received audio
 
 1. With permission, record the same spoken passage on your local cable and the listener's device. Keep other voices and music out. Use clips of 2 to 20 seconds each, up to 12 MB. WAV works well.
-2. Open **Settings → Rust Live → Compare received audio**. Load the local clip, or use **Use for comparison** after an eight-second cable preview. Add the listener's recording. Importing files does not require a live session or open your microphone.
+2. Open **Settings → Advanced audio → Compare received audio**. Load the local clip, or use **Use for comparison** after an eight-second cable preview. Add the listener's recording. Importing files does not require a live session or open your microphone.
 3. Choose physical headphones and press **Play**. Switch between **Local** and **Received** at the same position. Playback attenuates the louder clip to match typical speech. The reported change is before matching.
 4. Check any highlighted dips by ear. Use **Listen to** to choose a gap. Play **Local** and **Received** to hear the same passage with up to 650 ms on either side. Select **Full comparison** to replay both tracks from the start. The app aligns energy patterns in 20 ms steps, rejects ambiguous matches and marks sustained drops of at least 80 ms. File offsets do not measure network delay. Gain, filters, codecs and recording conditions can all affect the difference. The app cannot confirm the origin of an uploaded clip or attribute a dip to packet loss.
 5. Closing the panel, leaving Settings or hiding the page clears both clips. Audio is processed in the local page and never sent to a server.
@@ -194,7 +194,7 @@ your own saved sounds restore everything.
 - Use **Update** to replace a saved sound, or **Rename** to give it a new name. After **Delete**,
   the message offers **Undo** for five seconds. Saving a new preset requires an unused name.
   In a narrow window, open **Presets** at the top of Mic or Guitar to see your sounds.
-- **Settings → Equalizer APO → Disconnect** is the off-switch: it takes Mic Control out of Equalizer APO's
+- **Settings → Microphone effects → Disconnect** is the off-switch: it takes Mic Control out of Equalizer APO's
   config (your own lines stay), so every app gets the untouched mic until you click **Reconnect**.
 
 ## Built to be left alone

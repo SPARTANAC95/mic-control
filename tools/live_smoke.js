@@ -37,6 +37,10 @@ async page => {
     takeState(clone(saved));
     go('mic');
   });
+  await click('#stLive');
+  check(await page.isVisible('#deviceSel') && !await page.isVisible('#liveEngine') &&
+    await page.isVisible('#cableOptions > summary'), 'Mic status should open direct settings with the cable collapsed');
+  await click('[data-go=mic]');
   await click('#liveBtn');
   check(await page.isVisible('#liveEngine'), 'No engine settings');
   check((await page.innerText('#liveOutput')).includes('Equalizer APO') &&
@@ -55,6 +59,8 @@ async page => {
     takeState(clone(liveSim));
   });
   check(await page.isDisabled('#stMute'), 'Physical mute enabled while detached');
+  check(await page.isVisible('#banners [data-act=hook]') && !await page.isVisible('#banners [data-act=live]'),
+    'Detached input should offer to restore the Windows mic');
   check((await page.innerText('#stMonitor')).includes('Preview mix'), 'Detached monitoring is ambiguous');
   await click('#stMonitor');
   check(await page.evaluate(()=>state.monitor.on && state.monitor.source==='preview' && !state.live.active), 'Private preview started a live feed');

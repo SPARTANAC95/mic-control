@@ -6,6 +6,7 @@ async page => {
   const mix = () => page.evaluate(() => JSON.stringify([cur, state.applied, state.live.smartGate, state.live.active, state.apo.detached]));
   const original = await mix();
   await page.click('[data-go=settings]');
+  await page.click('#cableOptions > summary');
   if (!(await page.evaluate(() => state.live.available))) {
     check(await page.isDisabled('#profileAdaptive'), 'Unavailable profile offered');
     return;
@@ -19,6 +20,7 @@ async page => {
   await page.reload();
   await idle();
   await page.click('[data-go=settings]');
+  await page.click('#cableOptions > summary');
   await page.waitForSelector('#profileAdaptive[aria-pressed=true]');
   await page.locator('#liveEngine').scrollIntoViewIfNeeded();
   await page.screenshot({path:'output/profile.png'});

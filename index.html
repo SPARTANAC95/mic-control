@@ -527,7 +527,7 @@
             <h2>Quick access</h2>
             <button data-tool="voiceLabBtn"><i data-badge="lab"></i>Voice Lab<span data-glyph="open"></span></button>
             <button data-tool="voiceCheckBtn"><i data-badge="check"></i>Voice check<span data-glyph="open"></span></button>
-            <button data-tool="liveBtn"><i data-badge="engine"></i>Rust Live<span data-glyph="open"></span></button>
+            <button data-tool="liveBtn"><i data-badge="engine"></i>Advanced audio<span data-glyph="open"></span></button>
             <button id="deskDevice"><i data-badge="settings"></i>Audio devices<span data-glyph="open"></span></button>
           </div>
           <button class="homePanel homeSound" id="deskSound" title="Open the microphone equalizer">
@@ -556,7 +556,7 @@
         <div id="studioBar">
           <div id="signalPath" aria-label="Jump to processing controls"></div>
           <div class="lab-tools">
-            <button class="btn" id="liveBtn" title="Set up Rust Live and protect your sound"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 11v2m3-4v6m3-4v2"/></svg>Rust Live</button>
+            <button class="btn" id="liveBtn" title="Open optional virtual cable and audio diagnostics"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 11v2m3-4v6m3-4v2"/></svg>Advanced</button>
             <button class="btn" id="voiceLabBtn" title="Calibrate your microphone and compare a single take across presets"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>Voice Lab</button>
           <div class="snapshots" aria-label="Compare preview settings"><span>Snapshots</span>
             <div id="snapA"></div><div id="snapB"></div>
@@ -697,23 +697,25 @@
       <section class="page" data-page="settings">
         <div class="grid">
           <section class="card" style="--i:0">
-            <h2>Microphone</h2><p class="desc" style="margin-bottom:16px">The Windows input Mic Control works on.</p>
+            <h2>Microphone</h2><p class="desc" style="margin-bottom:16px">Choose this same input in Discord and games to use your mic effects.</p>
             <select class="sel" id="deviceSel" aria-label="Microphone input"></select>
             <div class="kv" style="margin-top:16px" id="devInfo"></div>
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="sound">Windows sound settings</button></div>
           </section>
           <section class="card" style="--i:1">
-            <h2>Equalizer APO</h2><p class="desc" style="margin-bottom:16px">Applies your mix to the Windows mic for all apps. Stop Rust Live before reconnecting.</p>
+            <h2>Microphone effects</h2><p class="desc" style="margin-bottom:16px">Equalizer APO applies your preset directly to this Windows input. Use Reconnect to restore your saved effects.</p>
             <div class="kv" id="apoInfo"></div>
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="setup">Open Device Selector</button><button class="btn" data-act="hook">Reconnect</button><button class="btn ghost" id="detachBtn" data-act="detach" title="Switch Mic Control off everywhere: every app gets your untouched mic until you reconnect">Disconnect</button></div>
           </section>
-          <section class="card span2" style="--i:2" id="liveEngine" tabindex="-1" aria-labelledby="liveTitle">
+          <details class="span2" id="cableOptions">
+            <summary>Advanced audio <span>Virtual cable and diagnostics</span></summary>
+          <section class="card" style="--i:2" id="liveEngine" tabindex="-1" aria-labelledby="liveTitle">
             <div class="live-head">
-              <h2 id="liveTitle">Rust Live</h2>
+              <h2 id="liveTitle">Virtual cable (Rust Live)</h2>
               <span id="liveStatus" role="status">Off</span>
               <button class="btn" id="liveSetup" hidden>Find Disconnect</button>
-              <button class="btn white" id="liveStart" aria-describedby="liveHint liveRail" disabled>Start Rust Live</button>
-              <button class="btn" id="liveStop" hidden>Stop Rust Live</button>
+              <button class="btn white" id="liveStart" aria-describedby="liveHint liveRail" disabled>Start cable</button>
+              <button class="btn" id="liveStop" hidden>Stop cable</button>
             </div>
             <p id="liveProblem" role="alert" hidden></p>
             <p id="liveHint" class="desc" hidden></p>
@@ -814,6 +816,7 @@
               </div>
             </details>
           </section>
+          </details>
           <section class="card" style="--i:2">
             <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Choose your headphones here. Turn off Direct Monitor on your interface if you hear a second, dry voice. Cable monitoring includes everything sent to CABLE Output before Discord.</p>
             <select class="sel" id="outSel" aria-label="Monitor and test output"></select>
@@ -854,10 +857,10 @@
       <section class="page" data-page="help">
         <div class="grid">
           <section class="card" style="--i:0"><h2>Home and favorites</h2><p class="desc">Open <b>Home</b> to see the mic EQ and compare presets. Select the star beside a preset to pin it. Selecting its name previews the sound. Tabs share your edits, so you can switch pages or close a tab without losing a draft.</p></section>
-          <section class="card" style="--i:0"><h2>How it works</h2><p class="desc"><b>Equalizer APO</b> processes your Windows mic for every app. <b>Rust Live</b> sends your sound to a virtual cable. Choose <b>CABLE Output</b> as the input in each app that should hear it. Apps using the physical mic hear it raw, even if the cable is muted.</p></section>
+          <section class="card" style="--i:0"><h2>Use your microphone</h2><p class="desc">Choose your microphone in <b>Settings</b> and select the same input in Discord and games. <b>Microphone effects</b> uses Equalizer APO to apply your preset directly. Only choose <b>CABLE Output</b> when using the optional virtual cable. With the cable running, apps using the physical mic hear it raw, even if the cable is muted.</p></section>
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Edits preview while you tweak. Choose <b>Apply</b> to save or <b>Revert</b> to undo your edits. Turn on <b>Protected mode</b> in Settings to hold edits until Apply and pause A/B, Auto level and automatic reloads. Mute remains immediate.</p></section>
-          <section class="card" style="--i:1"><h2>Start Rust Live</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. If Guitar is enabled, mute it first. Apply or revert edits and stop Monitor. In <b>Settings → Equalizer APO</b>, choose <b>Disconnect</b>. Then <b>Start Rust Live</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
-          <section class="card" style="--i:1"><h2>Stop or switch engines</h2><p class="desc"><b>Disconnect</b> stops Windows processing, Sound modes and Mic Control mute. <b>Stop live</b> or quitting stops the cable feed. Your presets stay saved. To restore Windows processing after using Rust Live, stop it, select your physical mic in your chat app and choose <b>Reconnect</b>. Stay muted in the call while switching.</p></section>
+          <section class="card" style="--i:1"><h2>Optional virtual cable</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. If Guitar is enabled, mute it first. Apply or revert edits and stop Monitor. In <b>Settings → Microphone effects</b>, choose <b>Disconnect</b>. Open <b>Advanced audio</b>, choose <b>Start cable</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
+          <section class="card" style="--i:1"><h2>Stop or switch engines</h2><p class="desc"><b>Disconnect</b> stops Windows processing, Sound modes and Mic Control mute. <b>Stop cable</b> or quitting stops the cable feed. Your presets stay saved. To restore Windows processing after using Rust Live, stop it, select your physical mic in your chat app and choose <b>Reconnect</b>. Stay muted in the call while switching.</p></section>
           <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Preview mix</b> plays your Rust effects privately when Windows processing is disconnected. <b>Monitor cable</b> plays CABLE Output while Rust Live runs. <b>Monitor mic</b> plays the Windows input with Equalizer APO connected. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. With Rust Live, Test and Voice check capture the raw mic. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
           <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
@@ -884,8 +887,8 @@
 
   <footer class="status">
     <span class="st" id="stDevice" title="Microphone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Microphone</span></span>
-    <button class="st" id="stLive" title="Open audio engine settings"><i class="lamp"></i><span>Equalizer APO on</span></button>
-    <button class="st" id="stStopLive" hidden title="Stop Rust Live"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>Stop live</button>
+    <button class="st" id="stLive" title="Open microphone settings"><i class="lamp"></i><span>Mic connected</span></button>
+    <button class="st" id="stStopLive" hidden title="Stop the virtual cable"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>Stop cable</button>
     <button class="st" id="stMute" title="Mute the mic for every app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Mute Off</span></button>
     <button class="st" id="stGuitar" title="Guitar on Input 2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10l6-6M18 2l4 4"/><path d="M11.5 9.5c-1.6-1.2-4-1-5.5.6-1 1-1.2 2.3-.9 3.4-1.6.4-2.6 1.6-2.6 3.1 0 2.1 1.8 3.4 3.6 3.4 1.5 0 2.7-1 3.1-2.6 1.1.3 2.4.1 3.4-.9 1.6-1.5 1.8-3.9.6-5.5z"/></svg><span>Guitar Off</span></button>
     <button class="st" id="stSound" title="Sound mode for what you hear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Sound Off</span></button>
@@ -1867,18 +1870,15 @@ function micConnected() {
 function renderStatus() {
   if (!state) return;
   const a = state.apo, dev = currentDevice(), native = !!state.live?.active;
-  let lamp = '', text = 'Equalizer APO on', banner = null;
+  let lamp = '', text = 'Mic connected', banner = null;
   if (native) {
     const status = LiveEngine.status();
     lamp = status.lamp;
     text = 'Rust Live · ' + status.label;
     if (page !== 'settings' || state.live.error) banner = [state.live.error ? 'bad' : 'native', 'Rust Live · CABLE Output',
       state.live.error ? esc(state.live.error) : 'Choose CABLE Output in Discord. Mute controls the cable only. Your physical mic stays live.', ['live', 'Engine settings']];
-  } else if (a.detached && state.live?.available && !state.live.error) {
-    lamp = 'warn'; text = 'Rust Live stopped';
-    banner = ['', 'Your mic is unprocessed', 'Start Rust Live for CABLE Output. Your saved sound is ready. To process the physical mic instead, reconnect Equalizer APO in Settings.', ['live', 'Rust Live settings']];
   } else if (!a.installed) { lamp = 'bad'; text = 'Equalizer APO missing'; banner = ['bad', 'Equalizer APO isn\'t installed', 'Install it from sourceforge.net/projects/equalizerapo, then reopen Mic Control.', null]; }
-  else if (a.detached) { lamp = 'warn'; text = 'Switched off'; banner = ['', 'Mic Control is switched off', 'It is disconnected from Equalizer APO: every app gets your untouched mic, and Sound modes are off. Your sound and presets are kept.', ['hook', 'Reconnect']]; }
+  else if (a.detached) { lamp = 'warn'; text = 'Mic disconnected'; banner = ['', 'Your mic is unprocessed', 'Reconnect to apply your saved sound directly to your Windows microphone. Mic Control mute and Sound modes are off.', ['hook', 'Connect mic']]; }
   else if (!dev) { lamp = 'warn'; text = 'Mic not found'; banner = ['', 'Your microphone isn\'t connected', 'Reconnect it or choose an available microphone in Settings.', null]; }
   else if (!a.onDevice) { lamp = 'warn'; text = 'Setup needed'; banner = ['', 'One-time setup', `Open Device Selector, tick ${esc(dev.name)} under Capture devices, OK, then restart your PC.`, ['setup', 'Open Device Selector']]; }
   else if (a.restartNeeded) { lamp = 'warn'; text = 'Restart PC'; banner = ['', 'Restart once to switch it on', 'Windows only loads Equalizer APO on a device after a restart.', null]; }
@@ -1890,7 +1890,7 @@ function renderStatus() {
   else if (VoiceLab.measuring) { lamp = 'warn'; text = 'Measuring original'; }
   else if (bypass) { lamp = 'warn'; text = 'A/B: original'; }
   else if (!cur.enabled) { lamp = 'warn'; text = 'Effects off'; }
-  const mono = dev && dev.channels === 1 && (cur.route === 'guitar' || page === 'guitar');
+  const mono = dev && dev.channels === 1 && ((cur.route === 'guitar' && !cur.guitar.mute) || page === 'guitar');
   const html = [banner && `<div class="banner ${banner[0]}"><div><b>${banner[1]}</b><p>${banner[2]}</p></div>${banner[3] ? `<button class="btn white" data-act="${banner[3][0]}">${banner[3][1]}</button>` : ''}</div>`,
     !native && state.live?.error && `<div class="banner bad" role="alert"><div><b>Rust Live stopped</b><p>${esc(state.live.error)}</p></div><button class="btn white" data-act="live">Engine settings</button></div>`,
     dev?.rate && dev.rate !== 48000 && cur.denoise.on && cur.enabled && !a.detached && `<div class="banner"><div><b>Noise suppression is paused at ${dev.rate / 1000} kHz</b><p>It only works at 48 kHz. Windows sound settings → Recording → your mic → Properties → Advanced → 48000 Hz.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`,

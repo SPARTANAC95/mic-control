@@ -30,6 +30,7 @@ async page => {
     takeState(clone(initial));
     go('settings');
   });
+  await page.click('#cableOptions > summary');
   await page.click('#perfLab summary');
   await page.click('#perfLoad');
   await page.waitForSelector('#perfCancel:visible');
