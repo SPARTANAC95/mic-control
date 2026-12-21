@@ -68,6 +68,86 @@ class DirectGateTests(unittest.TestCase):
         self.assertFalse(self.toggle(False)["apo"]["smartActive"])
         self.assertEqual(e.mic_file.read_text(), self.original)
 
+    @staticmethod
+    def capture(config, channels, rate=48000):
+        """Resolve the APO branches, using center for mono and L/R for stereo."""
+        positions = ("C",) if channels == 1 else ("L", "R")
+        variables = {"inputChannelCount": channels, "sampleRate": rate}
+        stack = [True]
+        selected = positions
+        active = []
+        for line in config.splitlines():
+            if line.startswith("If: "):
+                _, key, op, number = line.split()
+                result = {"==": variables[key] == int(number), ">": variables[key] > int(number)}[op]
+                stack.append(result)
+            elif line == "Else:":
+                stack[-1] = not stack[-1]
+            elif line == "EndIf:":
+                stack.pop()
+            elif all(stack):
+                if line.startswith("Channel: "):
+                    label = line.split()[1]
+                    selected = (positions if label == "all" else
+                                (positions[int(label)-1],) if label.isdigit() else (label,))
+                    assert set(selected) <= set(positions), (selected, channels)
+                if channels == 1 and line.startswith("Copy:"):
+                    assert line == "Copy: 1=0.0", line
+                active.append((selected, line))
+        assert stack == [True]
+        return active
+
+    def test_mono_focusrite_monitor_uses_the_actual_input(self):
+        e = self.e
+        self.devices[0]["channels"] = 1
+        e.snapshot(refresh=True)
+        self.toggle(True)
+        e.handle("/api/mixer", {"guitarOn": True, "guitarMute": True})
+        saved = e.mic_file.read_text()
+        for model, dll in (("df3", chain.SMART_DLL), ("rnnoise", e.lib.plugins["rnnoise"]["file"]), ("off", None)):
+            e.lib.files.add(e.lib.plugins["rnnoise"]["file"])
+            draft = copy.deepcopy(e.current)
+            draft["denoise"].update(on=model != "off", model=model if model != "off" else "df3")
+            draft["gain"] = -9
+            e.handle("/api/preview", {"settings": draft})
+            active = self.capture(e.mic_file.read_text(), 1)
+            self.assertIn((("C",), "Preamp: -9.0 dB"), active)
+            for name in (chain.SMART_DLL, e.lib.plugins["rnnoise"]["file"]):
+                self.assertEqual([pos for pos, line in active if name in line], [("C",)] if name == dll else [])
+        e.handle("/api/revert", {})
+        self.assertEqual(saved, e.mic_file.read_text())
+        for muted in (True, False):
+            e.handle("/api/mixer", {"micMute": muted})
+            mono = self.capture(e.mic_file.read_text(), 1)
+            self.assertEqual(mono[-1][1] == "Copy: 1=0.0", muted)
+
+    def test_channel_routing_survives_format_changes_and_bypass(self):
+        lib = self.e.lib
+        lib.direct_smart = True
+        lib.files.add(lib.plugins["loudmax"]["file"])
+        for route in ("in1", "in2", "mix", "stereo", "guitar"):
+            for mute in (True, False):
+                for bypass in (True, False):
+                    for guitar_mute in (True, False):
+                        s = copy.deepcopy(self.profile)
+                        s.update(route=route, mute=mute)
+                        s["guitar"].update(on=route == "guitar", mute=guitar_mute)
+                        text = chain.render(s, lib, "test", "plugins", bypass)
+                        for n in (1, 2):
+                            with self.subTest(route=route, mute=mute, bypass=bypass, guitar=guitar_mute, channels=n):
+                                active = self.capture(text, n)
+                                pos = ("C",) if n == 1 else (("L", "R") if route == "stereo" else ("L",))
+                                for file in (chain.SMART_DLL, lib.plugins["loudmax"]["file"]):
+                                    self.assertEqual([ch for ch, line in active if file in line], [] if bypass else [pos])
+                                self.assertFalse(any(chain.SMART_DLL in line for _, line in self.capture(text, n, 44100)))
+                                if n == 1:
+                                    self.assertEqual(active[-1][1] == "Copy: 1=0.0", mute or route == "in2")
+                                elif route != "stereo":
+                                    self.assertEqual(active[-1][1], "Copy: R=L")
+                                    if route == "guitar" and not guitar_mute:
+                                        gain = 0 if mute else 1
+                                        self.assertTrue(any(f"Copy: L={gain:.4f}*L+" in line for _,line in active))
+
     def test_never_double_gate_or_change_guitar(self):
         lib = self.e.lib
         lib.direct_smart = True

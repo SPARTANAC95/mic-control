@@ -11,6 +11,21 @@ async page => {
   const mix = await page.evaluate(() => state.presets.find(p => p.name==='Podcast Deep').settings);
   await apply(mix);
   await page.click('[data-go=mic]');
+  const layout=await page.evaluate(()=>{
+    const dev=currentDevice(), old=dev.channels, previous=cur.route;
+    dev.channels=1;cur.route='guitar';syncAll();
+    const mic=document.querySelector('.routing-copy b').textContent;
+    const guitar=document.querySelector('#stGuitar span').textContent;
+    cur.route='in2';syncAll();
+    const second=document.querySelector('#banners').textContent.includes('unavailable in mono');
+    const recover=!document.querySelector('#routeSeg [data-v=in1]').disabled && document.querySelector('#routeSeg [data-v=in2]').disabled;
+    dev.channels=2;syncAll();
+    const restored=!document.querySelector('#routeSeg [data-v=in2]').disabled;
+    dev.channels=old;cur.route=previous;syncAll();
+    return {mic,guitar,second,recover,restored};
+  });
+  check(layout.mic==='Mono input' && layout.guitar==='Guitar unavailable' &&
+    layout.second && layout.recover && layout.restored, 'Mono device UI mismatch '+JSON.stringify(layout));
   const gate=page.locator('#directGate');
   if (!await page.evaluate(() => state.apo.smartAvailable)) {
     check(await gate.isDisabled(), 'Smart Gate offered without the plugin');

@@ -294,7 +294,7 @@ public partial class MainWindow : Window
         var mix=state.Get(state.Get("live").Flag("protected")?"applied":"current");
         bool enabled=mix.Flag("enabled") && !state.Flag("bypass");
         var dev=state.List("devices").FirstOrDefault(d=>d.Str("id")==state.Str("deviceId"));
-        string channel=mix.Str("route") switch {
+        string channel=dev.Number("channels")==1 ? (mix.Str("route")=="in2" ? "Input 2 unavailable" : "Mono input") : mix.Str("route") switch {
             "guitar" when !mix.Get("guitar").Flag("mute")=>"Mic + guitar",
             "in2"=>"Input 2", "mix"=>"Mono mix", _=>"Input 1"
         };

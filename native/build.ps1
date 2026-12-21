@@ -64,7 +64,7 @@ try {
     New-Item -Path $bin -ItemType Directory -Force | Out-Null
     Publish-MicBinary (Join-Path $target 'release\mic-live.exe') (Join-Path $bin 'MicLive.exe')
     Publish-MicBinary $classic (Join-Path $root 'plugins\MicDeepFilter3.dll')
-    Publish-MicBinary $deep (Join-Path $root 'plugins\MicDeepGate2.dll')
+    Publish-MicBinary $deep (Join-Path $root 'plugins\MicDeepGate3.dll')
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     $env:CARGO_TARGET_DIR = $oldTarget

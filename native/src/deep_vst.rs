@@ -40,6 +40,16 @@ struct Effect {
     future: [u8; 56],
 }
 const _: () = assert!(size_of::<Effect>() == 192);
+// Equalizer APO may put its own instance pointer in AEffect.user. Keep
+// controls in our allocation, separate from both the host slot and DSP state.
+// repr(C) makes the effect pointer also the pointer to its owning instance.
+#[repr(C)]
+struct Instance {
+    effect: Effect,
+    #[cfg(feature = "direct-gate")]
+    controls: direct::Controls,
+}
+
 struct Adapter {
     net: deep::Deep,
     #[cfg(feature = "direct-gate")]
@@ -112,10 +122,8 @@ unsafe extern "C" fn dispatch(
         match op {
             0 | 11 | 71 | 72 => 1,
             1 => {
-                #[cfg(feature = "direct-gate")]
-                drop(Box::from_raw((*e).user.cast::<direct::Controls>()));
                 drop(Box::from_raw((*e).object));
-                drop(Box::from_raw(e));
+                drop(Box::from_raw(e.cast::<Instance>()));
                 1
             }
             #[cfg(feature = "direct-gate")]
@@ -178,7 +186,7 @@ unsafe extern "C" fn audio<const ADD: bool>(
         }
         let a = &mut *(*e).object;
         #[cfg(feature = "direct-gate")]
-        a.gate.configure(&*(*e).user.cast::<direct::Controls>());
+        a.gate.configure(&(*e.cast::<Instance>()).controls);
         for i in 0..count as usize {
             let y = a.step(*input.add(i));
             if ADD {
@@ -192,7 +200,7 @@ unsafe extern "C" fn audio<const ADD: bool>(
 
 #[unsafe(no_mangle)]
 extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
-    Box::into_raw(Box::new(Effect {
+    let effect = Effect {
         magic: 0x56737450,
         dispatcher: dispatch,
         process: audio::<true>,
@@ -212,9 +220,6 @@ extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
         offline: 0,
         ratio: 1.,
         object: Box::into_raw(Box::new(Adapter::new())),
-        #[cfg(feature = "direct-gate")]
-        user: Box::into_raw(Box::new(direct::Controls::default())).cast(),
-        #[cfg(not(feature = "direct-gate"))]
         user: std::ptr::null_mut(),
         id: i32::from_be_bytes(if cfg!(feature = "direct-gate") {
             *b"McG3"
@@ -225,7 +230,13 @@ extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
         replacing: audio::<false>,
         double: std::ptr::null_mut(),
         future: [0; 56],
+    };
+    Box::into_raw(Box::new(Instance {
+        effect,
+        #[cfg(feature = "direct-gate")]
+        controls: direct::Controls::default(),
     }))
+    .cast::<Effect>()
 }
 #[cfg(test)]
 mod tests {

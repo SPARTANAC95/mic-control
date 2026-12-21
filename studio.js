@@ -6,7 +6,7 @@ const Studio = (() => {
   const fragments = new Map();
   const memory = new Map();
   let preferredSnapshot;
-  let tuner, ownsMeter = false, route, selected = 'bass', expanded = false, observer;
+  let tuner, ownsMeter = false, selected = 'bass', expanded = false, observer;
   const svg = (path,size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
   function placeLibrary() {
     const wide = matchMedia('(min-width:1101px)').matches;
@@ -162,11 +162,10 @@ const Studio = (() => {
     const description = dev ? `${dev.adapter.replace(' USB Audio','')}  ·  ${dev.name}` : 'Choose input';
     const link = $('#deviceQuick span');
     if (link.textContent !== description) link.textContent = description;
-    if (route !== cur.route) {
-      route = cur.route;
-      $('#routeSeg').hidden = route === 'guitar';
-      $('.routing-copy b').textContent = route === 'guitar' ? 'Mic on 1  /  Guitar on 2' : 'Input routing';
-    }
+    const label=dev?.channels===1 ? 'Mono input' : cur.route==='guitar' ? 'Mic on 1  /  Guitar on 2' : 'Input routing';
+    $('#routeSeg').hidden=cur.route==='guitar';
+    const heading=$('.routing-copy b');
+    if (heading.textContent!==label) heading.textContent=label;
     $('#inputPanel').title = '';
     $('#routeSeg').title = $('#routeHint').textContent;
     $('#autoLevelBtn').title = $('#levelInfo').textContent;

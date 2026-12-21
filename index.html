@@ -1129,7 +1129,14 @@ function buildMic() {
   dial($('#boostDial'), { path: 'gain', min: -12, max: 24, step: 0.5, center: 0, def: 0, fmt: fmtDb, label: 'Mic boost' });
   switchFor($('[data-switch="enabled"]'), 'enabled');
   segmented($('#routeSeg'), ROUTES, () => (cur.route === 'guitar' ? 'in1' : cur.route), (v) => { cur.route = v; }, { vertical: false, disabled: () => cur.route === 'guitar' || !!state?.live?.active });
-  syncers.push(() => { $('#routeHint').textContent = state.live?.active ? 'Stop Rust Live before changing the input.' : cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' : 'Select one input or mix both to centre your voice. Stereo keeps left and right separate.'; });
+  syncers.push(() => {
+    const mono=currentDevice()?.channels===1;
+    if (mono) for (const b of $$('#routeSeg button')) if (b.dataset.v!=='in1') b.disabled=true;
+    $('#routeHint').textContent = state.live?.active ? 'Stop Rust Live before changing the input.' :
+      mono ? 'Windows supplies one channel. Select a two-channel format in Windows for separate guitar controls.' :
+      cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' :
+      'Select one input or mix both to centre your voice. Stereo keeps left and right separate.';
+  });
   segmented($('#noiseModel'), [{value:'off',label:'Off'}, {value:'df3',label:'DeepFilterNet3'}, {value:'rnnoise',label:'RNNoise'}],
     () => cur.denoise.on ? cur.denoise.model : 'off', (v) => {
       cur.denoise.on = v !== 'off';
@@ -1213,6 +1220,7 @@ function buildGuitar() {
 async function toggleGuitar(force) {
   if (state?.live?.active) return toast('Stop Rust Live to change the guitar input.');
   const on = force ?? cur.route !== 'guitar';
+  if (on && currentDevice()?.channels===1) return toast('Windows supplies a mono signal. Select a two-channel format to use the guitar separately.');
   await mixer({ guitarOn: on });
   if (on && cur.route === 'guitar') {
     toast($('#stGuitar').classList.contains('hot') ? 'Guitar on. Input 2 is mixed with your voice.' :
@@ -1911,7 +1919,8 @@ function renderStatus() {
     state.notice && `<div class="banner"><div><b>${esc(state.notice)}</b><p>Check that your sound and presets look right. The damaged file was kept next to settings.json.</p></div><button class="btn white" data-act="noticeok">OK</button></div>`,
     ...(state.crashGuard || []).map((c) => `<div class="banner bad"><div><b>${esc(c.name)} crashed Windows audio (${esc(c.when)})</b><p>Mic Control switched it off so your sound can't keep breaking. Everything else keeps working. Turn it back on if it was a one-off.</p></div><button class="btn white" data-act="guard:${esc(c.id)}">Turn back on</button></div>`),
     state.sound?.crash && `<div class="banner bad"><div><b>Sound modes switched off after Windows audio crashed (${esc(state.sound.crash)})</b><p>What you hear is back to the original sound, and your mic was not touched. Pick a mode again if it was a one-off.</p></div><button class="btn white" data-act="soundok">OK</button></div>`,
-    mono && `<div class="banner bad"><div><b>Windows merges Input 1 and Input 2 into one channel</b><p>The guitar can't get its own sound. Windows sound settings → Recording → your interface's input → Properties → Advanced → 2 channel, 24 bit, 48000 Hz.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`]
+    dev?.channels===1 && cur.route==='in2' && !native && `<div class="banner bad" role="alert"><div><b>Input 2 is unavailable in mono</b><p>Select Input 1 to restore the microphone, or choose a two-channel input format in Windows.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`,
+    mono && `<div class="banner bad"><div><b>Windows supplies one channel</b><p>The guitar can't get its own sound. Windows sound settings → Recording → your interface's input → Properties → Advanced → 2 channel, 24 bit, 48000 Hz.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`]
     .filter(Boolean).join('');
   const bEl = $('#banners');
   if (bEl.dataset.html !== html) { bEl.innerHTML = html; bEl.dataset.html = html; }
@@ -1947,9 +1956,10 @@ function renderStatus() {
   $('#stMute').classList.toggle('red', routed && !!cur.mute);
   $('#stMute').setAttribute('aria-pressed', String((connected || native) && cur.mute));
   const gOn = cur.route === 'guitar';
-  $('#stGuitar span').textContent = !gOn ? 'Guitar Off' : !connected ? 'Guitar offline' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
-  $('#stGuitar').classList.toggle('hot', connected && gOn && !cur.guitar.mute);
-  $('#stGuitar').classList.toggle('red', connected && gOn && !!cur.guitar.mute);
+  const guitarAvailable=connected && dev?.channels!==1;
+  $('#stGuitar span').textContent = dev?.channels===1 ? 'Guitar unavailable' : !gOn ? 'Guitar Off' : !connected ? 'Guitar offline' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
+  $('#stGuitar').classList.toggle('hot', guitarAvailable && gOn && !cur.guitar.mute);
+  $('#stGuitar').classList.toggle('red', guitarAvailable && gOn && !!cur.guitar.mute);
   $('#micDot').hidden = !cur.mute || !routed;
   $('#setDot').hidden = native ? !state.live.error : !banner && !state.live?.error;
   document.body.classList.toggle('mic-inactive', !routed || bypass || !cur.enabled || !!previewFailure);
@@ -2106,7 +2116,11 @@ $('#abBtn').addEventListener('click', async () => {
   });
 });
 $('#stMute').addEventListener('click', () => mixer({ micMute: !cur.mute }));
-$('#stGuitar').addEventListener('click', (e) => { if (e.shiftKey || cur.route !== 'guitar') toggleGuitar(); else mixer({ guitarMute: !cur.guitar.mute }); });
+$('#stGuitar').addEventListener('click', (e) => {
+  if (currentDevice()?.channels===1 && !e.shiftKey) return toast('Windows supplies a single mono signal. Input 2 cannot be controlled separately.');
+  if (e.shiftKey || cur.route !== 'guitar') toggleGuitar();
+  else mixer({ guitarMute: !cur.guitar.mute });
+});
 $('#stGuitar').title = 'Click: turn the guitar on, then mute/unmute it. Shift+click: turn the guitar off.';
 document.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !state || capturingHotkey) return;

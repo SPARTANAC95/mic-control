@@ -13,7 +13,7 @@ analyze_recording.py
 # plugins are downloaded by tools/get_plugins.py (most may not be redistributed)
 plugins/*.dll
 !plugins/MicDeepFilter3.dll
-!plugins/MicDeepGate2.dll
+!plugins/MicDeepGate3.dll
 
 # build leftovers (the published monitor/bin and tray/bin files are kept)
 __pycache__/

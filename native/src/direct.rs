@@ -60,7 +60,7 @@ impl Detector {
 // borrow the mutable processing state or access pointers after returning.
 pub(super) unsafe extern "C" fn set(e: *mut Effect, i: i32, v: f32) {
     if !e.is_null() && (i as usize) < N && v.is_finite() {
-        let c = unsafe { &*(*e).user.cast::<Controls>() };
+        let c = unsafe { &(*e.cast::<super::Instance>()).controls };
         c.0[i as usize].store(v.clamp(0., 1.).to_bits(), Relaxed);
     }
 }
@@ -68,7 +68,7 @@ pub(super) unsafe extern "C" fn get(e: *mut Effect, i: i32) -> f32 {
     if e.is_null() || i as usize >= N {
         return 0.;
     }
-    let c = unsafe { &*(*e).user.cast::<Controls>() };
+    let c = unsafe { &(*e.cast::<super::Instance>()).controls };
     f32::from_bits(c.0[i as usize].load(Relaxed))
 }
 pub(super) unsafe fn describe(e: *mut Effect, op: i32, i: i32, ptr: Ptr) -> isize {
@@ -114,6 +114,9 @@ mod tests {
         let e = super::super::VSTPluginMain(None);
         unsafe {
             assert_eq!((*e).parameters, N as i32);
+            assert!((*e).user.is_null());
+            let mut host = [0xacab0001_u32; N];
+            (*e).user = host.as_mut_ptr().cast();
             for (i, &(name, lo, hi, def)) in PARAM.iter().enumerate() {
                 let mut text = [0_u8; 9];
                 text[8] = 99;
@@ -141,7 +144,9 @@ mod tests {
             ((*e).replacing)(e, &mut ptr, &mut ptr, 481);
             let g = &(*(*e).object).gate.inner;
             assert!(g.threshold() <= -62.5);
+            assert_eq!((*e).user, host.as_mut_ptr().cast());
             dispatch(e, 1, 0, 0, std::ptr::null_mut(), 0.);
+            assert_eq!(host, [0xacab0001; N]);
         }
     }
 }

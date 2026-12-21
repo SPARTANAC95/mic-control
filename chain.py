@@ -26,7 +26,7 @@ CATALOG_FILE = APP_DIR / "plugins" / "catalog.json"
 GATE_DLL = "reagate-standalone.dll"   # Cockos ReaGate: proven gate, set by parameter names
 COMP_DLL = "reacomp-standalone.dll"   # Cockos ReaComp: zero-latency compressor for the guitar (playing feel)
 # These are direct inserts, not user-selectable rack plugins, but they still need crash protection.
-SMART_DLL = "MicDeepGate2.dll"  # DF3 and Smart Gate share one 480-sample hop
+SMART_DLL = "MicDeepGate3.dll"  # DF3 and Smart Gate share one 480-sample hop
 FIXED_INSERTS = {"reagate": (GATE_DLL, "ReaGate"), "reacomp": (COMP_DLL, "ReaComp"),
                  "smartgate": (SMART_DLL, "DeepFilterNet3 with Smart Gate")}
 GATE_RANGE_MUTE = 60                  # a gate range at the top of the slider means fully closed
@@ -157,7 +157,7 @@ class Library:
 
     def pid_for_file(self, name):
         name = name.lower()
-        if name == "micdeepgate.dll":  # legacy install may still be mapped when updating
+        if name in {"micdeepgate.dll", "micdeepgate2.dll"}:  # legacy install may still be mapped when updating
             return "smartgate"
         for pid, (filename, _) in FIXED_INSERTS.items():
             if filename.lower() == name:
@@ -526,7 +526,11 @@ def guitar_latency_ms(s, lib, rate=48000):
 
 
 def render(s, lib, pattern, plugin_dir, bypass=False):
-    """The whole mic.txt. All processing happens on the left channel and is copied right at the end."""
+    """Select channel 1 by index. Mono is C in APO, while stereo is L/R.
+
+    Branch on the actual capture format at load time, including during a
+    device reset. Never create an L or R signal on a one-channel endpoint.
+    """
     active = s["enabled"] and not bypass
     lines = ["# Written by Mic Control. Changes made here by hand are overwritten.",
              "Stage: capture", f"Device: {pattern}", "Channel: all"]
@@ -538,28 +542,35 @@ def render(s, lib, pattern, plugin_dir, bypass=False):
         if active:
             lines += voice_lines(s, lib, plugin_dir) + limiter
         if s["mute"]:
-            lines.append("Copy: L=0.0 R=0.0")
+            lines += ["Copy: 1=0.0", "If: inputChannelCount > 1", "Copy: R=0.0", "EndIf:"]
         return "\n".join(lines) + "\n"
 
-    if route == "guitar":
-        g = s["guitar"]
-        heard = not g["mute"]
+    if route in ("mix", "in2"):
+        select = "Copy: L=R" if route == "in2" else "Copy: L=0.5*L+0.5*R"
+        lines += ["If: inputChannelCount > 1", select, "EndIf:"]
+    if active:
+        lines += ["Channel: 1", *voice_lines(s, lib, plugin_dir)]
+
+    guitar = route == "guitar" and not s["guitar"]["mute"]
+    if guitar:
+        lines.append("If: inputChannelCount > 1")
         if active:
-            lines += ["Channel: L", *voice_lines(s, lib, plugin_dir)]
-            if heard:
-                lines += ["Channel: R", *guitar_lines(g, lib, plugin_dir)]
+            lines += ["Channel: R", *guitar_lines(s["guitar"], lib, plugin_dir)]
         voice = 0.0 if s["mute"] else 1.0
-        guitar = (_amp(g["level"]) if active else 1.0) if heard else 0.0
-        lines += ["Channel: all", f"Copy: L={voice:.4f}*L+{guitar:.4f}*R"]
-    else:
-        lines += {"in1": [], "in2": ["Copy: L=R"], "mix": ["Copy: L=0.5*L+0.5*R"]}[route]
-        if active:
-            lines += ["Channel: L", *voice_lines(s, lib, plugin_dir)]
-        if s["mute"]:
-            lines += ["Channel: all", "Copy: L=0.0"]
+        gain = _amp(s["guitar"]["level"]) if active else 1.0
+        lines += ["Channel: all", f"Copy: L={voice:.4f}*L+{gain:.4f}*R", "EndIf:"]
     if limiter:
-        lines += ["Channel: L", *limiter]
-    lines += ["Channel: all", "Copy: R=L"]
+        lines += ["Channel: 1", *limiter]
+
+    # Apply final silence after all stateful effects. On a mono endpoint
+    # Input 2 cannot be isolated, so never substitute Input 1 for it.
+    lines += ["Channel: all", "If: inputChannelCount > 1"]
+    if s["mute"] and not guitar:
+        lines.append("Copy: L=0.0")
+    lines.append("Copy: R=L")
+    if s["mute"] or route == "in2":
+        lines += ["Else:", "Copy: 1=0.0"]
+    lines.append("EndIf:")
     return "\n".join(lines) + "\n"
 
 

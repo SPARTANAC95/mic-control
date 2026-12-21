@@ -64,6 +64,10 @@ Closing Voice Lab clears its working copies. Any previously enrolled reference r
 
 **Settings → Monitor** reports estimated delay, buffer state, measured levels, clipping and dropouts during monitoring. Capture-to-submit time excludes output hardware and wireless latency. The monitor uses short volume ramps on start, recovery and volume changes.
 
+### Mono and stereo microphone inputs
+
+Windows can expose Analogue 1 + 2 as one channel. In that format the voice chain uses channel 1 (center) and Windows supplies the same processed voice to Monitor and shared-mode applications. Input 2 alone stays silent if unavailable. For separate guitar processing, select a two-channel format at 48 kHz. The microphone preset is unchanged when the number of channels changes.
+
 ### Smart Gate on the Windows microphone
 
 With the microphone connected, go to **Studio** → **Mic** → **Noise suppression**. Select **DeepFilterNet3**, enable **Noise gate** and apply the mix. **Smart Gate** switches the Windows input between the original fixed gate and a detector that uses the filter's speech estimate. It can lower the opening threshold by up to 12 dB and ease quiet syllables through between words. Setting the reduction to **Mute** keeps full silence when closed.
@@ -410,7 +414,7 @@ The render check needs FFmpeg and installed plugins. Benchmarks exercise individ
 - Rebuild with `.\native\build.ps1` on a Windows x64 MSVC Rust toolchain with edition 2024 support. Add `-Offline` when Cargo dependencies are cached and `-WithPlugins` for all installed VST integration tests. Run `python tools/test_native_live.py` for the server, recovery and native process tests.
 
 - `voice-lab.js`, `voice-capture.js` and `voice-worker.js` manage the reference, audio-thread capture and worker-based analysis and Opus encoding. `voice-analysis.js` is dependency-free.
-- `native/build.ps1` builds Rust Live and the mono VST2 adapters `plugins/MicDeepFilter3.dll` and `plugins/MicDeepGate2.dll`. The latter uses the same 480-sample frames for DeepFilterNet3 and Smart Gate. Both versions take 30 ms plus 10 ms for arbitrary host packet sizes. They use identical weights and require no network or external inference runtime. For a model rebuild see `tools/pack_df3.py`, the [upstream DeepFilterNet project](https://github.com/Rikorose/DeepFilterNet) and `native/DeepFilterNet-LICENSE-MIT.txt`.
+- `native/build.ps1` builds Rust Live and the mono VST2 adapters `plugins/MicDeepFilter3.dll` and `plugins/MicDeepGate3.dll`. The latter uses the same 480-sample frames for DeepFilterNet3 and Smart Gate. Both versions take 30 ms plus 10 ms for arbitrary host packet sizes. They use identical weights and require no network or external inference runtime. For a model rebuild see `tools/pack_df3.py`, the [upstream DeepFilterNet project](https://github.com/Rikorose/DeepFilterNet) and `native/DeepFilterNet-LICENSE-MIT.txt`.
 - Rust Live embeds `native/src/focus.bin` at build time. Normal builds use the checked-in weights. For model development only, `python tools/train_focus.py` generates synthetic examples with NumPy and replaces the weights. Rebuild Rust Live and run the audio checks before using a new model.
 - `voice_render.py` runs the installed VSTs in an isolated, timeout-bounded child process. The standard system route uses Equalizer APO. Rust Live has its own VST host. The optional Windows x64 Rust library `voice/bin/VoiceCore.dll` accelerates gain and EQ in offline comparisons. Without it the renderer uses Python. Rebuild with `.\voice\build.ps1` using the x64 Windows MSVC Rust toolchain with edition 2024 support. No external crates are needed.
 
