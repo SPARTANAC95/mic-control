@@ -243,7 +243,12 @@
     const virtual=outs.filter(d=>/cable|virtual|voicemeeter/i.test(d.name));
     const out=render('sbOutput',virtual); if(!out.value && virtual.length) out.value=virtual[0].id;
     const physical=ins.filter(d=>!/cable|virtual|voicemeeter/i.test(d.name));
-    const input=render('sbInput',physical); if(!input.value) input.value=(physical.find(d=>/focusrite/i.test(d.name))||physical[0])?.id || '';
+    const input=render('sbInput',physical);
+    if(!input.value) {
+      // WASAPI IDs end with the capture endpoint GUID selected in Studio.
+      const selected=typeof state !== 'undefined' && state?.deviceId;
+      input.value=(selected && physical.find(d=>d.id.toLowerCase().endsWith(selected.toLowerCase())) || physical[0])?.id || '';
+    }
     $('#sbRouteStatus').dataset.missingCable=virtual.length?'':'No virtual cable found. Install VB-CABLE, then refresh devices.';
   }
   const controls=[['volume','Volume',0,1,.01],['pitch','Pitch',-12,12,1],['robot','Robot',0,1,.01],['echo','Echo',0,1,.01],['reverb','Reverb',0,1,.01],['drive','Distortion',0,1,.01]];

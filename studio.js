@@ -489,11 +489,11 @@ const Studio = (() => {
       ['Voice check','Microphone · Opus', () => {go('mic'); voiceCheck();}],
       ['Auto level','Microphone', () => {go('mic'); autoLevel();}],
       ['Input device and headphones','Settings', () => {go('settings'); $('#deviceSel').focus();}],
-      ['Tune guitar', 'Guitar', () => go('guitar')],
-      ...Object.entries(TITLES).map(([id,name]) => [name, 'Page', () => go(id)]),
-      ...['mic','guitar'].flatMap(kind => {
+      ...(Desk.valid('guitar') ? [['Tune guitar', 'Guitar', () => go('guitar')]] : []),
+      ...Object.entries(TITLES).filter(([id])=>Desk.valid(id)).map(([id,name]) => [name, 'Page', () => go(id)]),
+      ...['mic','guitar'].filter(Desk.valid).flatMap(kind => {
         const pre = kind === 'mic' ? '#mic' : '#g';
-        return $$(pre+'Builtins .pitem, '+pre+'Custom .pitem').map(b => [b.textContent, (kind==='mic'?'Mic':'Guitar')+' preset', () => {go(kind); b.click();}]);
+        return $$(pre+'Builtins .pitem, '+pre+'Custom .pitem').map(b => [b.textContent, (kind==='mic'?'Mic':'Guitar')+' preset', () => {if (Desk.valid(kind)) {go(kind); b.click();}}]);
       }),
       ...state.sound.modes.map(m => [m.name, 'Sound mode', () => {go('sound'); $('#modeGrid [data-mode="'+CSS.escape(m.id)+'"]')?.click();}])
     ];

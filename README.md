@@ -1,5 +1,20 @@
 # Mic Control
 
+## Install on Windows
+
+For **Windows 10/11 x64** (Intel or AMD). A built-in mic, headset or USB microphone is enough. No guitar, virtual cable, Git or developer tools required. The bundled audio plugins are not native ARM64 or 32-bit builds.
+
+1. [Download the ZIP](https://github.com/SPARTANAC95/mic-control/archive/refs/heads/main.zip) and **Extract All** to a permanent, writable folder such as `Documents\MicControl`. Keep the whole folder together.
+2. Double-click **`setup.bat`**. It checks for 64-bit Python 3.11+ with `pythonw`, the x64 .NET Desktop Runtime (9 or 10) and WebView2. It uses Windows Package Manager for missing components, or prints manual download links if unavailable. It installs the core voice and Sound modes plugins and adds Desktop and Start menu shortcuts. A failed plugin download only skips that effect.
+3. For system-wide effects, install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/). In **Device Selector → Capture devices**, tick your microphone, click OK and **restart Windows**. You only need Playback devices for Sound modes.
+4. Open **Mic Control → Studio → Settings**. Check that the selected mic matches your input in Discord, OBS or your game. The first launch favors an input configured for Equalizer APO. Under **Microphone**, try **Auto level**, choose a preset and click **Apply**.
+
+**Optional guitar:** In **Studio → Settings → Microphone**, turn on **Guitar input**. This immediately routes voice on Input 1 and guitar on Input 2, and shows Guitar, its tuner, presets and mute button. If the switch is unavailable, stop the virtual cable or select a two-channel recording format in Windows (48 kHz recommended). Turn it off to use Input 1 alone. Guitar sounds and mute are retained; existing saved guitar routes are respected on upgrade.
+
+**Other setups:** From a terminal in the extracted folder, run `setup.bat -Check` for diagnostics without installing anything, `setup.bat -Full` for extra effects including guitar drive, reverbs and voice FX, or `setup.bat -NoInstall -SkipPlugins` when offline with the runtimes installed. `-NoShortcuts` leaves existing shortcuts alone. Without WebView2, use `Mic-Control-Browser.bat`. FFmpeg is optional for importing player clips.
+
+**Updating:** Quit Mic Control from the tray, back up your settings, extract the new files over the existing app folder and rerun setup. Keep your settings, backups, recordings and soundboard folders in place. Restart the app after installing additional plugins.
+
 ## Windows app
 
 Open **MicControl.exe** in the project folder. Keep it next to `server.py`. The dashboard is a native .NET 9 WPF window. It starts or reuses the local Python controller. Opening the window keeps the selected microphone and saved preset. The optional virtual cable starts only on request.
@@ -13,7 +28,7 @@ Open **MicControl.exe** in the project folder. Keep it next to `server.py`. The 
 - **Studio** loads the full editor on demand using the Windows WebView2 runtime. **Voice Lab** opens the comparison tools inside that editor. Browser-specific favorites and tabs may differ. Presets and audio settings are shared. Use **Mic-Control-Browser.bat** for the standalone browser fallback.
 - Closing the window keeps the tray running when available. **Quit** stops Rust Live and monitoring. Equalizer APO keeps any connected, applied Windows processing. Choose **Disconnect and quit** from the tray to remove that too.
 
-Build with `.\desktop\build.ps1 -Check` using the .NET 9 SDK. Add `-Offline` if the WebView2 NuGet package is cached. This publishes a single Windows x64 app host that still needs the .NET 9 Desktop runtime, Python and the adjacent project files. The embedded editor needs the WebView2 runtime. Run `python tools/desktop_smoke.py` to check the published executable against the isolated synthetic service. Use `python tools/desktop_smoke.py MicControl.exe --measure-idle` for a longer idle sample. Keep port 47827 free for this test.
+Build with `.\desktop\build.ps1 -Check` using the .NET 9 SDK. Add `-Offline` if the WebView2 NuGet package is cached. The Windows x64 app host targets .NET 9 and can use the .NET 10 Desktop runtime if 9 is missing. It still needs Python and the adjacent project files. The embedded editor needs the WebView2 runtime. Run `python tools/desktop_smoke.py` to check the published executable against the isolated synthetic service. Use `python tools/desktop_smoke.py MicControl.exe --measure-idle` for a longer idle sample. Keep port 47827 free for this test.
 
 ## Studio
 
@@ -163,20 +178,6 @@ With Rust Live and Monitor stopped, open **Performance tests**. Apply or revert 
 
 For a repeatable local comparison with your own dry mono 48 kHz float32 or PCM16 WAV, run `python tools/compare_engines.py --wav dry.wav --settings settings.json --runs 5 --stress 17` from the app folder. The optional stress duration is per pass. The report contains metrics only.
 
-## Install
-
-1. **Equalizer APO**: install it from <https://sourceforge.net/projects/equalizerapo/>. In its
-   *Device Selector*, tick your microphone under **Capture devices**, click OK, then **restart the PC**.
-2. **Download this repo** (green *Code* button, *Download ZIP*) and unzip it somewhere permanent,
-   for example `Documents\MicControl`.
-3. Double-click **`setup.bat`**. It installs Python and the .NET 9 Desktop Runtime if they're missing,
-   downloads the plugins from their makers' websites, and puts a **Mic Control** shortcut on your desktop.
-4. Open **Mic Control**. Pick your mic in *Settings*. On the *Mic* page click **Auto level** and talk for
-   a few seconds, then choose a preset and click **Apply**.
-
-Using a 2-input audio interface? In Windows sound settings, set the input to **2 channels, 48000 Hz**,
-so the guitar on Input 2 gets its own channel.
-
 ## Auto level and presets
 
 **Auto level** listens to 3 seconds of your room and 6 seconds of your voice with the effects off. It then
@@ -224,7 +225,7 @@ your own saved sounds restore everything.
 - Only one engine runs at a time; a second start just brings the window back. If the engine can't start
   (for example its port is taken), it says so in a message box and in `mic-control.log`.
 - The start-with-Windows entry repairs itself when the app folder moved or Python was updated.
-- A tray icon that can't run (no .NET 9 Desktop Runtime) is tried five times, then left alone and
+- A tray icon that can't run (missing .NET Desktop Runtime) is tried five times, then left alone and
   reported in the window, instead of putting up a dialog every minute.
 - Timers that pace retries use the monotonic clock: changing the PC's clock can't stall anything.
 - Updating the app while it runs is safe: the engine waits until its files have been unchanged for 5 seconds,
@@ -341,8 +342,8 @@ Run DSP checks with `soundboard/bin/MicSoundboard.exe --selftest`, and library/A
 ## Plugins
 
 The plugins are free, but most may **not** be redistributed, so they aren't in this repo.
-`tools/get_plugins.py` (run by `setup.bat`) downloads each one from its official source and checks it
-against the exact version Mic Control was tested with. Installers are never run: they are unpacked.
+`setup.bat` downloads the core plugins via `tools/get_plugins.py --core`. Use `setup.bat -Full` for the complete rack.
+New plugin downloads must match the tested SHA-256. Plugin installers are unpacked, not run.
 
 | Plugin | Maker | Used for |
 |---|---|---|

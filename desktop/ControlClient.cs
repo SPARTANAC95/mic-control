@@ -99,12 +99,14 @@ internal sealed class ControlClient : IDisposable
         {
             string root=AppContext.BaseDirectory, script=Path.Combine(root,"server.py");
             if (!File.Exists(script)) throw new FileNotFoundException("Keep MicControl.exe in the folder with server.py.");
-            var info=new ProcessStartInfo("pythonw.exe") {
+            // Use the same x64 Python discovery as setup (including py-only installations).
+            var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe")) {
                 WorkingDirectory=root, UseShellExecute=false, CreateNoWindow=true,
                 WindowStyle=ProcessWindowStyle.Hidden
             };
-            info.ArgumentList.Add(script);
-            info.ArgumentList.Add("--no-window");
+            foreach (var arg in new[]{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",
+                                      Path.Combine(root,"tools","windows.ps1"),"-Mode","Engine"})
+                info.ArgumentList.Add(arg);
             server = Process.Start(info);
         }
         // A prior window may already be starting the backend. Only attempt to

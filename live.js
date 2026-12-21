@@ -659,7 +659,8 @@ const LiveEngine = (() => {
     document.body.classList.toggle('live-protected', !!l.protected);
     $('#stStopLive').hidden = !active;
     if (!active) $('#liveBtn').classList.remove('running');
-    $('#deviceSel').disabled = $('#gOnTg').disabled = $('#stGuitar').disabled = active;
+    $('#deviceSel').disabled = $('#stGuitar').disabled = active;
+    $('#gOnTg').disabled = active || (cur.route !== 'guitar' && currentDevice()?.channels === 1);
     $('#restoreBtn').disabled = active || !!l.protected;
     $('#autoLevelBtn').disabled = active || !!l.protected;
     for (const el of $$('[data-act="hook"]')) el.disabled = active;

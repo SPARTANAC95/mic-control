@@ -25,6 +25,12 @@ class SettingsTests(unittest.TestCase):
     def setUp(self):
         self.lib = chain.Library()
 
+    def test_configured_capture_device_precedes_unconfigured_interface(self):
+        configured = dict(id='usb', name='USB Mic', adapter='Generic', apo=True)
+        other = dict(id='interface', name='Analogue', adapter='Focusrite', apo=False)
+        with patch.object(server, 'endpoints', return_value=[other, configured]):
+            self.assertEqual(server.capture_devices(), [configured, other])
+
     def test_duplicate_effect_ids_terminate_and_stay_unique(self):
         # Previously x -> x-2 -> x-2 looped forever when these ids were supplied.
         slots = [{"uid": uid, "plugin": "supermassive"} for uid in ("x", "x-2", "x", "x", "x-1")]
@@ -134,6 +140,24 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.guitar_presets, {})
         self.assertIsNone(engine.device_info)
         engine.startup()
+
+    def test_guitar_is_opt_in_and_stays_off_across_restarts_and_stale_previews(self):
+        engine = self.make_engine()
+        self.assertEqual(engine.current['route'], 'in1')
+        self.assertFalse(engine.current['guitar']['on'])
+        engine.handle('/api/mixer', {'guitarOn': True})
+        engine.current['guitar']['level'] = -12
+        engine.handle('/api/apply', {})
+        stale = copy.deepcopy(engine.current)
+        self.assertIn('Channel: R', engine.mic_file.read_text())
+        engine.handle('/api/mixer', {'guitarOn': False})
+        engine.handle('/api/preview', {'settings': stale})
+        self.assertEqual(engine.current['route'], 'in1')
+        self.assertNotIn('Channel: R', engine.mic_file.read_text())
+        saved = self.make_engine().current
+        self.assertEqual(saved['route'], 'in1')
+        self.assertFalse(saved['guitar']['on'])
+        self.assertEqual(saved['guitar']['level'], -12)
 
     def test_corrupt_json_is_preserved(self):
         server.STATE_FILE.write_text('{broken', encoding='utf-8')

@@ -500,7 +500,7 @@ public partial class MainWindow : Window
         string listeningHint=source switch {
             "preview"=>"Private preview in headphones only. Stop monitoring and choose Connect mic to use this preset in your apps.",
             "cable"=>"Listening to CABLE Output before Discord, including any other audio on the cable.",
-            _=>"Listening to the Windows mic. Turn off Direct Monitor on the Focusrite if you hear two voices." };
+            _=>"Listening to the Windows mic. Turn off Direct Monitor on your audio interface if you hear two voices." };
         if(listening && !hearing) listeningHint=monitor.Flag("pending")?"Updating the headphone mix.":"Waiting for headphone audio.";
         if(listening && hearing && source=="preview" && (monitor.Get("status").Flag("muted") || muted))
             listeningHint="The saved mix is muted. Stop monitoring, choose Connect mic and unmute when ready.";

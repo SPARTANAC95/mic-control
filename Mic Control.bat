@@ -1,10 +1,8 @@
 @echo off
-rem Starts Mic Control without a console window; closing the window keeps it in the tray.
-cd /d "%~dp0"
-python --version >nul 2>nul
-if errorlevel 1 (
-  echo Python is unavailable. Run setup.bat first.
-  pause
-  exit /b 1
-)
-start "" pythonw "%~dp0server.py"
+setlocal EnableExtensions DisableDelayedExpansion
+set "ps=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if defined PROCESSOR_ARCHITEW6432 set "ps=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+"%ps%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\windows.ps1" -Mode Launch
+set "result=%errorlevel%"
+if not "%result%"=="0" pause
+exit /b %result%

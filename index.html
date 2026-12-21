@@ -342,8 +342,6 @@
     [data-page=mic] .layout > .grid > .card:first-child { display: flex; flex-direction: column; }
     #boostDial { flex: 1; align-content: center; }
   }
-  .guitar-off #gBoostDial .knob { fill: var(--dim); }
-  .guitar-off .card:first-child h2::after { content: "  ·  Off"; color: var(--dim); font-size: 13px; }
   .master { cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
   .preset-item, .plist, .save-row, .layout > *, .grid > *, .seg button, .mode, .sl, .sl input { min-width: 0; }
   .preset-item { gap: 2px; }
@@ -485,7 +483,7 @@
     <button class="nav" data-go="mic" aria-label="Mic">
       <span class="tip">Microphone</span><span class="dot" id="micDot" hidden></span>
     </button>
-    <button class="nav" data-go="guitar" aria-label="Guitar">
+    <button class="nav" data-go="guitar" aria-label="Guitar" hidden>
       <span class="tip">Guitar</span>
     </button>
     <button class="nav" data-go="soundboard" aria-label="Soundboard">
@@ -652,7 +650,7 @@
           </aside>
           <div class="grid" id="gGrid">
             <section class="card" style="--i:1">
-              <div class="card-head"><div><h2>Guitar</h2><p class="desc">Electric guitar on Input 2 with the INST button on, mixed in with your voice for every app.</p></div><button class="tg" id="gOnTg" role="switch" aria-label="Guitar on"></button></div>
+              <div class="card-head"><div><h2>Guitar</h2><p class="desc">Use the instrument setting on Input 2. Mute below or turn off Guitar input in Settings.</p></div></div>
               <div class="dial-wrap" id="gBoostDial"></div>
               <div id="gLevelCtl" style="margin-top:18px"></div>
             </section>
@@ -706,6 +704,10 @@
             <select class="sel" id="deviceSel" aria-label="Microphone input"></select>
             <div class="kv" style="margin-top:16px" id="devInfo"></div>
             <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="sound">Windows sound settings</button></div>
+            <div class="row" style="margin-top:16px">
+              <div class="txt"><b>Guitar input</b><span id="gInputHint"></span></div>
+              <button class="tg" id="gOnTg" role="switch" aria-label="Guitar input" aria-describedby="gInputHint" aria-checked="false"></button>
+            </div>
           </section>
           <section class="card" style="--i:1">
             <h2>Microphone effects</h2><p class="desc" style="margin-bottom:16px">Equalizer APO applies your preset directly to this Windows input. Use Reconnect to restore your saved effects.</p>
@@ -849,7 +851,7 @@
             <h2>Tips</h2>
             <p class="desc" style="margin-bottom:10px">Keep the gain knob on your audio interface and your distance to the mic the same: your level depends on them. If either changes, run <b>Auto level</b> on the Mic page again. A dynamic mic sounds full at 5 to 10 cm and thin at 30.</p>
             <p class="desc" style="margin-bottom:10px">Leave the Windows recording level at 100%, and turn off "automatically adjust microphone" in Discord, Teams and Zoom.</p>
-            <p class="desc">For guitar with zero delay, your interface's <b>Direct Monitor</b> button plays the dry inputs straight to its headphone jack. Turn it off while using Monitor here, or you hear both. Wired headphones beat wireless ones, which add their own delay.</p>
+            <p class="desc">Your interface's <b>Direct Monitor</b> button plays the dry inputs straight to its headphone jack. Turn it off while using Monitor here, or you hear both. Wired headphones beat wireless ones, which add their own delay.</p>
           </section>
           <section class="card span2" style="--i:4">
             <h2>Plugins</h2><p class="desc" style="margin-bottom:16px">Effects available to your processing engine.</p>
@@ -864,11 +866,11 @@
           <section class="card" style="--i:0"><h2>Home and favorites</h2><p class="desc">Open <b>Home</b> to see the mic EQ and compare presets. Select the star beside a preset to pin it. Selecting its name previews the sound. Tabs share your edits, so you can switch pages or close a tab without losing a draft.</p></section>
           <section class="card" style="--i:0"><h2>Use your microphone</h2><p class="desc">Choose your microphone in <b>Settings</b> and select the same input in Discord and games. <b>Microphone effects</b> uses Equalizer APO to apply your preset directly. Only choose <b>CABLE Output</b> when using the optional virtual cable. With the cable running, apps using the physical mic hear it raw, even if the cable is muted.</p></section>
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Edits preview while you tweak. Choose <b>Apply</b> to save or <b>Revert</b> to undo your edits. Turn on <b>Protected mode</b> in Settings to hold edits until Apply and pause A/B, Auto level and automatic reloads. Mute remains immediate.</p></section>
-          <section class="card" style="--i:1"><h2>Optional virtual cable</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. If Guitar is enabled, mute it first. Apply or revert edits and stop Monitor. In <b>Settings → Microphone effects</b>, choose <b>Disconnect</b>. Open <b>Advanced audio</b>, choose <b>Start cable</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
+          <section class="card" style="--i:1"><h2>Optional virtual cable</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. <span data-guitar-only>Mute Guitar first. </span>Apply or revert edits and stop Monitor. In <b>Settings → Microphone effects</b>, choose <b>Disconnect</b>. Open <b>Advanced audio</b>, choose <b>Start cable</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
           <section class="card" style="--i:1"><h2>Stop or switch engines</h2><p class="desc"><b>Disconnect</b> stops Windows processing, Sound modes and Mic Control mute. <b>Stop cable</b> or quitting stops the cable feed. Your presets stay saved. To restore Windows processing after using Rust Live, stop it, select your physical mic in your chat app and choose <b>Reconnect</b>. Stay muted in the call while switching.</p></section>
           <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Preview mix</b> plays your Rust effects privately when Windows processing is disconnected. <b>Monitor cable</b> plays CABLE Output while Rust Live runs. <b>Monitor mic</b> plays the Windows input with Equalizer APO connected. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. With Rust Live, Test and Voice check capture the raw mic. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3"><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
-          <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter. Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</p></section>
+          <section class="card" style="--i:3"><h2>Order of the effects</h2><p class="desc">Mic: boost → low cut → AI noise suppression → gate → EQ → warmth → de-esser → compressor → your effects → limiter.<span data-guitar-only> Guitar: boost → low cut → gate → amp tone → sustain → your effects, then mixed with your voice.</span></p></section>
           <section class="card" style="--i:4"><h2>Voice Lab</h2><p class="desc">Use headphones and mute yourself in calls. On the Mic page, choose <b>Voice Lab</b> to import a dry take or record three quiet seconds followed by speech. Recording temporarily bypasses effects across apps if connected. Compare one take with several presets, try a blind test, then listen to the checked suggestions. <b>Save original WAV</b> gives you a reusable reference. <b>Save preset</b> keeps the settings without changing your live sound.</p></section>
           <section class="card" style="--i:4"><h2>Auto level and presets</h2><p class="desc"><b>Auto level</b> on the Mic page listens to your room and your voice for a few seconds, then sets the Mic boost so your voice sits where the presets expect it, and the noise gate just above your room's noise. The built-in presets are measured to be equally loud at that level, so switching between them changes the sound, not the volume. They keep your boost and gate threshold; your own saved sounds restore everything.</p></section>
           <section class="card" style="--i:4"><h2>Keyboard</h2>
@@ -1133,7 +1135,7 @@ function buildMic() {
     const mono=currentDevice()?.channels===1;
     if (mono) for (const b of $$('#routeSeg button')) if (b.dataset.v!=='in1') b.disabled=true;
     $('#routeHint').textContent = state.live?.active ? 'Stop Rust Live before changing the input.' :
-      mono ? 'Windows supplies one channel. Select a two-channel format in Windows for separate guitar controls.' :
+      mono ? 'Windows supplies one channel. Select a two-channel format in Windows to separate the inputs.' :
       cur.route === 'guitar' ? 'Input 1. The guitar is on Input 2, so this is fixed until you turn the guitar off.' :
       'Select one input or mix both to centre your voice. Stereo keeps left and right separate.';
   });
@@ -1203,7 +1205,6 @@ function buildMic() {
 // ============================================================== guitar page
 function buildGuitar() {
   $('#gOnTg').addEventListener('click', () => toggleGuitar());
-  syncers.push(() => { const on = cur.route === 'guitar'; $('#gOnTg').setAttribute('aria-checked', String(on)); $('#gGrid').classList.toggle('guitar-off', !on); $('#gOnTg').title = on ? 'Turn off guitar input' : 'Turn on guitar input to hear your edits'; });
   dial($('#gBoostDial'), { path: 'guitar.gain', min: -12, max: 24, step: 0.5, center: 0, def: 0, fmt: fmtDb, label: 'Guitar input boost' });
   slider($('#gLevelCtl'), { path: 'guitar.level', min: -30, max: 6, step: 0.5, center: 0, fmt: fmtDb, label: 'Level next to your voice', def: 0 });
   switchFor($('[data-switch="guitar.gate.on"]'), 'guitar.gate.on');
@@ -1217,9 +1218,9 @@ function buildGuitar() {
   presetList('guitar');
 }
 
-async function toggleGuitar(force) {
+async function toggleGuitar() {
   if (state?.live?.active) return toast('Stop Rust Live to change the guitar input.');
-  const on = force ?? cur.route !== 'guitar';
+  const on = cur.route !== 'guitar';
   if (on && currentDevice()?.channels===1) return toast('Windows supplies a mono signal. Select a two-channel format to use the guitar separately.');
   await mixer({ guitarOn: on });
   if (on && cur.route === 'guitar') {
@@ -1956,6 +1957,11 @@ function renderStatus() {
   $('#stMute').classList.toggle('red', routed && !!cur.mute);
   $('#stMute').setAttribute('aria-pressed', String((connected || native) && cur.mute));
   const gOn = cur.route === 'guitar';
+  $('#gOnTg').setAttribute('aria-checked',String(gOn));
+  $('#gInputHint').textContent = native ? 'Stop the virtual cable to change this setting.' :
+    gOn ? 'Guitar tools are in the sidebar. Turn off to use Input 1 alone.' :
+    dev?.channels === 1 ? 'Requires a two-channel input. This microphone is set to mono.' :
+    'Mix Input 2 with your voice on Input 1 and show the tuner and presets. Takes effect immediately.';
   const guitarAvailable=connected && dev?.channels!==1;
   $('#stGuitar span').textContent = dev?.channels===1 ? 'Guitar unavailable' : !gOn ? 'Guitar Off' : !connected ? 'Guitar offline' : cur.guitar.mute ? 'Guitar Muted' : 'Guitar On';
   $('#stGuitar').classList.toggle('hot', guitarAvailable && gOn && !cur.guitar.mute);
@@ -2116,12 +2122,12 @@ $('#abBtn').addEventListener('click', async () => {
   });
 });
 $('#stMute').addEventListener('click', () => mixer({ micMute: !cur.mute }));
-$('#stGuitar').addEventListener('click', (e) => {
-  if (currentDevice()?.channels===1 && !e.shiftKey) return toast('Windows supplies a single mono signal. Input 2 cannot be controlled separately.');
-  if (e.shiftKey || cur.route !== 'guitar') toggleGuitar();
-  else mixer({ guitarMute: !cur.guitar.mute });
+$('#stGuitar').addEventListener('click', () => {
+  if (cur.route !== 'guitar') return;
+  if (currentDevice()?.channels===1) return toast('Windows supplies a single mono signal. Input 2 cannot be controlled separately.');
+  mixer({ guitarMute: !cur.guitar.mute });
 });
-$('#stGuitar').title = 'Click: turn the guitar on, then mute/unmute it. Shift+click: turn the guitar off.';
+$('#stGuitar').title = 'Mute or unmute Guitar. Turn off Guitar input in Settings.';
 document.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !state || capturingHotkey) return;
   const key = e.key.toLowerCase();
@@ -2142,6 +2148,7 @@ const TITLES = { home:'Home', mic: 'Microphone', guitar: 'Guitar', soundboard: '
 let page = store.get('page', 'mic');
 if (typeof page !== 'string' || !Object.hasOwn(TITLES,page)) page='mic';
 function go(p) {
+  if (!Desk.valid(p)) p='mic';
   Desk.visit(p);
   page = p; store.set('page', p);
   if (p !== 'settings') CablePreview.sync(state);
@@ -2908,7 +2915,7 @@ $('#retryBtn').addEventListener('click', () => state ? ping() : location.reload(
     Studio.decorateDials();
     const pl = $('#plugList');
     pl.innerHTML = Object.values(catalog).map((p) => `<div${p.installed === false ? ' style="opacity:.45"' : ''}>${esc(p.name)}<span>${esc(p.vendor)} · ${esc(p.category)}${p.latency ? ` · ${(p.latency / 48).toFixed(1)} ms` : ''}${p.installed === false ? ' · not installed (run tools\\get_plugins.py)' : ''}</span></div>`).join('')
-      + '<div>ReaGate<span>Cockos · noise gate</span></div><div>ReaComp<span>Cockos · guitar sustain, zero delay</span></div>';
+      + '<div>ReaGate<span>Cockos · noise gate</span></div><div>ReaComp<span>Cockos · compressor, zero delay</span></div>';
     go(page);
     for (let tries = 0; ; tries++) {  // keep asking until the engine answers (it may be restarting)
       try { takeState((tries === 0 && await initialState) || await api('/api/state')); break; }

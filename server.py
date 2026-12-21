@@ -1,6 +1,6 @@
 """Mic Control: pro mic + guitar processing for every app, through Equalizer APO.
 
-Equalizer APO runs inside the Windows audio engine, so once it is attached to the Focusrite's input,
+Equalizer APO runs inside the Windows audio engine, so once it is attached to the selected input,
 whatever it is told to do happens before any app (Discord, OBS, games, browsers) gets the audio.
 This server keeps the settings, writes Equalizer APO's config (see chain.py) and serves the app.
 """
@@ -339,7 +339,7 @@ def apo_device_ids():
 
 def capture_devices():
     devices = endpoints(CAPTURE_KEY)
-    devices.sort(key=lambda d: ("focusrite" not in d["adapter"].lower(), d["name"].lower()))
+    devices.sort(key=lambda d: (not d["apo"], d["name"].casefold(), d["adapter"].casefold()))
     return devices
 
 
@@ -734,7 +734,7 @@ class TrayIcon:
         if not TRAY_EXE.exists():
             return "The tray icon program is missing (tray\\bin\\MicTray.exe)."
         if self.gave_up:
-            return "The tray icon keeps closing right after it starts. It needs the .NET 9 Desktop Runtime: run setup.bat, then reopen Mic Control."
+            return "The tray icon keeps closing right after it starts. Check the x64 .NET Desktop Runtime with setup.bat, then reopen Mic Control."
         return None
 
     def keep(self):
@@ -1171,7 +1171,7 @@ class MicControl:
             self._generation += 1
         previous = self.device_info
         if not self.device_id and self.devices:
-            self.device_id = self.devices[0]["id"]  # first run: pick the Focusrite (sorted first)
+            self.device_id = self.devices[0]["id"]  # First run: prefer an input attached to Equalizer APO.
         elif self.device_info and not self.device():
             # Windows gives a mic a new id when its driver is reinstalled or it moves to another USB port. The
             # saved one is gone but exactly one connected mic has its name: that is the same mic, follow it.
@@ -3140,6 +3140,9 @@ def open_window(page=""):
 
 def main():
     global app, board, players, server, PORT, URL, ALLOWED_HOSTS, monitor_was_on, use_tray
+    # Native helpers target .NET 9. Use the next installed major (e.g. 10 LTS)
+    # if 9 is absent, including when launched by the Windows startup entry.
+    os.environ.setdefault("DOTNET_ROLL_FORWARD", "Major")
     if "--port" in sys.argv:  # for running a second copy side by side, e.g. while testing
         PORT = int(sys.argv[sys.argv.index("--port") + 1])
         URL = f"http://127.0.0.1:{PORT}/"

@@ -51,7 +51,22 @@ const Desk = (() => {
   let current=null, tabs=[], trail=[], cursor=-1, traversing=false, filter='all', lastHome='', lastPins='';
   const positions = new Map();
   let stars = new Set();
-  const valid = key => typeof key==='string' && Object.hasOwn(TITLES,key);
+  const valid = key => typeof key==='string' && Object.hasOwn(TITLES,key) &&
+    (key!=='guitar' || !cur || cur.route==='guitar');
+  let guitarVisible;
+  function syncGuitar(){
+    const enabled=cur.route==='guitar';
+    if(enabled===guitarVisible) return;
+    guitarVisible=enabled;
+    for(const el of $$('[data-go=guitar], [data-open=guitar], #stGuitar, [data-guitar-only]')) el.hidden=!enabled;
+    if(enabled) return;
+    // Forget disabled pages even when restored from a prior session or changed in another window.
+    tabs=tabs.filter(valid);
+    cursor=trail.slice(0,cursor+1).filter(valid).length-1;
+    trail=trail.filter(valid);
+    if(page==='guitar') go('mic');
+    else renderTabs();
+  }
   function renderTabs() {
     const strip=$('#deskTabs');
     const key=tabs.join('|');
@@ -251,6 +266,7 @@ const Desk = (() => {
   }
   function sync(){
     if(!state || !cur) return;
+    syncGuitar();
     if (page==='home') showEditTools();
     if (page==='mic'||page==='guitar') return;
     const choice=selected();
@@ -269,5 +285,5 @@ const Desk = (() => {
     const ctx=!cur.enabled||bypass?'Bypassed':cur.mute?'Muted':state.dirty?(state.live?.protected?'Draft':'Preview'):'';
     $('#deskEngine').textContent=state.live?.active?'Rust Live · '+LiveEngine.status().label:ctx?label+' · '+ctx:label;
   }
-  return {init,visit,arrive,sync,rename,forget,restore:name=>setFavorite(JSON.stringify([false,name]),true),presetIcon,commandIcon,sectionIcon};
+  return {init,visit,arrive,sync,valid,rename,forget,restore:name=>setFavorite(JSON.stringify([false,name]),true),presetIcon,commandIcon,sectionIcon};
 })();

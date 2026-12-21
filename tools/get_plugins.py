@@ -1,13 +1,13 @@
 """Download Mic Control's plugins from their makers' official sites into plugins/.
 
     python tools/get_plugins.py            (skips plugins that are already there)
+    python tools/get_plugins.py --core     (mic processing and Sound modes only)
     python tools/get_plugins.py --force    (downloads everything again)
 
 Most of these plugins are free to use but may not be redistributed, so they can't ship with Mic Control:
 this script fetches each one from its official source. Installers are never run: Inno Setup installers
 are unpacked with innoextract (from its GitHub releases), NSIS installers with the small reader below.
-Every file is checked against the SHA-256 of the exact version Mic Control was tested with; a different
-(newer) version is still installed, with a warning.
+New downloads are installed only when the plugin matches the tested SHA-256.
 """
 import hashlib
 import io
@@ -74,6 +74,8 @@ PLUGINS = {
                                ("nsis", None, b"ReaComp")),
 }
 
+CORE = {"rnnoise-mono.dll", "TDR Kotelnikov.dll", "TDR Nova.dll", "TDR SlickEQ.dll",
+        "LoudMax64.dll", "reagate-standalone.dll", "reacomp-standalone.dll"}
 _cache = {}
 
 
@@ -179,12 +181,15 @@ def get(name, want, url, how, work):
 
 def main():
     force = "--force" in sys.argv
+    selected = CORE if "--core" in sys.argv else PLUGINS.keys()
     dest = Path(sys.argv[sys.argv.index("--dest") + 1]) if "--dest" in sys.argv else DEST
     dest.mkdir(parents=True, exist_ok=True)
     ok, failed = [], []
     with tempfile.TemporaryDirectory(prefix="miccontrol-plugins-") as tmp:
         work = Path(tmp)
         for name, (want, url, how) in PLUGINS.items():
+            if name not in selected:
+                continue
             target = dest / name
             if target.exists() and not force:
                 ok.append(name)
@@ -195,14 +200,17 @@ def main():
                 if not data:
                     raise ValueError("the plugin wasn't found in the download")
                 if sha(data) != want:
-                    print(f"  note: a different version than the tested one (still installed)")
-                target.write_bytes(data)
+                    raise ValueError("download differs from the tested plugin; not installed")
+                with tempfile.TemporaryDirectory(dir=dest) as staging:
+                    staged = Path(staging) / name
+                    staged.write_bytes(data)
+                    staged.replace(target)
                 print(f"  ok, {len(data) // 1024} KB")
                 ok.append(name)
             except Exception as e:  # noqa: BLE001 - one failing site shouldn't stop the others
                 print(f"  FAILED: {e}")
                 failed.append((name, url))
-    print(f"\n{len(ok)}/{len(PLUGINS)} plugins ready in {dest}")
+    print(f"\n{len(ok)}/{len(selected)} plugins ready in {dest}")
     if failed:
         print("Couldn't get these (Mic Control works without them; try again later, or download by hand):")
         for name, url in failed:
