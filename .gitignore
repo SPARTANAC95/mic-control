@@ -9,6 +9,18 @@ backups/
 recordings/
 analyze_recording.py
 *.lnk
+mic-control-backup-*.json
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.webm
+*.f32
+*.zip
+.env
+.env.*
 
 # plugins are downloaded by tools/get_plugins.py (most may not be redistributed)
 plugins/*.dll

@@ -495,7 +495,10 @@ const Studio = (() => {
         const pre = kind === 'mic' ? '#mic' : '#g';
         return $$(pre+'Builtins .pitem, '+pre+'Custom .pitem').map(b => [b.textContent, (kind==='mic'?'Mic':'Guitar')+' preset', () => {if (Desk.valid(kind)) {go(kind); b.click();}}]);
       }),
-      ...state.sound.modes.map(m => [m.name, 'Sound mode', () => {go('sound'); $('#modeGrid [data-mode="'+CSS.escape(m.id)+'"]')?.click();}])
+      ...(Desk.valid('sound') ? state.sound.modes : []).map(m => [m.name, 'Sound mode', () => {
+        if (!Desk.valid('sound')) return;
+        go('sound'); $('#modeGrid [data-mode="'+CSS.escape(m.id)+'"]')?.click();
+      }])
     ];
     function select(idx, scroll=true) {
       index = idx;

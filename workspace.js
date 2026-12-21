@@ -51,20 +51,31 @@ const Desk = (() => {
   let current=null, tabs=[], trail=[], cursor=-1, traversing=false, filter='all', lastHome='', lastPins='';
   const positions = new Map();
   let stars = new Set();
+  const optional=['guitar','soundboard','sound'];
   const valid = key => typeof key==='string' && Object.hasOwn(TITLES,key) &&
-    (key!=='guitar' || !cur || cur.route==='guitar');
-  let guitarVisible;
-  function syncGuitar(){
-    const enabled=cur.route==='guitar';
-    if(enabled===guitarVisible) return;
-    guitarVisible=enabled;
-    for(const el of $$('[data-go=guitar], [data-open=guitar], #stGuitar, [data-guitar-only]')) el.hidden=!enabled;
-    if(enabled) return;
+    (!state || !optional.includes(key) || (key==='guitar' ? cur?.route==='guitar' : state.features?.[key]===true));
+  let visibleTools;
+  function syncTools(){
+    const visible=optional.filter(valid).join('|');
+    if(visible===visibleTools) return;
+    visibleTools=visible;
+    for(const id of optional){
+      const enabled=valid(id);
+      for(const el of $$(`[data-go="${id}"], [data-open="${id}"], [data-${id}-only]`)) el.hidden=!enabled;
+      $(`[data-feature="${id}"]`)?.setAttribute('aria-checked', String(enabled));
+    }
+    $('#stGuitar').hidden=!valid('guitar');
+    $('#stSound').hidden=!valid('sound');
+    const board=$('[data-page=soundboard]');
+    if(board.dataset.enabled!==String(valid('soundboard'))){
+      board.dataset.enabled=String(valid('soundboard'));
+      board.dispatchEvent(new Event('featurechange'));
+    }
     // Forget disabled pages even when restored from a prior session or changed in another window.
     tabs=tabs.filter(valid);
     cursor=trail.slice(0,cursor+1).filter(valid).length-1;
     trail=trail.filter(valid);
-    if(page==='guitar') go('mic');
+    if(!valid(page)) go('mic');
     else renderTabs();
   }
   function renderTabs() {
@@ -266,7 +277,7 @@ const Desk = (() => {
   }
   function sync(){
     if(!state || !cur) return;
-    syncGuitar();
+    syncTools();
     if (page==='home') showEditTools();
     if (page==='mic'||page==='guitar') return;
     const choice=selected();

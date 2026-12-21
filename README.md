@@ -1,17 +1,33 @@
 # Mic Control
 
+Windows microphone processing with a native **Overview**, **Studio** editor and **Voice Lab**. The controls below show an example using a simulated microphone, not a saved user profile.
+
+![Native Mic Control Overview using synthetic data](docs/Studio.png)
+
 ## Install on Windows
 
 For **Windows 10/11 x64** (Intel or AMD). A built-in mic, headset or USB microphone is enough. No guitar, virtual cable, Git or developer tools required. The bundled audio plugins are not native ARM64 or 32-bit builds.
 
-1. [Download the ZIP](https://github.com/SPARTANAC95/mic-control/archive/refs/heads/main.zip) and **Extract All** to a permanent, writable folder such as `Documents\MicControl`. Keep the whole folder together.
-2. Double-click **`setup.bat`**. It checks for 64-bit Python 3.11+ with `pythonw`, the x64 .NET Desktop Runtime (9 or 10) and WebView2. It uses Windows Package Manager for missing components, or prints manual download links if unavailable. It installs the core voice and Sound modes plugins and adds Desktop and Start menu shortcuts. A failed plugin download only skips that effect.
-3. For system-wide effects, install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/). In **Device Selector → Capture devices**, tick your microphone, click OK and **restart Windows**. You only need Playback devices for Sound modes.
+1. [Download the Windows ZIP](https://github.com/SPARTANAC95/mic-control/releases/latest/download/MicControl-Windows-x64.zip) and **Extract All** into a new, writable folder. Keep the whole folder together. The [source archive](https://github.com/SPARTANAC95/mic-control/archive/refs/heads/main.zip) also includes the app.
+2. Double-click **`setup.bat`**. Allow the Windows installation prompts. Setup finds or installs 64-bit Python 3.11+ with `pythonw`, .NET Desktop (9 or 10), WebView2 and [Equalizer APO](https://sourceforge.net/projects/equalizerapo/). It downloads all 14 third-party effects, checks their hashes and adds Desktop and Start menu shortcuts.
+3. In Equalizer APO **Device Selector → Capture devices**, tick your microphone. Leave playback devices unchecked unless you want Sound modes. Finish setup before you **restart Windows**. Your device selection is never made automatically.
 4. Open **Mic Control → Studio → Settings**. Check that the selected mic matches your input in Discord, OBS or your game. The first launch favors an input configured for Equalizer APO. Under **Microphone**, try **Auto level**, choose a preset and click **Apply**.
 
-**Optional guitar:** In **Studio → Settings → Microphone**, turn on **Guitar input**. This immediately routes voice on Input 1 and guitar on Input 2, and shows Guitar, its tuner, presets and mute button. If the switch is unavailable, stop the virtual cable or select a two-channel recording format in Windows (48 kHz recommended). Turn it off to use Input 1 alone. Guitar sounds and mute are retained; existing saved guitar routes are respected on upgrade.
+**Privacy and defaults:** Fresh installs start with factory presets only, Input 1, no calibration, saved recordings, hotkeys or active virtual cable. Your adjustments and recordings stay on your PC. The support summary omits logs, file paths, names and recorded audio. Never share your installed folder as a download: local settings, backups and media can be inside it. Share the release ZIP instead.
 
-**Other setups:** From a terminal in the extracted folder, run `setup.bat -Check` for diagnostics without installing anything, `setup.bat -Full` for extra effects including guitar drive, reverbs and voice FX, or `setup.bat -NoInstall -SkipPlugins` when offline with the runtimes installed. `-NoShortcuts` leaves existing shortcuts alone. Without WebView2, use `Mic-Control-Browser.bat`. FFmpeg is optional for importing player clips.
+### Studio → Settings → Optional tools
+
+- **Guitar input** immediately mixes voice on Input 1 and guitar on Input 2 and shows the tuner, presets and mute button. Stop the virtual cable and select a two-channel recording format in Windows (48 kHz recommended). Turning it off returns to Input 1 alone.
+- **Soundboard** shows the clip library and enables any saved hotkeys. Turning it off stops playback and chat routing. Save or discard a pending recording first.
+- **Sound modes** shows playback processing, its player and tray menu. Pick a mode to start. Switching the tool off returns to unprocessed output.
+
+All three are off by default. Turning off a tool keeps its presets or clips. Upgrades respect previously active guitar routes and playback modes.
+
+### Setup troubleshooting
+
+Quit the app from the tray and run `setup.bat` again to repair missing or damaged downloads. Setup reports which effects failed. For a check without installing anything use `setup.bat -Check`. Without WinGet, setup uses publisher-signed runtime installers. The Equalizer APO installer is pinned by SHA-256. If the embedded editor is unavailable, use `Mic-Control-Browser.bat`.
+
+Use `setup.bat -Full` to also request FFmpeg via WinGet for player imports. `-Core` limits third-party effects to voice processing and Sound modes. `-NoInstall -SkipPlugins` skips all downloads for offline PCs with prerequisites installed. `-NoShortcuts` leaves shortcuts alone. The optional virtual cable driver must be installed separately if you want chat routing.
 
 **Updating:** Quit Mic Control from the tray, back up your settings, extract the new files over the existing app folder and rerun setup. Keep your settings, backups, recordings and soundboard folders in place. Restart the app after installing additional plugins.
 
@@ -56,10 +72,6 @@ even while this window is closed.
 - Backup and restore of your sound and presets; a damaged settings file is replaced by the last good copy
 - **Sound modes** for what you *hear* (Movie, Night, Game, Competitive, Voice, Music): no more riding
   the volume between quiet dialogue and loud explosions, in every app
-
-## Studio workspace
-
-![Mic Control Studio with a synthetic test signal](docs/Studio.png)
 
 ### Voice Lab
 
@@ -245,7 +257,7 @@ They only change jumps in loudness, never the tone, and stay on with the window 
 | Night | Late, low volume | Same scenes: loudest moments -> 3.7-5.5 dB; loudness range up to 17.6 -> 5.6 LU |
 | Game | GTA, open worlds | GTA V / CS2 / RUST / FiveM captures: quiet sounds 4-9 dB closer to the loud ones, punch kept |
 | Competitive | Shooters | Same captures: footsteps and quiet sounds 9-15 dB closer to gunfire |
-| Voice | Discord, calls, streams | Your raw vs processed takes: quiet speech 14 dB closer; loud vs quiet friend 16 dB -> 5 dB |
+| Voice | Discord, calls, streams | Quiet speech 14 dB closer; gap between speakers 16 dB -> 5 dB |
 | Music | Music | 11 songs (1970s-2026): pumping 0.2-0.4 dB, crest factor kept or higher, tone within 0.4 dB |
 
 How they work: a slow leveler (Cockos ReaComp: 1 s RMS window, detector high-passed at 200 Hz, 500 ms
@@ -342,7 +354,7 @@ Run DSP checks with `soundboard/bin/MicSoundboard.exe --selftest`, and library/A
 ## Plugins
 
 The plugins are free, but most may **not** be redistributed, so they aren't in this repo.
-`setup.bat` downloads the core plugins via `tools/get_plugins.py --core`. Use `setup.bat -Full` for the complete rack.
+`setup.bat` downloads the full rack via `tools/get_plugins.py`. Use `setup.bat -Core` for a smaller installation.
 New plugin downloads must match the tested SHA-256. Plugin installers are unpacked, not run.
 
 | Plugin | Maker | Used for |

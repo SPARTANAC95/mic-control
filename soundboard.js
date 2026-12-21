@@ -749,7 +749,8 @@
   };
   $('#sbHearSent').onchange=saveListening;
   $('#sbPreview').onchange=saveListening;
-  const activePage = () => root.classList.contains('on') && !document.hidden;
+  const enabled = () => root.dataset.enabled==='true' || !document.querySelector('[data-feature=soundboard]');
+  const activePage = () => enabled() && root.classList.contains('on') && !document.hidden;
   function schedulePoll(delay) {
     clearTimeout(pollTimer);
     if (!activePage()) return;
@@ -773,7 +774,18 @@
   }
   new MutationObserver(pageChange).observe(root,{attributes:true,attributeFilter:['class']});
   document.addEventListener('visibilitychange',pageChange);
-  if (activePage()) poll();
-  else request('warmup',{}).catch(()=>{}); // The native worker is only needed for saved global hotkeys.
+  function featureChange(){
+    pageChange();
+    if(!enabled()){
+      ++revision;
+      board=null;
+      mode='preview';
+      return;
+    }
+    // Warm up saved hotkeys only after the user has opted in.
+    if(!activePage()) request('warmup',{}).catch(error);
+  }
+  root.addEventListener('featurechange',featureChange);
+  featureChange();
   window.addEventListener('beforeunload',e=>{if(pending.size || saving || queued){e.preventDefault();e.returnValue='';}});
 })();

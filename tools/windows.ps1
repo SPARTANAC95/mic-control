@@ -3,7 +3,7 @@
 param(
     [ValidateSet('Setup','Launch','Browser','Player','Engine')]
     [string]$Mode = 'Setup',
-    [switch]$Check, [switch]$SkipPlugins, [switch]$Full,
+    [switch]$Check, [switch]$SkipPlugins, [switch]$Full, [switch]$Core,
     [switch]$NoInstall, [switch]$NoShortcuts
 )
 $ErrorActionPreference = 'Stop'
@@ -58,11 +58,53 @@ function Has-WebView {
     }
     return $false
 }
+function Install-Verified($name, $url, $publisher, $arguments, $digest) {
+    if ($Check -or $NoInstall) { return }
+    $file = Join-Path ([IO.Path]::GetTempPath()) ("MicControl-"+[guid]::NewGuid()+".exe")
+    try {
+        Write-Host "Downloading $name from the publisher..."
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $file -TimeoutSec 180
+        if ($digest) {
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $digest) {
+                throw 'Download failed its checksum. The installer was not run.'
+            }
+        } else {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike "CN=$publisher,*") {
+                throw 'Cannot verify the installer publisher. The installer was not run.'
+            }
+        }
+        $opts = @{FilePath=$file; Wait=$true; PassThru=$true}
+        if ($arguments) { $opts.ArgumentList=$arguments }
+        $process = Start-Process @opts
+        if ($process.ExitCode -eq 3010) { Write-Warning "$name requires a restart." }
+        elseif ($process.ExitCode) { throw "Installer returned $($process.ExitCode)." }
+    } catch {
+        Write-Warning "$name installation did not finish: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+}
 function Install-PackageIfAllowed($id) {
-    if ($Check -or $NoInstall -or !(Get-Command winget.exe -ErrorAction SilentlyContinue)) { return }
-    Write-Host "Installing $id with Windows Package Manager..."
-    & winget.exe install --exact --id $id --source winget --architecture x64
-    if ($LASTEXITCODE) { Write-Warning "Windows Package Manager could not install $id. See the manual download below." }
+    if ($Check -or $NoInstall) { return }
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        Write-Host "Installing $id with Windows Package Manager..."
+        & winget.exe install --exact --id $id --source winget --architecture x64 --silent
+        if ($LASTEXITCODE) { Write-Warning "Windows Package Manager could not install $id. See the manual download below." }
+        return
+    }
+    switch ($id) {
+        'Python.Python.3.12' {
+            Install-Verified 'Python' 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' 'Python Software Foundation' '/passive InstallAllUsers=0 Include_test=0' $null
+        }
+        'Microsoft.DotNet.DesktopRuntime.10' {
+            Install-Verified '.NET Desktop 10' 'https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe' 'Microsoft Corporation' '/install /passive /norestart' $null
+        }
+        'Microsoft.EdgeWebView2Runtime' {
+            Install-Verified 'WebView2' 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' 'Microsoft Corporation' '/silent /install' $null
+        }
+    }
 }
 
 $python = Find-Python
@@ -76,13 +118,15 @@ if ($Mode -ne 'Setup') {
 
 Write-Host "Mic Control - Windows x64`n$root"
 foreach ($file in @('server.py','index.html','MicControl.exe','plugins\catalog.json','tray\bin\MicTray.exe',
-                    'monitor\bin\MicMonitor.exe','soundboard\bin\MicSoundboard.exe','tools\get_plugins.py')) {
+                    'plugins\MicDeepFilter3.dll','plugins\MicDeepGate3.dll','voice\bin\VoiceCore.dll',
+                    'monitor\bin\MicMonitor.exe','tools\get_plugins.py')) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file. Extract the entire ZIP before running setup." }
 }
 $temp = Join-Path $root ([guid]::NewGuid().ToString()+'.tmp')
 try { [IO.FileStream]::new($temp,'CreateNew','Write','None',4096,'DeleteOnClose').Dispose() }
 catch { throw 'This folder is not writable. Extract Mic Control to a permanent folder under your user account.' }
 
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 if (!$python) { Install-PackageIfAllowed 'Python.Python.3.12'; $python = Find-Python }
 if ($python) { Write-Host "Python x64: $($python.Console)" }
 else { Write-Warning 'Install 64-bit Python 3.11+ with pythonw from https://www.python.org/downloads/windows/ and restart setup.' }
@@ -94,19 +138,34 @@ if (!(Has-WebView)) { Install-PackageIfAllowed 'Microsoft.EdgeWebView2Runtime' }
 $web = Has-WebView
 if ($web) { Write-Host 'WebView2: ready' }
 else { Write-Warning 'Using browser Studio. For the embedded editor install https://developer.microsoft.com/microsoft-edge/webview2/' }
-$apo = Get-ItemProperty 'HKLM:\SOFTWARE\EqualizerAPO' -ErrorAction SilentlyContinue
-if (!$apo.InstallPath -or !$apo.ConfigPath) {
-    Write-Warning 'For system-wide mic effects install https://sourceforge.net/projects/equalizerapo/ first.'
-} else { Write-Host "Equalizer APO: $($apo.InstallPath)" }
-Write-Host 'In Equalizer APO Device Selector, tick your microphone under Capture devices. Restart Windows after changes.'
 if (!$python -or !$desktop) { throw 'Missing required runtimes. See the links above. Re-run setup after installation.' }
-if ($Check) { exit 0 }
+$apo = Get-ItemProperty 'HKLM:\SOFTWARE\EqualizerAPO' -ErrorAction SilentlyContinue
+$incomplete = $false
+if (!$apo.InstallPath -and !$NoInstall -and !$Check) {
+    # The official installer must keep device selection and restart under the user's control.
+    Write-Host 'Approve Equalizer APO, select your microphone under Capture devices, and choose restart later until setup finishes.'
+    Install-Verified 'Equalizer APO 1.4.2' 'https://downloads.sourceforge.net/project/equalizerapo/1.4.2/EqualizerAPO-x64-1.4.2.exe' $null $null '7403be7427bbe1936a40dded082829b6e217fc4f5990fee5cba501f0ae055afa'
+    $apo = Get-ItemProperty 'HKLM:\SOFTWARE\EqualizerAPO' -ErrorAction SilentlyContinue
+}
+if (!$apo.InstallPath -or !$apo.ConfigPath -or !(Test-Path -LiteralPath (Join-Path $apo.InstallPath 'DeviceSelector.exe'))) {
+    Write-Warning 'System-wide effects need Equalizer APO. Install or repair it at https://sourceforge.net/projects/equalizerapo/'
+    $incomplete = $true
+} else { Write-Host "Equalizer APO: $($apo.InstallPath)" }
+if ($Full -and (!(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe.exe -ErrorAction SilentlyContinue))) {
+    Install-PackageIfAllowed 'Gyan.FFmpeg'
+    Write-Host 'Optional player imports need FFmpeg and FFprobe. Reopen Mic Control after installing them.'
+}
 if (!$SkipPlugins) {
     $options = @('tools\get_plugins.py')
-    if (!$Full) { $options += '--core' }
+    if ($Core) { $options += '--core' }
+    if ($Check) { $options += '--check' }
     & $python.Console @options
-    if ($LASTEXITCODE) { Write-Warning 'Some effects are unavailable. Setup will continue. Run setup again to retry.' }
+    if ($LASTEXITCODE) {
+        Write-Warning 'Some effects are unavailable. Quit Mic Control and run setup.bat again to retry.'
+        $incomplete = $true
+    }
 }
+if ($Check) { if ($incomplete) { exit 2 }; exit 0 }
 if (!$NoShortcuts) {
     $shell = New-Object -ComObject WScript.Shell
     $created = 0
@@ -127,4 +186,6 @@ if (!$NoShortcuts) {
     }
     if (!$created) { Write-Warning 'Open Mic Control.bat from this folder.' }
 }
-Write-Host 'Setup complete. Open Mic Control, then Studio > Settings to choose your mic. Guitar input is optional.'
+Write-Host 'In Equalizer APO Device Selector, tick your microphone under Capture devices. Restart Windows after changes.'
+if ($incomplete) { Write-Warning 'Setup incomplete. See the repair instructions above. Your settings have not been reset.'; exit 2 }
+Write-Host 'Setup complete. Open Mic Control from the desktop. Choose your mic in Studio > Settings.'

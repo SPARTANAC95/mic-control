@@ -155,6 +155,7 @@ class StateSyncTests(unittest.TestCase):
                 ("presets/save", {"name": "Studio test", "settings": engine.current}),
                 ("presets/rename", {"name": "Studio test", "to": "Renamed"}),
                 ("presets/delete", {"name": "Renamed"}),
+                ("feature", {"feature": "sound", "on": True}),
                 ("player/listen", {"on": True}),
                 ("player/listen", {"on": False}),
             ):
@@ -288,7 +289,8 @@ class AssetTests(unittest.TestCase):
             self.assertEqual(404, probe.code)
 
     def test_only_current_versioned_clips_are_cacheable_and_reads_are_bounded(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "players") as player:
+        with isolated() as (engine, _, _), tempfile.TemporaryDirectory() as tmp, patch.object(server, "players") as player:
+            engine.handle("/api/feature", {"feature": "sound", "on": True})
             path = Path(tmp) / "clip.flac"
             payload = b"fLaC" * 50000
             path.write_bytes(payload)

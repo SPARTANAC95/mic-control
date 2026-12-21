@@ -82,7 +82,7 @@ sealed class Tray : IDisposable
         menu.Items.Add(muteItem);
         menu.Items.Add(monitorItem);
         // what you hear: the Sound modes on your outputs
-        soundMenu = new ToolStripMenuItem("Sound mode") { Enabled = false };
+        soundMenu = new ToolStripMenuItem("Sound mode") { Enabled = false, Available = false };
         foreach (var (id, name) in Modes)
             soundMenu.DropDownItems.Add(new ToolStripMenuItem(name, null, async (_, _) => await Post("api/sound", $"{{\"mode\":\"{id}\"}}")) { Tag = id });
         menu.Items.Add(soundMenu);
@@ -158,7 +158,7 @@ sealed class Tray : IDisposable
         try
         {
             if (disconnect && MessageBox.Show(
-                "This turns off mic processing, Sound modes and Mic Control's mute. Other apps may hear your raw inputs. " +
+                "This turns off Windows processing and Mic Control's mute. Other apps may hear your raw inputs. " +
                 "Mute in your call or on your device first.\n\nSaved settings stay available. Use Settings > Reconnect to turn processing back on.\n\nDisconnect and quit?",
                 Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
@@ -208,7 +208,8 @@ sealed class Tray : IDisposable
             disconnectItem.Visible = !disconnected;
             micConnected = cable || (!disconnected && r.TryGetProperty("micConnected", out var connected) && connected.GetBoolean());
             muteItem.Enabled = micConnected && !muting;
-            soundMenu.Enabled = !disconnected;
+            soundMenu.Available = r.TryGetProperty("soundEnabled", out var soundEnabled) && soundEnabled.GetBoolean();
+            soundMenu.Enabled = soundMenu.Available && !disconnected;
             isMuted = micConnected && r.TryGetProperty("muted", out var m) && m.GetBoolean();
             var mon = r.GetProperty("monitor");
             monitorOn = mon.GetProperty("on").GetBoolean();

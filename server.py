@@ -250,15 +250,9 @@ def page_version():
 
 
 def diagnostics():
-    """The end of the log plus what's installed where: what someone helping you would ask for first."""
-    try:
-        with LOG_FILE.open("rb") as f:
-            f.seek(max(0, LOG_FILE.stat().st_size - 24000))
-            tail = f.read().decode("utf-8", "replace").splitlines()[-150:]
-    except OSError:
-        tail = []
-    return {"log": "\n".join(tail), "python": sys.version.split()[0], "engine": app.engine_version,
-            "apoInstall": str(app.install_dir or ""), "apoConfig": str(app.config_dir or ""),
+    """Share only known fields. Logs, exceptions, device names and paths can identify a user."""
+    return {"python": sys.version.split()[0], "engine": app.engine_version,
+            "apoInstalled": bool(app.install_dir and app.config_dir),
             "monitorExe": MONITOR_EXE.exists(), "trayExe": TRAY_EXE.exists(), "tray": tray.alive(),
             "ffmpeg": bool(shutil.which("ffmpeg"))}
 
@@ -1036,6 +1030,13 @@ class MicControl:
         self.level = clean_level(data.get("level"))
         # Sound modes: one mode for every output Equalizer APO is attached to; kept on when the app closes
         self.sound = chain.sound_mode(data.get("soundMode"))
+        # Preserve a previously active output mode. A stored clip library alone
+        # is never consent to start global hotkeys or audio routing.
+        features = data.get("features") if isinstance(data.get("features"), dict) else {}
+        self.features = {"sound": features.get("sound", self.sound != "off") is True,
+                         "soundboard": features.get("soundboard") is True}
+        if not self.features["sound"]:
+            self.sound = "off"
         self.sound_crash = data.get("soundCrash") if isinstance(data.get("soundCrash"), str) else None
         self.last_sound_text = None
         self.outputs = []
@@ -1251,7 +1252,7 @@ class MicControl:
     def install_sound_plugins(self):
         """The Sound modes load their own renamed copies, so a crash report names them and never the mic's."""
         target = self.sound_plugin_dir
-        if not target:
+        if not target or not self.features["sound"]:
             return
         target.mkdir(parents=True, exist_ok=True)
         for pid, name in chain.SOUND_FILES.items():
@@ -1702,6 +1703,41 @@ class MicControl:
             self.bypass, self.level_hold = self.level_hold[1], None
             self.write_mic(now=True)
 
+    def set_feature(self, body):
+        key, on = body.get("feature"), body.get("on")
+        if (set(body) != {"feature", "on"} or not isinstance(key, str)
+                or key not in self.features or type(on) is not bool):
+            raise ValueError("Choose Soundboard or Sound modes and set it on or off.")
+        if self.features[key] == on:
+            return
+        updated = {**self.features, key: on}
+        if key == "soundboard":
+            if on and not (APP_DIR / "soundboard/bin/MicSoundboard.exe").is_file():
+                raise ValueError("Soundboard helper missing. Extract the full ZIP and rerun setup.bat.")
+            if not on and board is not None:
+                with board.lock:
+                    if board.record_id:
+                        raise ValueError("Save or discard the Soundboard recording before switching it off.")
+                    board.close()
+                    board.route_input = board.mic_fx_id = None
+                    self.save_changes(features=updated)
+            else:
+                self.save_changes(features=updated)
+            return
+        if not on and self.held:
+            raise ValueError("Stop playback in the Sound Modes Player before turning Sound modes off.")
+        previous = self.features
+        self.features = updated
+        try:
+            if on:
+                self.install_sound_plugins()
+                self.save()
+            else:
+                self.set_sound("off")  # persist both changes only after the live output is off
+        except (OSError, ValueError):
+            self.features = previous
+            raise
+
     def set_sound(self, mode, *, crash=False):
         mode = chain.sound_mode(mode)
         previous = self.sound
@@ -1805,7 +1841,7 @@ class MicControl:
                     self.last_text = None
                 else:
                     self.write_mic(now=True)
-            if not self.sound_plugins_ok():
+            if self.features["sound"] and not self.sound_plugins_ok():
                 log("sound mode plugins missing, reinstalling")
                 self.install_sound_plugins()
                 if self.sound_plugins_ok():
@@ -1834,7 +1870,7 @@ class MicControl:
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
                 "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached,
-                "directSmartGate": self.lib.direct_smart}
+                "directSmartGate": self.lib.direct_smart, "features": self.features}
         if self.live.protected or self.live.smart or self.live.adaptive or self.live.distance or self.live.focus:
             data["live"] = self.live.settings()
         keep_history()
@@ -2018,7 +2054,8 @@ class MicControl:
                 "directHealth": self._direct.copy(),
                 "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
-                "soundMode": self.sound, "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
+                "soundMode": self.sound, "soundEnabled": self.features["sound"],
+                "soundHeld": self.held, "apoError": self.error, "bypass": self.bypass,
                 "muteHotkey": self.mute_hotkey, "hotkeyOk": self.hotkey_ok, "monitor": self.monitor.activity()}
 
     def window_closed(self, now):
@@ -2046,6 +2083,7 @@ class MicControl:
                             "channels": o["channels"], "restartNeeded": restart})
         return {
             "revision": self.revision(),
+            "features": self.features.copy(),
             "directHealth": self._direct.copy(),
             "live": self.live.public(self),
             "engine": self.engine_version,
@@ -2056,7 +2094,8 @@ class MicControl:
             "level": self.level,
             "levelTarget": chain.LEVEL_TARGET,
             "voiceReference": bool(voice_reference_size()),
-            "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs, "crash": self.sound_crash,
+            "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs,
+                      "crash": self.sound_crash if self.features["sound"] else None,
                       "latency": chain.sound_latency_ms(self.lib, self.sound), "plugins": sound_plugins},
             "page": page_version(),
             "current": self.current,
@@ -2099,6 +2138,11 @@ class MicControl:
             threading.Thread(target=reveal, daemon=True, name='show-window').start()
             return {'ok': True}
         with self.lock:
+            if path == "/api/feature":
+                self.set_feature(body)
+                return self.snapshot()
+            if path in ("/api/sound", "/api/open-player", "/api/player/listen") and not self.features["sound"]:
+                raise ValueError("Enable Sound modes in Studio > Settings first.")
             if path == "/api/direct-gate":
                 if set(body) != {"on"} or type(body["on"]) is not bool:
                     raise ValueError("Choose Smart Gate on or off.")
@@ -2485,12 +2529,37 @@ def voice_settings(encoded):
 
 
 def soundboard_action(action, body):
-    if action == "route" and body.get("on") and body.get("mic"):
-        with board.lock:
-            if app.live.active:
-                raise ValueError("Rust Live already sends the mic. Choose clips only or stop Rust Live.")
+    global board
+    if board is None:
+        with app.lock:
+            if not app.features["soundboard"]:
+                raise ValueError("Enable Soundboard in Studio > Settings first.")
+            if board is None:
+                board = soundboard.Soundboard(APP_DIR, DATA_DIR)
+    # Serialize with disable, including requests queued in another window.
+    # Do not hold the engine lock during decoding or native device calls.
+    with board.lock:
+        if not app.features["soundboard"]:
+            raise ValueError("Enable Soundboard in Studio > Settings first.")
+        if action == "route" and body.get("on") and body.get("mic") and app.live.active:
+            raise ValueError("Rust Live already sends the mic. Choose clips only or stop Rust Live.")
+        if action == "_state":
+            return board.snapshot(refresh=body["refresh"])
+        if action == "_upload":
+            return board.add_file(body["filename"], body["blob"])
+        if action != "waveform":
             return board.handle(action, body)
-    return board.handle(action, body)
+    return board.waveform(body.get("id"))
+
+
+def active_player():
+    global players
+    with app.lock:
+        if not app.features["sound"]:
+            raise ValueError("Enable Sound modes in Studio > Settings first.")
+        if players is None:
+            players = player.Player(APP_DIR, DATA_DIR, log)
+        return players
 
 
 def voice_reference_size():
@@ -2572,6 +2641,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _get(self, url):
         path = url.path
+        if path == "/player" and not app.features["sound"]:
+            return self._send(200, b'Enable Sound modes in Studio > Settings, then reopen the player.', "text/plain")
         if path in PAGES:
             name, ctype = PAGES[path]
             return self._send(200, (APP_DIR / name).read_bytes(), ctype)
@@ -2593,10 +2664,11 @@ class Handler(BaseHTTPRequestHandler):
                 state = app.snapshot()
             return self._send(200, state)  # sent after the lock is released: a slow reader can't hold the settings
         if path == "/api/soundboard/state":
-            return self._send(200, board.snapshot(refresh="refresh=1" in url.query))
+            return self._send(200, soundboard_action("_state", {"refresh": "refresh=1" in url.query}))
         if path == "/api/player/state":
+            instance = active_player()
             app.last_player = time.monotonic()
-            return self._send(200, players.state())
+            return self._send(200, instance.state())
         if path == "/api/catalog":
             return self._send(200, app.lib.public())
         if path == "/api/export":  # the backup file ("Back up" in Settings)
@@ -2613,7 +2685,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/player/clip/([0-9a-f]{12})/([a-z]+)\.flac$", path)
         if m:
             revision = parse_qs(url.query, keep_blank_values=True).get("rev", [None])[0]
-            f = players.file(m.group(1), m.group(2), revision)
+            f = active_player().file(m.group(1), m.group(2), revision)
             return self._stream_clip(f, bool(revision)) if f else self._send(404, {"error": "not found"})
         for prefix, folder in STATIC.items():
             if path.startswith(prefix):
@@ -2784,14 +2856,17 @@ class Handler(BaseHTTPRequestHandler):
                 blob = self.rfile.read(length)
                 if len(blob) != length:
                     raise ValueError('Upload was interrupted.')
-                return self._send(200, board.add_file(filename, blob))
+                return self._send(200, soundboard_action("_upload", {"filename": filename, "blob": blob}))
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}
             if not isinstance(body, dict):
                 raise ValueError("Request must be a JSON object.")
             if self.path.startswith('/api/soundboard/'):
-                result = soundboard_action(self.path.removeprefix('/api/soundboard/'), body)
+                action = self.path.removeprefix('/api/soundboard/')
+                if action.startswith("_"):
+                    raise ValueError("Unknown Soundboard command.")
+                result = soundboard_action(action, body)
             elif self.path.startswith('/api/player/') and self.path != '/api/player/listen':
-                result = players.handle(self.path.removeprefix('/api/player/'), body)
+                result = active_player().handle(self.path.removeprefix('/api/player/'), body)
             else:
                 result = app.handle(self.path, body)
         except (ValueError, KeyError, OSError, RecursionError, TypeError) as e:
@@ -3164,8 +3239,6 @@ def main():
     else:
         log("another Mic Control engine is running but doesn't answer; not starting a second one")
         return
-    board = soundboard.Soundboard(APP_DIR, DATA_DIR)
-    players = player.Player(APP_DIR, DATA_DIR, log)
     app = MicControl()
     app.startup()
     app.monitor.on = "--monitor-on" in sys.argv and not app.detached
@@ -3187,7 +3260,8 @@ def main():
     finally:
         monitor_was_on = app.monitor.on and app.monitor.source == "mic" and not app.detached
         app.monitor.shutdown()
-        board.close()
+        if board is not None:
+            board.close()
         tray.stop()
         app.finalize()
         server.server_close()

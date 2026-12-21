@@ -17,6 +17,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -25,6 +27,8 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent.parent
 DEST = APP / "plugins"
 INNOEXTRACT = "https://github.com/dscharrer/innoextract/releases/download/1.9/innoextract-1.9-windows.zip"
+INNO_SHA512 = ("eea751bc021b8cb9a979875d7df5ef0438a8ec6157f75fa9d34b0471bb359daf"
+               "15cf9cee51a21f9115cb8410bdb836a57f1cd6b2198c634cf108e6785f902488")
 TDR = "https://www.tokyodawn.net/labs/"
 
 # target file: (sha256 of the tested version, archive url, how to get the dll out of it)
@@ -83,8 +87,16 @@ def fetch(url):
     if url not in _cache:
         print(f"  downloading {url.split('/')[-1].split('?')[0].replace('%20', ' ')} ...", flush=True)
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Mic Control plugin setup)"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            _cache[url] = r.read()
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    _cache[url] = r.read()
+                break
+            except (OSError, urllib.error.URLError) as exc:
+                if attempt == 2 or (isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code not in (408, 429)):
+                    raise
+                print("  Connection interrupted. Retrying...", flush=True)
+                time.sleep(1 + attempt)
     return _cache[url]
 
 
@@ -148,7 +160,10 @@ def nsis_files(data):
 def innoextract_exe(work):
     exe = next(work.glob("innoextract*/innoextract.exe"), None)
     if not exe:
-        with zipfile.ZipFile(io.BytesIO(fetch(INNOEXTRACT))) as z:
+        archive = fetch(INNOEXTRACT)
+        if hashlib.sha512(archive).hexdigest() != INNO_SHA512:
+            raise ValueError("unrecognized innoextract download; refusing to run it")
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
             z.extractall(work / "innoextract")
         exe = next((work / "innoextract").rglob("innoextract.exe"))
     return exe
@@ -165,7 +180,7 @@ def get(name, want, url, how, work):
             setup = work / how[1]
             setup.write_bytes(z.read(how[1]))
         out = work / ("inno-" + name)
-        subprocess.run([str(innoextract_exe(work)), "-s", "-d", str(out), str(setup)], check=True, capture_output=True)
+        subprocess.run([str(innoextract_exe(work)), "-s", "-d", str(out), str(setup)], check=True, capture_output=True, timeout=90)
         found = [f.read_bytes() for f in out.rglob("*.dll") if how[2].lower() in f.name.lower()]
         found = [b for b in found if is_vst2_x64(b)]
         return next((b for b in found if sha(b) == want), found[0] if found else None)
@@ -191,11 +206,13 @@ def main():
             if name not in selected:
                 continue
             target = dest / name
-            if target.exists() and not force:
-                ok.append(name)
-                continue
-            print(name, flush=True)
             try:
+                if target.is_file() and not force and sha(target.read_bytes()) == want:
+                    ok.append(name)
+                    continue
+                print(name, flush=True)
+                if "--check" in sys.argv:
+                    raise ValueError("missing or different from the tested version")
                 data = get(name, want, url, how, work)
                 if not data:
                     raise ValueError("the plugin wasn't found in the download")
@@ -212,9 +229,7 @@ def main():
                 failed.append((name, url))
     print(f"\n{len(ok)}/{len(selected)} plugins ready in {dest}")
     if failed:
-        print("Couldn't get these (Mic Control works without them; try again later, or download by hand):")
-        for name, url in failed:
-            print(f"  {name}: {url}")
+        print("Run setup.bat again to repair: " + ", ".join(name for name, _ in failed))
     return 1 if failed else 0
 
 

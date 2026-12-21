@@ -423,6 +423,8 @@ class EngineTests(unittest.TestCase):
         self.launch.assert_called_once()
 
     def test_soundboard_does_not_double_send_or_bypass_mute(self):
+        self.e.features["soundboard"] = True
+        self.enterContext(patch.object(server, "app", self.e))
         board = Mock(lock=threading.RLock(), route_input="usb")
         self.enterContext(patch.object(server, "board", board))
         self.api("/api/detach", {})

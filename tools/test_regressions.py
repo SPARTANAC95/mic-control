@@ -313,7 +313,7 @@ class EngineTests(unittest.TestCase):
         self.assertIn('Preamp: 9', engine.mic_file.read_text())
 
     def test_sound_failure_is_independent_of_mic_state(self):
-        engine = self.make_engine()
+        engine = self.make_engine({'features': {'sound': True}})
         engine.write_sound()
         before = engine.sound_file.read_bytes()
         with patch.object(server, 'write_atomic', side_effect=OSError('locked')), self.assertRaises(ValueError):
@@ -1060,8 +1060,43 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual([(c['id'], c['name'], c['source']) for c in found.clips], [('abcdef012345', 'Rogue One', 'Rogue One.mkv')])
         self.assertEqual(json.loads((self.root / 'player' / 'clips.json').read_text())[0]['start'], 61.5)
 
-    def test_get_requests_answer_even_when_something_breaks(self):
+    def test_clean_install_and_optional_tools(self):
         engine = self.make_engine()
+        self.assertEqual(engine.current, chain.DEFAULTS)
+        self.assertFalse(engine.presets or engine.guitar_presets)
+        self.assertEqual(engine.features, {'sound': False, 'soundboard': False})
+        with patch.object(server, 'app', engine), patch.object(server, 'board', None):
+            with self.assertRaisesRegex(ValueError, 'Enable Soundboard'):
+                server.soundboard_action('warmup', {})
+            with self.assertRaisesRegex(ValueError, 'Enable Sound modes'):
+                engine.handle('/api/sound', {'mode': 'game'})
+            with self.assertRaises(ValueError):
+                engine.handle('/api/feature', {'feature': 'sound', 'on': 'false'})
+            engine.handle('/api/feature', {'feature': 'sound', 'on': True})
+            engine.handle('/api/sound', {'mode': 'night'})
+            with patch.object(engine, 'save', side_effect=OSError('full')), self.assertRaises(OSError):
+                engine.handle('/api/feature', {'feature': 'sound', 'on': False})
+            self.assertTrue(engine.ping()['soundEnabled'])
+            self.assertEqual(engine.sound, 'night')
+            engine.handle('/api/feature', {'feature': 'sound', 'on': False})
+            self.assertFalse(engine.ping()['soundEnabled'])
+            self.assertEqual(self.make_engine().sound, 'off')
+
+    def test_board_disable_stops_helper_but_protects_recording(self):
+        engine = self.make_engine({'features': {'soundboard': True}})
+        helper = SimpleNamespace(lock=threading.RLock(), record_id='record', route_input='mic', close=lambda: None)
+        with patch.object(server, 'board', helper), patch.object(helper, 'close') as close:
+            with self.assertRaisesRegex(ValueError, 'recording'):
+                engine.handle('/api/feature', {'feature': 'soundboard', 'on': False})
+            close.assert_not_called()
+            helper.record_id = None
+            engine.handle('/api/feature', {'feature': 'soundboard', 'on': False})
+            close.assert_called_once()
+            self.assertIsNone(helper.route_input)
+            self.assertFalse(self.make_engine().features['soundboard'])
+
+    def test_get_requests_answer_even_when_something_breaks(self):
+        engine = self.make_engine({'features': {'sound': True}})
         httpd = server.Server(('127.0.0.1', 0), server.Handler)
         port = httpd.server_address[1]
         broken = SimpleNamespace(state=lambda: 1 / 0)
@@ -1086,7 +1121,11 @@ class HardeningTests(unittest.TestCase):
                 response, body = get('/api/export')
                 self.assertIn('attachment', response.getheader('Content-Disposition'))
                 self.assertEqual(json.loads(body)['app'], 'Mic Control')
-                self.assertIn('log', json.loads(get('/api/diagnostics')[1]))
+                server.LOG_FILE.write_text("private-device-name")
+                summary = json.loads(get('/api/diagnostics')[1])
+                self.assertEqual(set(summary), {'python','engine','apoInstalled','monitorExe','trayExe','tray','ffmpeg'})
+                self.assertNotIn('private-device-name', str(summary))
+                self.assertNotIn(str(self.cfg), str(summary))
                 self.assertIn(b'<title>Mic Control</title>', get('/')[1])
             finally:
                 httpd.shutdown(); worker.join(); httpd.server_close()
