@@ -33,6 +33,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import chain
 import live_engine
+import mic_watch
 import player
 import soundboard
 
@@ -1066,9 +1067,32 @@ class MicControl:
         self._service_probe = 0
         self._direct_lost_at = None
         self._direct = dict(status="setup", interruptions=0, recoveries=0, lastReason="", lastRecoveryMs=None)
+        self.mic_watch = mic_watch.MicWatch(self.watched_mic, log)  # started by main(): the real app only
+        self.input_change = None    # Windows changed the mic's format while the app ran (shown until dismissed)
+        self._voice = None          # last advice from the level meter
         self.refresh_devices()
 
     # ----- devices -------------------------------------------------------
+    def watched_mic(self):
+        """The input whose Windows level meter is worth reading, or None. Called from the watcher's thread:
+        plain reads only, never the settings lock."""
+        return self.device_id if self.device_id and not self.live.active and self.mic_connected() else None
+
+    def voice_advice(self):
+        """Is the voice reaching the app at the level the sound is built for? None until enough speech was heard."""
+        s = self.applied
+        if self.detached or self.live.active or s["mute"] or not s["enabled"]:
+            return None
+        estimate, clipping = self.mic_watch.read()
+        if estimate and self.level and estimate["speech"] < self.level["speech"] - mic_watch.UNLIKELY:
+            estimate = None
+        was = bool(self._voice and self._voice["status"] == "quiet")
+        advice = mic_watch.advice(estimate, s["gain"], chain.LEVEL_TARGET, clipping, was)
+        if advice and advice["status"] != (self._voice or {}).get("status", "ok"):
+            log(f"mic level: {advice['status']} (voice {advice['speech']} dB, peak {advice['peak']} dB, boost {s['gain']:g} dB, suggested {advice['boost']})")
+        self._voice = advice
+        return advice
+
     def publish_direct(self, reason=""):
         """Publish immutable snapshots under the settings lock. Counts describe route loss,
         not audio glitches. Deliberate stops never start or finish an outage timer.
@@ -1188,6 +1212,12 @@ class MicControl:
             # unplugging the selected one, even when it now has the only matching name.
             self._other_inputs.update(d["id"] for d in self.devices if d["id"] != self.device_id
                                       and (d["name"], d["adapter"]) == (dev["name"], dev["adapter"]))
+        if old and dev and old["id"] == dev["id"] and (old["channels"], old["rate"]) != (dev["channels"], dev["rate"]) \
+                and None not in (old["channels"], old["rate"], dev["channels"], dev["rate"]):
+            show = lambda d: f"{d['channels']} channel{'' if d['channels'] == 1 else 's'}, {d['rate'] / 1000:g} kHz"
+            self.input_change = {"from": show(old), "to": show(dev)}
+            self.mic_watch.reset()  # merging two inputs into one can halve the voice: listen afresh
+            log(f"Windows changed the mic format: {show(old)} -> {show(dev)}")
         self.config_device()
         if self.live.active:
             self.live.check_route(self)
@@ -2051,7 +2081,7 @@ class MicControl:
             self.last_player = self.last_ping
         return {"ok": True, "quitting": self.quit_requested, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
                 **self.mixer_status(), "live": self.live.public(self), "detached": self.detached, "tray": tray.alive(),
-                "directHealth": self._direct.copy(),
+                "directHealth": self._direct.copy(), "voice": self.voice_advice(), "inputChange": self.input_change,
                 "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
                 "soundMode": self.sound, "soundEnabled": self.features["sound"],
@@ -2092,6 +2122,8 @@ class MicControl:
             "trayProblem": tray_problem,
             "updateProblem": self.update_problem,
             "level": self.level,
+            "voice": self.voice_advice(),
+            "inputChange": self.input_change,
             "levelTarget": chain.LEVEL_TARGET,
             "voiceReference": bool(voice_reference_size()),
             "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs,
@@ -2433,8 +2465,10 @@ class MicControl:
                 if level is None:
                     raise ValueError("Incomplete level measurement.")
                 self.save_changes(level=level)
+                self.input_change = None
+                self.mic_watch.reset()
             elif path == "/api/notice/clear":
-                self.notice = None
+                self.notice = self.input_change = None
             elif path in ("/api/hook", "/api/detach"):
                 self.set_detached(path == "/api/detach")
             elif path == "/api/open-backups":
@@ -2887,7 +2921,7 @@ use_tray = False
 
 
 def current_engine_version():
-    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name, "voice_render.py", "live_engine.py")
+    names = (CODE_FILES[0].name, CODE_FILES[2].name, CODE_FILES[3].name, SOUNDBOARD_FILES[0].name, "voice_render.py", "live_engine.py", "mic_watch.py")
     # A standalone tray/monitor upgrade also requires a clean handover. Optional helpers
     # may be absent on a minimal install, so their absence must not prevent Python updates.
     native = [code_version(path.with_suffix(".dll")) or "absent" for path in (TRAY_EXE, MONITOR_EXE)]
@@ -3246,6 +3280,7 @@ def main():
     if "--port" not in sys.argv and not os.environ.get("MICCONTROL_HOME"):  # the real app, not a test copy
         repair_autostart()
     server = listen()
+    app.mic_watch.start()
     log(f"listening on {URL} (engine {app.engine_version})")
     # test copies (--port) run without one unless asked (--tray)
     use_tray = ("--port" not in sys.argv or "--tray" in sys.argv) and "--no-tray" not in sys.argv

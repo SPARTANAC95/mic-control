@@ -189,6 +189,20 @@ sealed class Tray : IDisposable
         else _ = Post("api/open-window", "{}");
     }
 
+    // The engine follows the Windows level meter while a game or call uses the mic. Say so once when the voice
+    // is far too quiet or the mic overloads: nobody watches the app window during a game.
+    string levelWarning = "ok";
+    void WarnAboutLevel(JsonElement r)
+    {
+        string now = r.TryGetProperty("voice", out var v) && v.ValueKind == JsonValueKind.Object ? v.GetProperty("status").GetString() : null;
+        if (now == null || now == levelWarning) return;
+        levelWarning = now;
+        if (now == "quiet")
+            icon.ShowBalloonTip(8000, "Your voice is very quiet", "The start of your sentences may be cut off. Open Mic Control, then Studio > Mic, to raise the boost.", ToolTipIcon.Warning);
+        else if (now == "clipping")
+            icon.ShowBalloonTip(8000, "Your mic is overloading", "Turn the gain knob on your audio interface or mic down a little.", ToolTipIcon.Warning);
+    }
+
     async Task Refresh(bool afterCommand = false)
     {
         if (busy && !afterCommand) return;
@@ -227,6 +241,7 @@ sealed class Tray : IDisposable
                 muteItem.ShortcutKeyDisplayString = registered && wanted != "" ? HotkeyWindow.Pretty(wanted) : "";
                 hotkeyReported = false;
             }
+            WarnAboutLevel(r);
             bool held = r.TryGetProperty("soundHeld", out var hold) && hold.GetBoolean();
             if (disconnected) soundMode = "off";
             string modeName = Array.Find(Modes, m => m.Id == soundMode).Name ?? "Off";

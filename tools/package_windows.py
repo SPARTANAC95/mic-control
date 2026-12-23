@@ -13,7 +13,7 @@ FILES = {
     "desktop/WebView2-LICENSE.txt", "desktop/WebView2-NOTICE.txt", "soundboard/lib/NAudio-LICENSE.txt",
     "native/DeepFilterNet-LICENSE-MIT.txt", "plugins/catalog.json", "plugins/SOURCE.txt",
     "plugins/MicDeepFilter3.dll", "plugins/MicDeepGate3.dll", "native/bin/MicLive.exe", "voice/bin/VoiceCore.dll",
-    "server.py", "chain.py", "live_engine.py", "player.py", "soundboard.py", "voice_render.py", "vsthost.py",
+    "server.py", "chain.py", "live_engine.py", "mic_watch.py", "player.py", "soundboard.py", "voice_render.py", "vsthost.py",
     "index.html", "player.html", "workspace.js", "workspace.css", "studio.js", "studio.css",
     "live.js", "live.css", "call-check.js", "cable-preview.js", "cable-preview.css",
     "meter-engine.js", "meter-worklet.js", "soundboard.js", "soundboard.css", "tuner.js", "tuner.css",

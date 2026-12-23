@@ -21,6 +21,7 @@ async page => {
     // Exercise the same full-state and ping merge code as the normal bridge.
     api = async (path, body) => {
       if (path.startsWith('/api/ping')) return {revision:saved.revision, live:clone(saved.live)};
+      if (path === '/api/live/status') return clone(saved.live);  // polled every second while running
       if (path === '/api/live') {
         window.liveCalls.push(clone(body));
         if ('start' in body) {

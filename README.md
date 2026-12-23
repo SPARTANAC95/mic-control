@@ -103,6 +103,15 @@ The switch is saved immediately, independently of presets. On first upgrade it i
 
 The direct gate requires 48 kHz. The original gate handles other rates, other noise filters and a missing or paused combined plugin when ReaGate is available. Guitar has its own gate. Turning off **Noise gate** bypasses both microphone gates.
 
+### Level watch
+
+While another app uses the microphone, Mic Control follows the peak meter Windows keeps for that input. It is one number before the effects: the microphone is not opened and no audio is read or stored. After about 20 seconds of talking it knows how much boost your voice needs.
+
+- **Your voice is too quiet**: Studio and one tray notification tell you when the boost is at least 10 dB too low, with a button that sets it. Quiet input is where the start of a sentence goes missing in calls.
+- **Your mic is overloading**: the signal clips before Mic Control. Only the gain knob on the interface can fix that.
+- **Windows changed your microphone's format**: for example from two channels to one, which can change your level. Run Auto level again.
+- Saved presets restore their own boost. If that is at least 6 dB below the current one, Studio offers to keep yours.
+
 ### Check your voice
 
 **Studio Classic** recalls a calibrated voice sound including +4 dB gain and a –39 dB gate. **Classic · No AI** removes RNNoise from that same chain. Both leave mic mute, input routing and guitar settings alone. Click **Apply** to keep a preview.

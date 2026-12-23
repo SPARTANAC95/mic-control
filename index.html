@@ -1455,6 +1455,7 @@ function presetList(kind) {
   const use = (p) => {
     prefer(identity(p));
     if (p === selected && (kind !== 'mic' || cur.enabled) && !bypass) { syncAll(); return; }
+    if (kind === 'mic') boostBefore = !preserveLevel(p) && cur.gain - p.settings.gain >= 6 ? {name: p.name, gain: cur.gain} : null;
     if (kind === 'mic') cur = { ...(preserveLevel(p) ? keepLevel(p.settings) : clone(p.settings)), route: cur.route, enabled: true, mute: cur.mute, guitar: clone(cur.guitar) };
     else cur.guitar = { ...clone(p.settings), on: cur.guitar.on, mute: cur.guitar.mute };
     changed();
@@ -1903,6 +1904,32 @@ function micConnected() {
   return !!(a && currentDevice() && a.installed && a.onDevice && !a.restartNeeded && a.hooked && !a.detached && !a.error && a.micConnected !== false);
 }
 
+// A boost far below what the mic needs leaves the voice under the level every preset is built for. Quiet input
+// is where the noise filter and the voice detection in chat apps drop the first sounds of a sentence.
+// The engine follows the Windows level meter while other apps use the mic: that beats an old measurement.
+const QUIET_BY = 12;
+let boostBefore = null;  // {name, gain} when a saved preset brought back a much lower boost
+function quietVoice() {
+  const l = state.level, v = state.voice;
+  if (!cur.enabled || cur.mute || bypass || state.live?.active || state.apo.detached || !currentDevice()) return null;
+  if (v?.status === 'clipping') return null;
+  if (v) return v.status === 'quiet' && v.boost - cur.gain >= 7 ? {boost: v.boost, speech: v.speech, live: true} : null;
+  if (!l) return null;
+  const boost = clamp(Math.floor(Math.min(l.gain, -6 - l.peak) * 2) / 2, -12, 24);  // never into the limiter on peaks
+  return boost - cur.gain >= QUIET_BY ? {boost, speech: l.speech, live: false} : null;
+}
+function levelBanners() {
+  const out = [], v = state.voice, change = state.inputChange;
+  if (boostBefore && boostBefore.gain - cur.gain < 6) boostBefore = null;
+  const quiet = boostBefore ? null : quietVoice();
+  const box = (key, title, text, buttons, tone = '') => out.push(`<div class="banner ${tone}" data-${key}><div><b>${title}</b><p>${text}</p></div>${buttons}</div>`);
+  const auto = '<button class="btn" data-act="autolevel">Auto level</button>';
+  if (v?.status === 'clipping' && !state.apo.detached && !state.live?.active) box('clipping', 'Your mic is overloading', 'It distorts before Mic Control gets it, so no setting here can fix it. Turn the gain knob on your audio interface or mic down a little.', '', 'bad');
+  if (change) box('format', 'Windows changed your microphone’s format', `It went from ${esc(change.from)} to ${esc(change.to)}. That can make your voice quieter or louder than before. Run Auto level to set it again.`, auto + '<button class="btn" data-act="noticeok">OK</button>');
+  if (boostBefore) box('preset-boost', `“${esc(boostBefore.name)}” has a lower boost`, `It was saved with ${fmtDb(cur.gain)}. Your mic was set to ${fmtDb(boostBefore.gain)}. A much lower boost can cut off the start of your sentences.`, `<button class="btn white" data-act="keepboost">Keep ${fmtDb(boostBefore.gain)}</button><button class="btn" data-act="presetboost">Use the preset’s</button>`);
+  if (quiet) box('quiet', 'Your voice is too quiet for this sound', `${quiet.live ? 'While you talked in other apps your voice was at' : 'Auto level measured your voice at'} ${fmtDb(quiet.speech)}FS. At this boost the start of a sentence can go missing in calls and games.`, `<button class="btn white" data-act="boost">Set boost to ${fmtDb(quiet.boost)}</button>` + auto);
+  return out.join('');
+}
 function renderStatus() {
   if (!state) return;
   const a = state.apo, dev = currentDevice(), native = !!state.live?.active;
@@ -1936,6 +1963,7 @@ function renderStatus() {
     state.notice && `<div class="banner"><div><b>${esc(state.notice)}</b><p>Check that your sound and presets look right. The damaged file was kept next to settings.json.</p></div><button class="btn white" data-act="noticeok">OK</button></div>`,
     ...(state.crashGuard || []).map((c) => `<div class="banner bad"><div><b>${esc(c.name)} crashed Windows audio (${esc(c.when)})</b><p>Mic Control switched it off so your sound can't keep breaking. Everything else keeps working. Turn it back on if it was a one-off.</p></div><button class="btn white" data-act="guard:${esc(c.id)}">Turn back on</button></div>`),
     state.sound?.crash && `<div class="banner bad"><div><b>Sound modes switched off after Windows audio crashed (${esc(state.sound.crash)})</b><p>What you hear is back to the original sound, and your mic was not touched. Pick a mode again if it was a one-off.</p></div><button class="btn white" data-act="soundok">OK</button></div>`,
+    levelBanners(),
     dev?.channels===1 && cur.route==='in2' && !native && `<div class="banner bad" role="alert"><div><b>Input 2 is unavailable in mono</b><p>Select Input 1 to restore the microphone, or choose a two-channel input format in Windows.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`,
     mono && `<div class="banner bad"><div><b>Windows supplies one channel</b><p>The guitar can't get its own sound. Windows sound settings → Recording → your interface's input → Properties → Advanced → 2 channel, 24 bit, 48000 Hz.</p></div><button class="btn white" data-act="sound">Open sound settings</button></div>`]
     .filter(Boolean).join('');
@@ -2107,6 +2135,10 @@ document.addEventListener('click', async (e) => {
   try {
     if (act === 'live') return LiveEngine.open();
     if (act === 'hook' && state.live?.active) return toast('Stop Rust Live before reconnecting.');
+    if (act === 'boost') { const q = quietVoice(); if (q) { cur.gain = q.boost; changed(); toast('Boost raised. Click Apply to keep it.'); } return; }
+    if (act === 'keepboost') { if (boostBefore) { cur.gain = boostBefore.gain; boostBefore = null; changed(); toast('Kept your boost. Save the preset again to store it there.'); } return; }
+    if (act === 'presetboost') { boostBefore = null; renderStatus(); return; }
+    if (act === 'autolevel') return autoLevel();
     if (act === 'retry-preview') return action(async () => { cancelPreview(); await sendPreview(); });
     if (act === 'setup') { await api('/api/open-setup', {}); toast('Device Selector opened. It may be behind this window.'); }
     if (act === 'hook') { updateConnection(await api('/api/hook', {})); toast('Reconnected.'); }
@@ -2115,7 +2147,7 @@ document.addEventListener('click', async (e) => {
       updateConnection(await api('/api/detach', {})); toast('Switched off. Every app now gets your untouched mic. Reconnect switches it back on.', 6000); }
     if (act === 'backups') { await api('/api/open-backups', {}); toast('Backups folder opened. It may be behind this window.'); }
     if (act === 'soundok') { updateConnection(await api('/api/sound/clear-crash', {})); }
-    if (act === 'noticeok') { await api('/api/notice/clear', {}); state.notice = null; renderStatus(); }
+    if (act === 'noticeok') { await api('/api/notice/clear', {}); state.notice = state.inputChange = null; renderStatus(); }
     if (act === 'player') { await api('/api/open-player', {}); toast('Opening the Sound Modes Player…'); }
     if (act.startsWith('guard:')) { updateConnection(await api('/api/crash-guard/clear', { id: act.slice(6) })); toast('Turned back on.'); }
     if (act === 'sound') { await api('/api/open-sound-settings', {}); toast('Sound settings opened. It may be behind this window.'); }
@@ -2902,6 +2934,9 @@ async function ping() {
     }
     misses = 0; $('#offline').hidden = true;
     if (atStart === state && r.directHealth) state.directHealth = r.directHealth;
+    if (atStart === state && 'voice' in r && JSON.stringify([state.voice, state.inputChange]) !== JSON.stringify([r.voice, r.inputChange])) {
+      state.voice = r.voice; state.inputChange = r.inputChange; renderStatus();
+    }
     if (atStart === state && !actionBusy && priorMonitor === monitorChange && state?.monitor && r.monitor &&
         (state.monitor.on || r.monitor.on || state.monitor.error !== r.monitor.error)) {
       Object.assign(state.monitor, r.monitor); renderMonitor();
