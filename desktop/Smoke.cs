@@ -1,5 +1,7 @@
+using Microsoft.Web.WebView2.Core;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
@@ -64,6 +66,25 @@ public partial class MainWindow
         await Command("mixer",new {micMute=!startingMute});
         Require(muted!=startingMute,"Native mute command was not applied to the fixture.");
         await Command("mixer",new {micMute=startingMute});
+        // Quick controls: one step in the engine, saved, boost kept.
+        double startingBoost=state.Get("applied").Number("gain");
+        await Command("boost",new {gain=12});
+        Require(state.Get("applied").Number("gain")==12 && !state.Flag("dirty"),"Boost was not applied and saved");
+        await Command("presets/use",new {name="Broadcast Clear",builtin=true});
+        Require(MixName.Text=="Broadcast Clear" && state.Str("voicePreset")=="Broadcast Clear" && state.Get("applied").Number("gain")==12 &&
+            PresetButton.IsEnabled && PresetArrow.IsVisible,"Preset switch");
+        var menu=PresetMenu();
+        menu.IsOpen=true;
+        await Task.Delay(300);
+        Require(menu.Items.OfType<System.Windows.Controls.MenuItem>().Count()==state.List("voicePresets").Count() &&
+            menu.Items.OfType<System.Windows.Controls.MenuItem>().Count(i=>i.IsChecked)==1,"Preset menu");
+        var shot=new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth),(int)Math.Ceiling(menu.ActualHeight),96,96,PixelFormats.Pbgra32);
+        shot.Render(menu);
+        var menuPng=new PngBitmapEncoder(); menuPng.Frames.Add(BitmapFrame.Create(shot));
+        using(var stream=File.Create("output/desktop-check/preset-menu.png")) menuPng.Save(stream);
+        menu.IsOpen=false;
+        await Command("presets/use",new {name="Flat",builtin=true});
+        await Command("boost",new {gain=startingBoost});
         await Command("live",new {adaptive=!startingProfile});
         Require(live.Flag("adaptive")!=startingProfile,"Native profile change failed in the fixture.");
         await Command("live",new {adaptive=startingProfile});
@@ -143,6 +164,19 @@ public partial class MainWindow
         state=JsonSerializer.SerializeToElement(mixer);
         RenderMix(); RenderLive();
         SaveView("direct");
+        var priorVoice=voice;
+        foreach(var (sample,text,fix) in new[] {
+            ("{\"status\":\"ok\",\"boost\":16,\"short\":1,\"knob\":false,\"speech\":-38,\"peak\":-22}","good level",false),
+            ("{\"status\":\"clipping\",\"boost\":null,\"short\":0,\"knob\":true,\"speech\":-9,\"peak\":0}","Overloading",false),
+            ("{\"status\":\"quiet\",\"boost\":24,\"short\":19,\"knob\":true,\"dismissed\":true,\"speech\":-52.5,\"peak\":-31.7}","too quiet",false),
+            ("{\"status\":\"quiet\",\"boost\":24,\"short\":19,\"knob\":true,\"dismissed\":false,\"speech\":-52.5,\"peak\":-31.7}","too quiet",true) })
+        {
+            voice=JsonSerializer.Deserialize<JsonElement>(sample); RenderLive();
+            Require(VoiceText.Text.Contains(text) && VoiceFix.IsVisible==fix,"Voice level: "+text);
+        }
+        Require(BoostButton.Content.ToString()=="Set boost to +24 dB","Boost suggestion");
+        SaveView("direct-quiet");
+        voice=priorVoice; RenderLive();
         Width=930;Height=680;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         SaveView("direct-compact");
@@ -221,6 +255,28 @@ public partial class MainWindow
         Require(await browser.ExecuteScriptAsync("document.querySelector('#liveEngine').offsetWidth>0")=="true","Missing Rust diagnostics");
         Home_Click(this,new RoutedEventArgs());
         await Until(()=>Overview.Visibility==Visibility.Visible);
+        // A remembered "Block" once disabled Meter, Test and Auto level for good. Only asks for the state, opens no mic.
+        var pageProfile=browser!.CoreWebView2.Profile;
+        async Task<string> MicState(string origin)
+        {
+            var saved=await pageProfile.GetNonDefaultPermissionSettingsAsync();
+            return saved.FirstOrDefault(p=>p.PermissionKind==CoreWebView2PermissionKind.Microphone && p.PermissionOrigin.TrimEnd('/')==origin)?.PermissionState.ToString() ?? "Default";
+        }
+        async Task<string> PageSees()
+        {
+            await browser.ExecuteScriptAsync("window.micState='';navigator.permissions.query({name:'microphone'}).then(p=>window.micState=p.state)");
+            for(int i=0;i<40;i++) { string s=await browser.ExecuteScriptAsync("window.micState"); if(s!="\"\"") return s.Trim('"'); await Task.Delay(50); }
+            return "";
+        }
+        string own=api.Origin.GetLeftPart(UriPartial.Authority);
+        await pageProfile.SetPermissionStateAsync(CoreWebView2PermissionKind.Microphone,own,CoreWebView2PermissionState.Deny);
+        Require(await MicState(own)=="Deny" && await PageSees()=="denied","Could not reproduce a remembered block");
+        await AllowOwnMic(browser.CoreWebView2);
+        Require(await MicState(own)=="Allow" && await PageSees()=="granted","A remembered block still locks the mic");
+        Require(await MicState("https://example.com")=="Default","Another site was allowed");
+        Require(await browser.ExecuteScriptAsync("!stream")=="true","The check opened the mic");
+        await pageProfile.SetPermissionStateAsync(CoreWebView2PermissionKind.Microphone,own,CoreWebView2PermissionState.Default);
+        Console.WriteLine("Remembered microphone block is cleared for the app's own page only.");
         Console.WriteLine("Embedded editor, Voice Lab, Diagnostics and native return passed.");
     }
     internal void TestCleanup()

@@ -49,7 +49,8 @@ sealed class Tray : IDisposable
     readonly NotifyIcon icon;
     readonly HttpClient http;
     readonly System.Windows.Forms.Timer poll, watch;
-    readonly ToolStripMenuItem muteItem, monitorItem, soundMenu, quitItem, disconnectItem;
+    readonly ToolStripMenuItem muteItem, monitorItem, presetMenu, soundMenu, quitItem, disconnectItem;
+    string presetList = "";
     static readonly (string Id, string Name)[] Modes =
         { ("off", "Off"), ("movie", "Movie"), ("night", "Night"), ("game", "Game"), ("competitive", "Competitive"), ("voice", "Voice"), ("music", "Music") };
     readonly SynchronizationContext ui;
@@ -81,6 +82,9 @@ sealed class Tray : IDisposable
         muteItem.Enabled = monitorItem.Enabled = false;
         menu.Items.Add(muteItem);
         menu.Items.Add(monitorItem);
+        // your voice presets: switch in the middle of a game, the engine keeps your boost
+        presetMenu = new ToolStripMenuItem("Voice preset") { Enabled = false };
+        menu.Items.Add(presetMenu);
         // what you hear: the Sound modes on your outputs
         soundMenu = new ToolStripMenuItem("Sound mode") { Enabled = false, Available = false };
         foreach (var (id, name) in Modes)
@@ -159,7 +163,7 @@ sealed class Tray : IDisposable
         {
             if (disconnect && MessageBox.Show(
                 "This turns off Windows processing and Mic Control's mute. Other apps may hear your raw inputs. " +
-                "Mute in your call or on your device first.\n\nSaved settings stay available. Use Settings > Reconnect to turn processing back on.\n\nDisconnect and quit?",
+                "Mute in your call or on your device first.\n\nYour sound and presets are kept. Opening Mic Control again turns everything back on.\n\nDisconnect and quit?",
                 Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
             using var content = new StringContent("{}", Encoding.UTF8, "application/json");
@@ -189,16 +193,46 @@ sealed class Tray : IDisposable
         else _ = Post("api/open-window", "{}");
     }
 
+    void ShowPresets(JsonElement r)
+    {
+        if (!r.TryGetProperty("voicePresets", out var list) || list.ValueKind != JsonValueKind.Array) { presetMenu.Enabled = false; return; }
+        string active = r.TryGetProperty("voicePreset", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
+        string raw = list.GetRawText();
+        if (raw != presetList && !presetMenu.DropDown.Visible)
+        {
+            presetList = raw;
+            while (presetMenu.DropDownItems.Count > 0) presetMenu.DropDownItems[0].Dispose();
+            bool saved = false;
+            foreach (var p in list.EnumerateArray())
+            {
+                string name = p.GetProperty("name").GetString();
+                bool builtin = p.GetProperty("builtin").GetBoolean();
+                if (!builtin && !saved) { saved = true; presetMenu.DropDownItems.Add(new ToolStripSeparator()); }
+                // "&" would turn into an underlined shortcut letter
+                presetMenu.DropDownItems.Add(new ToolStripMenuItem(name.Replace("&", "&&"), null, async (_, _) =>
+                {
+                    string answer = await Post("api/presets/use", JsonSerializer.Serialize(new { name, builtin }));
+                    if (answer != null) osd.Flash(name, false);
+                }) { Tag = name });
+            }
+        }
+        foreach (var item in presetMenu.DropDownItems)
+            if (item is ToolStripMenuItem m) m.Checked = (string)m.Tag == active;
+        presetMenu.Enabled = micConnected && !cable;
+        presetMenu.Text = active == null ? "Voice preset" : "Voice preset: " + active.Replace("&", "&&");
+    }
+
     // The engine follows the Windows level meter while a game or call uses the mic. Say so once when the voice
     // is far too quiet or the mic overloads: nobody watches the app window during a game.
     string levelWarning = "ok";
     void WarnAboutLevel(JsonElement r)
     {
         string now = r.TryGetProperty("voice", out var v) && v.ValueKind == JsonValueKind.Object ? v.GetProperty("status").GetString() : null;
+        if (now == "quiet" && v.TryGetProperty("dismissed", out var ok) && ok.ValueKind == JsonValueKind.True) now = "ok";
         if (now == null || now == levelWarning) return;
         levelWarning = now;
         if (now == "quiet")
-            icon.ShowBalloonTip(8000, "Your voice is very quiet", "The start of your sentences may be cut off. Open Mic Control, then Studio > Mic, to raise the boost.", ToolTipIcon.Warning);
+            icon.ShowBalloonTip(8000, "Your voice is very quiet", "The start of your sentences may be cut off. Open Mic Control to fix it.", ToolTipIcon.Warning);
         else if (now == "clipping")
             icon.ShowBalloonTip(8000, "Your mic is overloading", "Turn the gain knob on your audio interface or mic down a little.", ToolTipIcon.Warning);
     }
@@ -242,6 +276,7 @@ sealed class Tray : IDisposable
                 hotkeyReported = false;
             }
             WarnAboutLevel(r);
+            ShowPresets(r);
             bool held = r.TryGetProperty("soundHeld", out var hold) && hold.GetBoolean();
             if (disconnected) soundMode = "off";
             string modeName = Array.Find(Modes, m => m.Id == soundMode).Name ?? "Off";
@@ -269,7 +304,7 @@ sealed class Tray : IDisposable
         catch
         {
             if (version != refreshVersion) return;
-            cable = confirmed = micConnected = muteItem.Enabled = monitorItem.Enabled = soundMenu.Enabled = false;
+            cable = confirmed = micConnected = presetMenu.Enabled = muteItem.Enabled = monitorItem.Enabled = soundMenu.Enabled = false;
             muteItem.Checked = monitorItem.Checked = false;
             muteItem.Text = "Mute unavailable";
             monitorItem.Text = "Monitor unavailable";

@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private readonly bool testMode;
     private readonly SemaphoreSlim flight = new(1,1);
     private readonly DispatcherTimer clock = new(DispatcherPriority.Background);
-    private JsonElement state, live, monitor, directHealth;
+    private JsonElement state, live, monitor, directHealth, voice;
     private bool showStats, watchingMic;
     private bool connected, busy, connecting, closing, tray, muted, quitting;
     private string? actionError;
@@ -182,6 +182,7 @@ public partial class MainWindow : Window
             if(!fresh.Has("current") || !fresh.Has("live")) throw new InvalidOperationException("Incomplete mixer response.");
             state=fresh;
             directHealth=fresh.Get("directHealth");
+            voice=fresh.Get("voice");
             monitor=state.Get("monitor");
             RenderMix();
             live=state.Get("live");
@@ -190,15 +191,17 @@ public partial class MainWindow : Window
         {
             var latest=ping.Get("live");
             var health=ping.Get("directHealth");
+            bool sameVoice=JsonElement.DeepEquals(voice,ping.Get("voice"));
             // A stopped engine can go hours without a change. Do not redraw
             // when a heartbeat only confirms the same state, or while a hidden
             // dashboard is not presenting the live meters.
-            if(!busy && JsonElement.DeepEquals(directHealth,health) && tray==ping.Flag("tray") && actionError==null && !monitor.Flag("on") && !ping.Get("monitor").Flag("on") &&
+            if(!busy && sameVoice && JsonElement.DeepEquals(directHealth,health) && tray==ping.Flag("tray") && actionError==null && !monitor.Flag("on") && !ping.Get("monitor").Flag("on") &&
                 ((!latest.Flag("active") && JsonElement.DeepEquals(live,latest))
                  || ((WindowState==WindowState.Minimized || Editor.IsVisible) && !testMode)))
                 return;
             live=latest;
             directHealth=health;
+            voice=ping.Get("voice");
             monitor=ping.Get("monitor");
         }
         connected=true; tray=ping.Flag("tray");
@@ -237,6 +240,52 @@ public partial class MainWindow : Window
         else await Command("monitor",new {on=true,source=MonitorSource()});
     }
 
+    // The engine applies and saves these in one step, and keeps the boost across presets.
+    private void Preset_Click(object sender,RoutedEventArgs e)
+    {
+        if(connected && !busy && !closing) PresetMenu().IsOpen=true;
+    }
+    private System.Windows.Controls.ContextMenu PresetMenu()
+    {
+        var menu=new System.Windows.Controls.ContextMenu { Style=(Style)FindResource("presetMenu"), PlacementTarget=PresetButton, Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        string active=state.Str("voicePreset");
+        bool saved=false;
+        foreach(var preset in state.List("voicePresets"))
+        {
+            string name=preset.Str("name"); bool builtin=preset.Flag("builtin");
+            if(!builtin && !saved) { saved=true; menu.Items.Add(new System.Windows.Controls.Separator { Style=(Style)FindResource("presetLine") }); }
+            // A plain TextBlock, or an underscore in the name would become a shortcut letter.
+            var item=new System.Windows.Controls.MenuItem { Style=(Style)FindResource("presetItem"), IsChecked=name==active,
+                Header=new System.Windows.Controls.TextBlock {Text=name,Foreground=Brushes.White,FontFamily=FontFamily} };
+            item.Click+=async (_,_)=>await Command("presets/use",new {name,builtin});
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+    private async void Boost_Click(object sender,RoutedEventArgs e) => await Command("boost",new {gain=voice.Number("boost")});
+    private async void QuietOk_Click(object sender,RoutedEventArgs e) => await Command("voice-level/dismiss",new {});
+
+    private void RenderVoice(bool apo)
+    {
+        double gain=state.Get("applied").Number("gain"), missing=voice.Number("short");
+        string status=voice.Str("status");
+        bool quiet=status=="quiet";
+        VoiceInfo.Visibility=apo?Visibility.Visible:Visibility.Collapsed;
+        VoiceText.Text=muted?"Muted":status switch {
+            "clipping"=>"Overloading. Turn down the gain knob on your interface or mic.",
+            "quiet"=>$"{voice.Number("speech"):0} dB   /   about {missing:0} dB too quiet",
+            "ok"=>missing<=-9?$"{voice.Number("speech"):0} dB   /   louder than needed":$"{voice.Number("speech"):0} dB   /   good level",
+            _=>"Shows after you talk in a call or game" };
+        VoiceText.Foreground=muted?Paint.Label:status=="clipping"?Paint.Red:quiet?Paint.Warm:status=="ok"?Paint.Mint:Paint.Label;
+        VoiceText.ToolTip=quiet && voice.Flag("knob")?"Best fix: turn up the gain knob on your audio interface or mic, then run Auto level in Studio.":
+            "Windows' own level meter, read while other apps use the mic. No audio is recorded.";
+        bool fixable=voice.Number("boost")-gain>=3;
+        VoiceFix.Visibility=quiet && !muted && !voice.Flag("dismissed")?Visibility.Visible:Visibility.Collapsed;
+        BoostButton.Visibility=fixable?Visibility.Visible:Visibility.Collapsed;
+        BoostButton.Content=$"Set boost to {voice.Number("boost"):+0.#;-0.#;0} dB";
+        BoostButton.IsEnabled=QuietOk.IsEnabled=connected && !busy;
+    }
+
     private async void Mute_Click(object sender,RoutedEventArgs e) => await Command("mixer",new {micMute=!muted});
     private async void Live_Click(object sender,RoutedEventArgs e)
     {
@@ -256,7 +305,7 @@ public partial class MainWindow : Window
         await Command("live/game",new {action=live.Get("game").Flag("active")?"finish":"begin"});
 
     private void DisableActions() =>
-        CompareTake.IsEnabled=CheckMic.IsEnabled=DirectStatsButton.IsEnabled=Quit.IsEnabled=Listen.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
+        PresetButton.IsEnabled=BoostButton.IsEnabled=QuietOk.IsEnabled=CompareTake.IsEnabled=CheckMic.IsEnabled=DirectStatsButton.IsEnabled=Quit.IsEnabled=Listen.IsEnabled=LiveButton.IsEnabled=MuteButton.IsEnabled=Standard.IsEnabled=Adaptive.IsEnabled=Game.IsEnabled=false;
 
     private void Offline(Exception ex)
     {
@@ -266,6 +315,7 @@ public partial class MainWindow : Window
         if(!IsVisible && !testMode) RevealOffline();
         Retry.Visibility=Visibility.Visible;
         Response.Configure(default); Trace.Set(default); Levels.Set(0);
+        PresetArrow.Visibility=VoiceInfo.Visibility=Visibility.Collapsed;
         MixName.Text="Engine offline"; InputName.Text="No fresh microphone or cable status";
         ListenText.Text="Monitor"; Listen.Foreground=Brushes.White; EqTitle.Text="Voice EQ";
         showStats=watchingMic=false;
@@ -443,6 +493,11 @@ public partial class MainWindow : Window
             "cable"=>"Hear CABLE Output, including other clips, before Discord.\n"+outputName,
             _=>"Hear the Windows mic through "+outputName };
         ShowRoute(active);
+        // Protected mode and the cable own the sound while they run; unsaved Studio edits must not be thrown away.
+        PresetButton.IsEnabled=!active && !measuring && !live.Flag("protected") && !state.Flag("dirty") && state.List("voicePresets").Any();
+        PresetButton.ToolTip=state.Flag("dirty")?"Studio has unsaved changes. Apply or revert them first.":"Switch your voice preset";
+        PresetArrow.Visibility=PresetButton.IsEnabled?Visibility.Visible:Visibility.Collapsed;
+        RenderVoice(apo);
         var current=state.Get(live.Flag("protected")?"applied":"current");
         bool bypassed=measuring || !current.Flag("enabled");
         bool smart=active || (listening && source=="preview") ? live.Flag("smartGate") || live.Flag("adaptive") :

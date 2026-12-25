@@ -57,6 +57,22 @@ public partial class MainWindow
     private bool OwnPage(string url) =>
         Uri.TryCreate(url,UriKind.Absolute,out var uri) && uri==api.Origin;
 
+    // A mic app must not lock itself out. The runtime's prompt remembered a single "Block" for good, with no way
+    // to undo it in this window. The page only opens the mic when the user starts a meter, test or measurement,
+    // and Windows' own microphone privacy switch still applies. No other page is ever allowed.
+    private async Task AllowOwnMic(CoreWebView2 web)
+    {
+        try
+        {
+            await web.Profile.SetPermissionStateAsync(CoreWebView2PermissionKind.Microphone,
+                api.Origin.GetLeftPart(UriPartial.Authority),CoreWebView2PermissionState.Allow);
+        }
+        catch(Exception ex) when(ex is NotImplementedException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            // An old WebView2 runtime can't change saved answers. New requests are still allowed above.
+        }
+    }
+
     private void DisposeEditor()
     {
         var old=browser;
@@ -112,11 +128,11 @@ public partial class MainWindow
                     if(editorReady?.Task.IsCompleted==true) editorReady=NewReady();
                 };
                 web.NewWindowRequested+=(_,e)=>e.Handled=true;
-                web.PermissionRequested+=(_,e)=>{
-                    if(testMode || !OwnPage(e.Uri) || e.PermissionKind!=CoreWebView2PermissionKind.Microphone)
-                        e.State=CoreWebView2PermissionState.Deny;
-                    // Leave intentional microphone access to the runtime's user prompt.
-                };
+                web.PermissionRequested+=(_,e)=>
+                    e.State=!testMode && OwnPage(e.Uri) && e.PermissionKind==CoreWebView2PermissionKind.Microphone
+                        ?CoreWebView2PermissionState.Allow:CoreWebView2PermissionState.Deny;
+                if(!testMode) await AllowOwnMic(web);
+                if(closing || host!=browser) return;
                 web.NavigationCompleted+=(_,e)=>{
                     if(!e.IsSuccess && host==browser)
                         editorReady?.TrySetException(new IOException("The local editor did not load. Check the engine and retry."));

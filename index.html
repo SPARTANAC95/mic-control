@@ -529,7 +529,7 @@
             <button data-tool="voiceLabBtn"><i data-badge="lab"></i>Voice Lab<span data-glyph="open"></span></button>
             <button id="directCompare"><i data-badge="lab"></i>Compare A/B<span data-glyph="open"></span></button>
             <button data-tool="voiceCheckBtn"><i data-badge="check"></i>Voice check<span data-glyph="open"></span></button>
-            <button data-tool="liveBtn"><i data-badge="engine"></i>Advanced audio<span data-glyph="open"></span></button>
+            <button data-tool="liveBtn"><i data-badge="engine"></i>Virtual cable<span data-glyph="open"></span></button>
             <button id="deskDevice"><i data-badge="settings"></i>Audio devices<span data-glyph="open"></span></button>
           </div>
           <button class="homePanel homeSound" id="deskSound" title="Open the microphone equalizer">
@@ -595,6 +595,7 @@
                 <div class="meterScale"><span>−60</span><span>−48</span><span>−36</span><span>−24</span><span>−12</span><span>0</span></div>
               </div>
               <div class="level-row"><button class="btn" id="autoLevelBtn" title="Measures your voice and room, then sets the boost and the noise gate"><svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 10v4m4-9v14m5-11v8m5-6v4m4-9v14"/></svg>Auto level</button><button class="btn" id="voiceCheckBtn" title="Compare a local recording with a mono voice chat simulation">Voice check</button><span class="desc" id="levelInfo"></span></div>
+              <p class="voice-line"><span id="voiceNow" class="voice-now" hidden></span> <button class="text-link" data-voice-history>History</button></p>
               <div class="row routing-copy"><div class="txt"><b>Plugged into</b><span id="routeHint">Choose your microphone input.</span></div></div>
               <div class="seg h" id="routeSeg"></div>
             </section>
@@ -701,17 +702,41 @@
       </section>
       <!-- ===================== SETTINGS ===================== -->
       <section class="page" data-page="settings">
-        <div class="grid">
+        <div class="grid settings-grid">
           <section class="card" style="--i:0">
-            <h2>Microphone</h2><p class="desc" style="margin-bottom:16px">Choose this same input in Discord and games to use your mic effects.</p>
+            <h2>Microphone</h2><p class="desc" style="margin-bottom:16px">Pick the same input in Discord and your games.</p>
             <select class="sel" id="deviceSel" aria-label="Microphone input"></select>
             <div class="kv" style="margin-top:16px" id="devInfo"></div>
-            <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="sound">Windows sound settings</button></div>
+            <div class="btn-row" style="margin-top:16px"><button class="btn white" id="hookBtn" data-act="hook" hidden>Reconnect</button><button class="btn" data-voice-history>Voice level history</button><button class="btn" data-act="sound">Windows sound settings</button><button class="btn ghost" id="detachBtn" data-act="detach" title="Every app gets your untouched mic until you reconnect">Disconnect</button></div>
           </section>
           <section class="card" style="--i:1">
-            <h2>Microphone effects</h2><p class="desc" style="margin-bottom:16px">Equalizer APO applies your preset directly to this Windows input. Use Reconnect to restore your saved effects.</p>
-            <div class="kv" id="apoInfo"></div>
-            <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="setup">Open Device Selector</button><button class="btn" data-act="hook">Reconnect</button><button class="btn ghost" id="detachBtn" data-act="detach" title="Switch Mic Control off everywhere: every app gets your untouched mic until you reconnect">Disconnect</button></div>
+            <h2>Headphones</h2><p class="desc" style="margin-bottom:16px">Where you hear yourself with <b>Monitor mic</b> and <b>Test</b>.</p>
+            <select class="sel" id="outSel" aria-label="Monitor and test output"></select>
+            <div id="monVolCtl" style="margin-top:14px"></div>
+            <details class="more" id="monDetails"><summary>Delay and output mode</summary>
+              <div class="seg h" id="monModeSeg"></div>
+              <p class="desc" style="margin-top:8px;font-size:12.5px" id="monModeDesc"></p>
+              <div class="kv" style="margin-top:14px" id="monInfo"></div>
+            </details>
+          </section>
+          <section class="card" style="--i:4">
+            <h2>Mute from anywhere</h2><p class="desc" style="margin-bottom:16px">A keyboard shortcut that mutes and unmutes your mic in every app and game.</p>
+            <div class="btn-row"><button class="btn" id="hkBtn">Set shortcut</button><button class="btn ghost" id="hkClear" hidden>Remove</button></div>
+            <p class="desc" style="margin-top:12px;font-size:12.5px" id="hkInfo" role="status"></p>
+          </section>
+          <section class="card" style="--i:2">
+            <h2>App</h2>
+            <div class="row" style="border:0"><div class="txt"><b>Start with Windows</b><span>Opens quietly in the tray when you log in.</span></div><button class="tg" id="autoTg" role="switch" aria-label="Start with Windows"></button></div>
+            <div class="row" style="padding-bottom:0"><div class="txt"><b>Closing and quitting</b><span>Closing keeps Mic Control in the tray. Quitting keeps your mic effects on. “Disconnect and quit” in the tray turns them off until you open the app again.</span></div></div>
+          </section>
+          <section class="card" style="--i:3">
+            <h2>Backup</h2><p class="desc" style="margin-bottom:16px">Save your sound and presets to a file, or bring them back. A daily copy is kept for two weeks.</p>
+            <div class="btn-row"><button class="btn" id="backupBtn">Back up to a file</button><button class="btn" id="restoreBtn">Restore from a file</button><button class="btn ghost" data-act="backups" title="Opens the folder with the daily copies">Daily copies</button><input type="file" id="restoreFile" accept=".json,application/json" hidden></div>
+            <p class="desc" style="margin-top:12px;font-size:12.5px">A restored sound plays as a preview until you click Apply.</p>
+          </section>
+          <section class="card" style="--i:3">
+            <h2>Something not working?</h2><p class="desc" style="margin-bottom:16px"><b>Repair connection</b> reinstalls the effects and connects them to your mic again.</p>
+            <div class="btn-row"><button class="btn" data-act="hook">Repair connection</button><button class="btn" id="diagBtn" title="Copies a support summary without names, paths, logs, presets or recordings">Copy diagnostics</button></div>
           </section>
           <section class="card span2" aria-labelledby="optionalTitle">
             <h2 id="optionalTitle">Optional tools</h2>
@@ -730,8 +755,9 @@
               </div>
             </div>
           </section>
+          <h2 class="span2 settings-more">Advanced</h2>
           <details class="span2" id="cableOptions">
-            <summary>Advanced audio <span>Virtual cable and diagnostics</span></summary>
+            <summary>Virtual cable <span>Optional second engine for Discord, with diagnostics</span></summary>
           <section class="card" style="--i:2" id="liveEngine" tabindex="-1" aria-labelledby="liveTitle">
             <div class="live-head">
               <h2 id="liveTitle">Virtual cable (Rust Live)</h2>
@@ -840,49 +866,34 @@
             </details>
           </section>
           </details>
-          <section class="card" style="--i:2">
-            <h2>Monitor</h2><p class="desc" style="margin-bottom:16px">Choose your headphones here. Turn off Direct Monitor on your interface if you hear a second, dry voice. Cable monitoring includes everything sent to CABLE Output before Discord.</p>
-            <select class="sel" id="outSel" aria-label="Monitor and test output"></select>
-            <div class="seg h" style="margin-top:14px" id="monModeSeg"></div>
-            <p class="desc" style="margin-top:8px;font-size:12.5px" id="monModeDesc"></p>
-            <div id="monVolCtl" style="margin-top:6px"></div>
-            <div class="kv" style="margin-top:14px" id="monInfo"></div>
-          </section>
-          <section class="card" style="--i:3">
-            <h2>App</h2><p class="desc" style="margin-bottom:12px">Closing this window keeps Mic Control in the tray. Quitting stops Rust Live and monitoring. <b>Quit and keep saved sound</b> keeps Equalizer APO processing if connected. <b>Disconnect and quit</b> removes Windows processing and software mute.</p>
-            <div class="row" style="border:0"><div class="txt"><b>Start with Windows</b><span>Starts quietly in the tray when you log in. Rust Live always starts manually.</span></div><button class="tg" id="autoTg" role="switch" aria-label="Start with Windows"></button></div>
-            <div class="row" style="padding-bottom:0"><div class="txt"><b>Something not working?</b><span>Copy a support summary without names, paths, logs, presets or recordings.</span></div><button class="btn" id="diagBtn">Copy diagnostics</button></div>
-          </section>
-          <section class="card" style="--i:4">
-            <h2>Mute from anywhere</h2><p class="desc" style="margin-bottom:16px">Use a keyboard shortcut to mute and unmute. With Rust Live, the shortcut controls only the cable.</p>
-            <div class="btn-row"><button class="btn" id="hkBtn">Set shortcut</button><button class="btn ghost" id="hkClear" hidden>Remove</button></div>
-            <p class="desc" style="margin-top:12px;font-size:12.5px" id="hkInfo" role="status"></p>
-          </section>
-          <section class="card" style="--i:4">
-            <h2>Backup</h2><p class="desc" style="margin-bottom:16px">Save your sound and all your presets to a file, or bring them back, also on another PC.</p>
-            <div class="btn-row"><button class="btn" id="backupBtn">Back up to a file</button><button class="btn" id="restoreBtn">Restore from a file</button><button class="btn ghost" data-act="backups" title="Opens the folder with the daily copies">Daily copies</button><input type="file" id="restoreFile" accept=".json,application/json" hidden></div>
-            <p class="desc" style="margin-top:12px;font-size:12.5px">Restoring adds the presets from the file and loads its sound as a preview, so nothing changes for good until you click Apply. Mic Control also keeps a copy of your settings for every day they changed, for two weeks; Restore takes those files too.</p>
-          </section>
-          <section class="card span2" style="--i:4">
-            <h2>Tips</h2>
-            <p class="desc" style="margin-bottom:10px">Keep the gain knob on your audio interface and your distance to the mic the same: your level depends on them. If either changes, run <b>Auto level</b> on the Mic page again. A dynamic mic sounds full at 5 to 10 cm and thin at 30.</p>
-            <p class="desc" style="margin-bottom:10px">Leave the Windows recording level at 100%, and turn off "automatically adjust microphone" in Discord, Teams and Zoom.</p>
-            <p class="desc">Your interface's <b>Direct Monitor</b> button plays the dry inputs straight to its headphone jack. Turn it off while using Monitor here, or you hear both. Wired headphones beat wireless ones, which add their own delay.</p>
-          </section>
-          <section class="card span2" style="--i:4">
-            <h2>Plugins</h2><p class="desc" style="margin-bottom:16px">Effects available to your processing engine.</p>
-            <div class="plug-list" id="plugList"></div>
-          </section>
+          <details class="span2 more-card" id="techOptions">
+            <summary>Technical details <span>Equalizer APO status and installed plugins</span></summary>
+            <section class="card">
+              <h2>Equalizer APO</h2><p class="desc" style="margin-bottom:16px">Runs your effects inside Windows, so every app gets the finished sound.</p>
+              <div class="kv" id="apoInfo"></div>
+              <div class="btn-row" style="margin-top:16px"><button class="btn" data-act="setup">Open Device Selector</button></div>
+            </section>
+            <section class="card">
+              <h2>Plugins</h2><p class="desc" style="margin-bottom:16px">Effects available to your mic.</p>
+              <div class="plug-list" id="plugList"></div>
+            </section>
+          </details>
         </div>
       </section>
 
       <!-- ===================== HELP ===================== -->
       <section class="page" data-page="help">
         <div class="grid">
+          <section class="card span2" style="--i:0">
+            <h2>Tips for a good level</h2>
+            <p class="desc" style="margin-bottom:10px">Keep the gain knob on your audio interface and your distance to the mic the same: your level depends on them. If either changes, run <b>Auto level</b> on the Mic page again. A dynamic mic sounds full at 5 to 10 cm and thin at 30.</p>
+            <p class="desc" style="margin-bottom:10px">Leave the Windows recording level at 100%, and turn off "automatically adjust microphone" in Discord, Teams and Zoom.</p>
+            <p class="desc">Your interface's <b>Direct Monitor</b> button plays the dry inputs straight to its headphone jack. Turn it off while using Monitor here, or you hear both. Wired headphones beat wireless ones, which add their own delay.</p>
+          </section>
           <section class="card" style="--i:0"><h2>Home and favorites</h2><p class="desc">Open <b>Home</b> to see the mic EQ and compare presets. Select the star beside a preset to pin it. Selecting its name previews the sound. Tabs share your edits, so you can switch pages or close a tab without losing a draft.</p></section>
-          <section class="card" style="--i:0"><h2>Use your microphone</h2><p class="desc">Choose your microphone in <b>Settings</b> and select the same input in Discord and games. <b>Microphone effects</b> uses Equalizer APO to apply your preset directly. Only choose <b>CABLE Output</b> when using the optional virtual cable. With the cable running, apps using the physical mic hear it raw, even if the cable is muted.</p></section>
+          <section class="card" style="--i:0"><h2>Use your microphone</h2><p class="desc">Choose your microphone in <b>Settings</b> and select the same input in Discord and games. Mic Control uses Equalizer APO to apply your preset directly. Only choose <b>CABLE Output</b> when using the optional virtual cable. With the cable running, apps using the physical mic hear it raw, even if the cable is muted.</p></section>
           <section class="card" style="--i:1"><h2>Preview and Apply</h2><p class="desc">Edits preview while you tweak. Choose <b>Apply</b> to save or <b>Revert</b> to undo your edits. Turn on <b>Protected mode</b> in Settings to hold edits until Apply and pause A/B, Auto level and automatic reloads. Mute remains immediate.</p></section>
-          <section class="card" style="--i:1"><h2>Optional virtual cable</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. <span data-guitar-only>Mute Guitar first. </span>Apply or revert edits and stop Monitor. In <b>Settings → Microphone effects</b>, choose <b>Disconnect</b>. Open <b>Advanced audio</b>, choose <b>Start cable</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
+          <section class="card" style="--i:1"><h2>Optional virtual cable</h2><p class="desc">Mute in your call. Use a 48 kHz mic with one input or a mono mix. <span data-guitar-only>Mute Guitar first. </span>Apply or revert edits and stop Monitor. In <b>Settings → Microphone</b>, choose <b>Disconnect</b>. Open <b>Advanced audio</b>, choose <b>Start cable</b> and select <b>CABLE Output</b> in Discord. Check the signal with Discord’s Mic Test before unmuting.</p></section>
           <section class="card" style="--i:1"><h2>Stop or switch engines</h2><p class="desc"><b>Disconnect</b> stops Windows processing and Mic Control mute. <b>Stop cable</b> or quitting stops the cable feed. Your presets stay saved. To restore Windows processing after using Rust Live, stop it, select your physical mic in your chat app and choose <b>Reconnect</b>. Stay muted in the call while switching.</p></section>
           <section class="card" style="--i:2"><h2>Hear yourself</h2><p class="desc"><b>Preview mix</b> plays your Rust effects privately when Windows processing is disconnected. <b>Monitor cable</b> plays CABLE Output while Rust Live runs. <b>Monitor mic</b> plays the Windows input with Equalizer APO connected. <b>Test</b> plays back a five-second take. Use <b>Voice check</b> for a local mono Opus comparison, or Discord’s own <b>Mic Test</b> to hear its preview. With Rust Live, Test and Voice check capture the raw mic. Only a listener in a call can check the received audio.</p></section>
           <section class="card" style="--i:3" data-sound-only><h2>Sound modes</h2><p class="desc">Movie, Night, Game, Competitive, Voice and Music process what you hear on your outputs. A slow leveler first finds where dialogue sits, so quiet and loud movies, games and calls all come out right. Then only what jumps far above it is pulled down. Off is the original sound.</p></section>
@@ -912,7 +923,7 @@
     <span class="st" id="stDevice" title="Microphone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Microphone</span></span>
     <button class="st" id="stLive" title="Open microphone settings"><i class="lamp"></i><span>Mic connected</span></button>
     <button class="st" id="stStopLive" hidden title="Stop the virtual cable"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>Stop cable</button>
-    <button class="st" id="stMute" title="Mute the mic for every app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Mute Off</span></button>
+    <button class="st" id="stMute" title="Mute the mic for every app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Mic on</span></button>
     <button class="st" id="stGuitar" title="Guitar on Input 2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10l6-6M18 2l4 4"/><path d="M11.5 9.5c-1.6-1.2-4-1-5.5.6-1 1-1.2 2.3-.9 3.4-1.6.4-2.6 1.6-2.6 3.1 0 2.1 1.8 3.4 3.6 3.4 1.5 0 2.7-1 3.1-2.6 1.1.3 2.4.1 3.4-.9 1.6-1.5 1.8-3.9.6-5.5z"/></svg><span>Guitar Off</span></button>
     <button class="st" id="stSound" title="Sound mode for what you hear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Sound Off</span></button>
     <span class="grow"></span>
@@ -931,6 +942,7 @@
 <script src="/tuner.js"></script>
 <script src="/workspace.js"></script>
 <script src="/studio.js"></script>
+<script src="/voice-history.js"></script>
 <script src="/voice-lab.js"></script>
 <script src="/call-check.js"></script>
 <script src="/cable-preview.js"></script>
@@ -1913,10 +1925,24 @@ function quietVoice() {
   const l = state.level, v = state.voice;
   if (!cur.enabled || cur.mute || bypass || state.live?.active || state.apo.detached || !currentDevice()) return null;
   if (v?.status === 'clipping') return null;
-  if (v) return v.status === 'quiet' && v.boost - cur.gain >= 7 ? {boost: v.boost, speech: v.speech, live: true} : null;
+  // the engine judged the applied boost; an unapplied change here counts too
+  if (v) return v.status === 'quiet' && !v.dismissed && v.short + state.applied.gain - cur.gain >= 7
+    ? {boost: v.boost, speech: v.speech, knob: v.knob, live: true} : null;
   if (!l) return null;
   const boost = clamp(Math.floor(Math.min(l.gain, -6 - l.peak) * 2) / 2, -12, 24);  // never into the limiter on peaks
-  return boost - cur.gain >= QUIET_BY ? {boost, speech: l.speech, live: false} : null;
+  return boost - cur.gain >= QUIET_BY ? {boost, speech: l.speech, knob: boost >= 18, live: false} : null;
+}
+// One line under the boost dial: what the mic is doing right now, in words.
+function renderVoiceNow() {
+  const el = $('#voiceNow'), v = state.voice, off = state.apo.detached || state.live?.active;
+  const missing = v ? v.short + state.applied.gain - cur.gain : 0;
+  const [text, tone] = off ? ['', ''] : cur.mute ? ['Muted', '']
+    : !v ? ['Your voice level appears here after you talk in a call or game for a bit.', '']
+    : v.status === 'clipping' ? ['Overloading. Turn the gain knob on your interface or mic down.', 'bad']
+    : missing >= 7 ? [`Your voice: ${fmtDb(v.speech)}FS · about ${Math.round(missing)} dB too quiet`, 'warn']
+    : missing <= -9 ? [`Your voice: ${fmtDb(v.speech)}FS · louder than it needs to be`, 'warn']
+    : [`Your voice: ${fmtDb(v.speech)}FS · good level`, 'ok'];
+  el.textContent = text; el.className = 'voice-now ' + tone; el.hidden = !text;
 }
 function levelBanners() {
   const out = [], v = state.voice, change = state.inputChange;
@@ -1927,7 +1953,8 @@ function levelBanners() {
   if (v?.status === 'clipping' && !state.apo.detached && !state.live?.active) box('clipping', 'Your mic is overloading', 'It distorts before Mic Control gets it, so no setting here can fix it. Turn the gain knob on your audio interface or mic down a little.', '', 'bad');
   if (change) box('format', 'Windows changed your microphone’s format', `It went from ${esc(change.from)} to ${esc(change.to)}. That can make your voice quieter or louder than before. Run Auto level to set it again.`, auto + '<button class="btn" data-act="noticeok">OK</button>');
   if (boostBefore) box('preset-boost', `“${esc(boostBefore.name)}” has a lower boost`, `It was saved with ${fmtDb(cur.gain)}. Your mic was set to ${fmtDb(boostBefore.gain)}. A much lower boost can cut off the start of your sentences.`, `<button class="btn white" data-act="keepboost">Keep ${fmtDb(boostBefore.gain)}</button><button class="btn" data-act="presetboost">Use the preset’s</button>`);
-  if (quiet) box('quiet', 'Your voice is too quiet for this sound', `${quiet.live ? 'While you talked in other apps your voice was at' : 'Auto level measured your voice at'} ${fmtDb(quiet.speech)}FS. At this boost the start of a sentence can go missing in calls and games.`, `<button class="btn white" data-act="boost">Set boost to ${fmtDb(quiet.boost)}</button>` + auto);
+  if (quiet) box('quiet', 'Your voice is too quiet for this sound', `${quiet.live ? 'While you talked in other apps your voice was at' : 'Auto level measured your voice at'} ${fmtDb(quiet.speech)}FS. At this boost the start of a sentence can go missing in calls and games.${quiet.knob ? ' Best fix: turn up the gain knob on your audio interface or mic, then run Auto level.' : ''}`,
+    (quiet.boost - cur.gain >= 3 ? `<button class="btn white" data-act="boost">Set boost to ${fmtDb(quiet.boost)}</button>` : '') + auto + (quiet.live ? '<button class="btn" data-act="quietok">It’s fine</button>' : ''));
   return out.join('');
 }
 function renderStatus() {
@@ -1994,7 +2021,7 @@ function renderStatus() {
   $('#stMute').disabled = !!a.detached && !native;
   $('#stMute span').textContent = native ? cur.mute ? (routed ? 'Cable muted' : 'Mute requested') :
     state.live.mutePending ? 'Unmuting cable' : 'Mute cable'
-    : a.detached ? 'Mute unavailable' : cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mute Off';
+    : a.detached ? 'Mute unavailable' : cur.mute ? (connected ? 'Muted' : 'Mute unconfirmed') : 'Mic on';
   $('#stMute').title = native ? 'Mute controls CABLE Output only. Your physical mic stays live.'
     : !connected ? 'Check the input in Settings before relying on mute.'
     : cur.mute ? 'Unmute the mic' : 'Mute the mic for every app';
@@ -2106,9 +2133,11 @@ function renderDevices() {
 function renderSettings() {
   const dev = currentDevice(), a = state.apo;
   const yes = (b) => b ? '<b style="color:var(--green)">Yes</b>' : '<b style="color:var(--red)">No</b>';
-  $('#devInfo').innerHTML = dev ? `<span>Format</span><div>${dev.channels || '?'} channel${dev.channels === 1 ? '' : 's'}, ${dev.rate ? dev.rate / 1000 + ' kHz' : '?'}</div>` : '<span>Status</span><div>Not connected</div>';
+  const working = a.detached ? '<b style="color:var(--yellow)">Off</b>' : a.installed && a.onDevice && a.hooked && !a.error && !a.restartNeeded ? '<b style="color:var(--green)">On in every app</b>' : '<b style="color:var(--yellow)">Not working yet</b>';
+  $('#devInfo').innerHTML = dev ? `<span>Effects</span><div>${working}</div><span>Format</span><div>${dev.channels || '?'} channel${dev.channels === 1 ? '' : 's'}, ${dev.rate ? dev.rate / 1000 + ' kHz' : '?'}</div>` : '<span>Status</span><div>Not connected</div>';
   $('#apoInfo').innerHTML = `<span>Installed</span><div>${yes(a.installed)}</div><span>On this mic</span><div>${yes(a.onDevice)}${a.restartNeeded ? ' (restart PC)' : ''}</div><span>Connected</span><div>${a.detached ? '<b style="color:var(--yellow)">Switched off</b>' : yes(a.hooked && !a.error)}</div><span>Plugins</span><div>${yes(a.plugins)}</div>`;
   $('#detachBtn').hidden = !a.installed || !!a.detached;
+  $('#hookBtn').hidden = !a.installed || !dev || !a.onDevice || a.restartNeeded || (!a.detached && a.hooked && !a.error);
 }
 $('#deviceSel').addEventListener('change', (e) => {
   const id = e.target.value;
@@ -2136,6 +2165,7 @@ document.addEventListener('click', async (e) => {
     if (act === 'live') return LiveEngine.open();
     if (act === 'hook' && state.live?.active) return toast('Stop Rust Live before reconnecting.');
     if (act === 'boost') { const q = quietVoice(); if (q) { cur.gain = q.boost; changed(); toast('Boost raised. Click Apply to keep it.'); } return; }
+    if (act === 'quietok') { const s = await api('/api/voice-level/dismiss', {}); state.voice = s.voice; renderStatus(); toast('Okay. You’ll only hear about it again if your voice gets clearly quieter.'); return; }
     if (act === 'keepboost') { if (boostBefore) { cur.gain = boostBefore.gain; boostBefore = null; changed(); toast('Kept your boost. Save the preset again to store it there.'); } return; }
     if (act === 'presetboost') { boostBefore = null; renderStatus(); return; }
     if (act === 'autolevel') return autoLevel();
@@ -2267,6 +2297,15 @@ $('#meterBtn').addEventListener('click', async () => {
   if (recorder || $('#stTest').disabled) return toast('Finish the test recording before stopping the meter.');
   if (stream || micOpening) releaseMic(); else await ensureMic();
 });
+// Say what to do, not what the browser calls it.
+function micProblem(e) {
+  if (e.name === 'NotAllowedError') return window.chrome?.webview
+    ? 'Windows is blocking the microphone. Turn on Settings → Privacy & security → Microphone → “Let desktop apps access your microphone”, then try again.'
+    : 'This page isn’t allowed to use the microphone. Click the icon left of the address, allow the microphone, then try again.';
+  if (e.name === 'NotReadableError') return 'Another app is using the microphone on its own. Close that app or its exclusive mode, then try again.';
+  if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'The microphone wasn’t found. Reconnect it or pick another one in Settings.';
+  return 'Could not open the mic: ' + e.message;
+}
 async function openStream(request) {
   if (source || stream || meterTap) stopMeter();
   try {
@@ -2321,7 +2360,7 @@ async function openStream(request) {
   });
   return true;
   } catch (e) {
-    if (request === micRequest) { stopMeter(); toast('Could not open the mic: ' + e.message); }
+    if (request === micRequest) { stopMeter(); toast(micProblem(e), 7000); }
     return false;
   }
 }
@@ -2605,6 +2644,7 @@ player.addEventListener('error', finishPlayback);
 const LEVEL_TEXT = 'The quick brown fox jumps over the lazy dog. I am talking the way I normally do, at my usual distance from the microphone.';
 function renderLevel() {
   const l = state.level;
+  renderVoiceNow();
   $('#levelInfo').textContent = state.live?.active ? 'Meter, Test and Voice check use the raw mic. Choose CABLE Output in Discord’s Mic Test to hear Rust Live.'
     : state.live?.protected ? 'Turn off protected mode to run Auto level.'
     : l ? `Last measurement · voice ${fmtDb(l.speech)}FS · room ${fmtDb(l.noise)}FS · suggested ${fmtDb(l.gain)} · current ${fmtDb(cur.gain)}`

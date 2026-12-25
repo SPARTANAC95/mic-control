@@ -488,6 +488,7 @@ const Studio = (() => {
       ['Voice Lab', 'Calibrate and compare presets', () => {go('mic'); VoiceLab.open();}],
       ['Voice check','Microphone · Opus', () => {go('mic'); voiceCheck();}],
       ['Auto level','Microphone', () => {go('mic'); autoLevel();}],
+      ['Voice level history','Microphone', () => VoiceHistory.open()],
       ['Input device and headphones','Settings', () => {go('settings'); $('#deviceSel').focus();}],
       ...(Desk.valid('guitar') ? [['Tune guitar', 'Guitar', () => go('guitar')]] : []),
       ...Object.entries(TITLES).filter(([id])=>Desk.valid(id)).map(([id,name]) => [name, 'Page', () => go(id)]),

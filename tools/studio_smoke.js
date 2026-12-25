@@ -111,6 +111,7 @@ async page => {
   // A failed monitor mode change must revert the segmented control to its prior selection.
   await page.click('[data-go=settings]');
   await page.route('**/api/monitor', r => r.fulfill({status:400,json:{error:'Monitor settings were not saved'}}));
+  await page.click('#monDetails > summary');
   await page.click('#monModeSeg [data-v=shared]');
   await page.locator('#toast').filter({hasText:'Monitor settings were not saved'}).waitFor();
   check(await page.getAttribute('#monModeSeg [data-v=auto]', 'aria-pressed') === 'true', 'Monitor rollback missing');

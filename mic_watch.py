@@ -7,7 +7,9 @@ much boost the voice needs instead of letting the first words of every sentence 
 """
 import ctypes as C
 from collections import deque
+import json
 import math
+import statistics
 import threading
 import time
 import uuid
@@ -30,6 +32,7 @@ class VoiceLevel:
         self.flags = deque(maxlen=8)      # 0.4 s: a key press is short, speech is not
         self.speech = deque(maxlen=KEPT)  # (time, dB)
         self.last = None                  # the latest full estimate holds through a silence
+        self.heard_at = None              # when `last` was measured
         self.clips = deque(maxlen=8)
         self.floor = None
         self._count = 0
@@ -60,6 +63,7 @@ class VoiceLevel:
         used = [v for v in values if v > top - 30]
         mean = 10 * math.log10(sum(10 ** (v / 10) for v in used) / len(used))
         self.last = {"speech": round(mean - CREST, 1), "peak": round(values[int(len(values) * .995)], 1)}
+        self.heard_at = self.speech[-1][0]
         return self.last
 
     def clipping(self, now):
@@ -67,16 +71,118 @@ class VoiceLevel:
 
 
 def advice(estimate, gain, target, clipping=False, was_quiet=False):
-    """What to tell the user: {status, boost, speech, peak}. status is "ok", "quiet" or "clipping"."""
+    """What to tell the user: {status, boost, short, knob, speech, peak}. status is "ok", "quiet" or "clipping".
+
+    `short` is how much level is really missing, also beyond the +24 dB the app can add: a mic that is too
+    quiet even for that must not pass as fine. `knob` says to use the interface's own gain knob instead."""
     if clipping:
-        return {"status": "clipping", "boost": None, **(estimate or {"speech": None, "peak": 0.0})}
+        return {"status": "clipping", "boost": None, "short": 0.0, "knob": True, **(estimate or {"speech": None, "peak": 0.0})}
     if not estimate:
         return None
     # Never suggest a boost that pushes the loudest moments into the limiter.
-    boost = min(24.0, max(-12.0, math.floor(min(target - estimate["speech"], -6 - estimate["peak"]) * 2) / 2))
-    missing = boost - gain
-    quiet = missing >= (GAP - 3 if was_quiet else GAP)  # a little hysteresis: no flickering warning
-    return {"status": "quiet" if quiet else "ok", "boost": boost, **estimate}
+    ideal = math.floor(min(target - estimate["speech"], -6 - estimate["peak"]) * 2) / 2
+    boost = min(24.0, max(-12.0, ideal))
+    short = ideal - gain
+    quiet = short >= (GAP - 3 if was_quiet else GAP)  # a little hysteresis: no flickering warning
+    return {"status": "quiet" if quiet else "ok", "boost": boost, "short": round(short, 1), "knob": ideal >= 18, **estimate}
+
+
+class History:
+    """The voice level over weeks: small numbers in one file, so a slow change can be seen and explained.
+
+    A point is {t, speech, room, gain, source, device, channels}. The room is the key to the reason: when the
+    voice and the room drop together, the signal was turned down (the gain knob, or Windows changed the format).
+    When only the voice drops, the mouth moved away from the mic. The two sources measure the room differently,
+    so rooms are only compared within one source."""
+    KEEP = 1500
+    DAYS = 180
+    EVERY = 1800      # seconds between live points...
+    SOONER = 600      # ...or this, when the level moved by
+    MOVED = 4.0
+
+    def __init__(self, path):
+        self.path, self.points, self.events = path, [], []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            self.points = [p for p in map(self._point, data["points"]) if p]
+            self.events = [{"t": float(e["t"]), "kind": "format", "text": str(e["text"])[:120], "device": str(e["device"])}
+                           for e in data["events"] if math.isfinite(float(e["t"]))]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass  # missing or damaged: start again, nothing else depends on it
+        self.points.sort(key=lambda p: p["t"])
+
+    @staticmethod
+    def _point(p):
+        try:
+            out = {k: float(p[k]) for k in ("t", "speech", "gain")}
+            out["room"] = None if p.get("room") is None else float(p["room"])
+            if not all(math.isfinite(v) for v in out.values() if v is not None):
+                return None
+            return {**out, "source": "auto" if p["source"] == "auto" else "live", "device": str(p["device"]),
+                    "channels": int(p["channels"]) if p.get("channels") else None}
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+
+    def due(self, device, speech, now):
+        last = next((p for p in reversed(self.points) if p["device"] == device and p["source"] == "live"), None)
+        if not last or now < last["t"]:
+            return True
+        return now - last["t"] >= (self.SOONER if abs(last["speech"] - speech) >= self.MOVED else self.EVERY)
+
+    def add(self, **point):
+        point = self._point(point)
+        if point and point not in self.points:
+            self.points.append(point)
+            self.points.sort(key=lambda p: p["t"])
+            return True
+        return False
+
+    def text(self):
+        newest = self.points[-1]["t"] if self.points else 0
+        self.points = [p for p in self.points if p["t"] > newest - self.DAYS * 86400][-self.KEEP:]
+        self.events = self.events[-100:]
+        return json.dumps({"points": self.points, "events": self.events})
+
+    def public(self, device, target):
+        points = [p for p in self.points if p["device"] == device]
+        events = [{"t": e["t"], "text": e["text"]} for e in self.events if e["device"] == device]
+        return {"points": [{k: p[k] for k in ("t", "speech", "room", "gain", "source")} for p in points], "events": events,
+                "limit": target - 24, "summary": self.summary(points, events, target)}
+
+    @staticmethod
+    def summary(points, events, target):
+        """{title, why}: what happened to the level, and the most likely reason, in words."""
+        if not points:
+            return {"title": "No readings yet", "why": "Talk in a call or game for about 20 seconds, or run Auto level. Your voice level is then noted here, about twice an hour while you talk."}
+        ends = lambda ps, key: (statistics.median(p[key] for p in ps[:3]), statistics.median(p[key] for p in ps[-3:])) if len(ps) >= 6 else (ps[0][key], ps[-1][key])
+        first, last = ends(points, "speech")
+        drop = first - last
+        low = last < target - 24
+        advice = " Turn up the gain knob on your audio interface or mic, then run Auto level." if low else " Run Auto level to match the boost to it."
+        if len(points) == 1:
+            return {"title": "One reading so far", "why": "More are added while you talk in calls and games." + (advice if low else "")}
+        if abs(drop) < 4:
+            return {"title": "Your voice level is steady", "why": ("It has been low all along." + advice) if low else "No change that needs attention."}
+        size = f"{abs(drop):.0f} dB {'quieter' if drop > 0 else 'louder'}"
+        why = ""
+        for source in ("live", "auto"):
+            same = [p for p in points if p["source"] == source and p["room"] is not None]
+            if len(same) < 2:
+                continue
+            (v0, v1), (r0, r1) = ends(same, "speech"), ends(same, "room")
+            moved, room = v0 - v1, r0 - r1
+            if abs(moved) < 3 or moved * drop < 0:
+                continue
+            if room * moved > 0 and abs(room) >= abs(moved) * .5:
+                formats = [e for e in events if same[0]["t"] <= e["t"] <= same[-1]["t"]]
+                why = ("Your room changed by about as much as your voice, so the mic signal itself was turned " + ("down" if moved > 0 else "up") + ". "
+                       + ("Windows changed the mic format in that time, which is the likely reason." if formats else
+                          "The usual reasons are the gain knob or a changed mic format in Windows."))
+            elif abs(room) <= 2:
+                why = "Your room sounds the same as before, so the mic is fine: you are " + (
+                    "further from it or speaking softer." if moved > 0 else "closer to it or speaking louder.")
+            break
+        return {"title": f"Your voice is {size} than at the start", "why": (why or "There is not enough data yet to tell why.") + advice}
 
 
 # ----- the Windows side ---------------------------------------------------------------------------
@@ -142,6 +248,15 @@ class MicWatch:
         """The mic, its format or its gain changed: what was heard before says nothing any more."""
         with self._lock:
             self._level = VoiceLevel()
+
+    def heard(self, within=90):
+        """{speech, room} when the user is talking right now, else None: a silence must not repeat an old reading."""
+        with self._lock:
+            level = self._level
+            estimate = level.estimate()
+            if not estimate or level.heard_at is None or time.monotonic() - level.heard_at > within or level.floor is None:
+                return None
+            return {"speech": estimate["speech"], "room": round(level.floor - 10, 1)}  # 10 ms noise peaks sit 10 dB over its RMS
 
     def read(self):
         """(estimate or None, clipping)"""

@@ -568,7 +568,7 @@ const LiveEngine = (() => {
     const s = status();
     const edits = dirty() ? 'Apply or revert your edits first.' : '';
     const startBlock = edits || (l.check?.busy ? 'Finish the performance test first.' : '') || l.blocked || (!l.available ? 'The native engine is unavailable.' :
-      attached ? 'Disconnect Microphone effects before starting the cable.' :
+      attached ? 'Disconnect the mic in Settings before starting the cable.' :
       state.monitor?.on ? 'Turn off Monitor before starting Rust Live.' : '');
     const lock = edits || (pending ? 'Wait for the engine to finish switching.' : '');
     const gateLock = lock || (active && l.protected ? 'Turn off protected mode to change the gate while live.' : '');

@@ -45,6 +45,10 @@ internal static class Fields
                 JsonNode.DeepEquals(keepLevel ? calibrated : fixedTone, Tone(preset.Get("settings"),keepLevel)))
                 return preset.Str("name","Custom sound");
         }
+        // A saved sound that was switched to with the current boost kept is still that sound.
+        foreach(var preset in state.List("presets").Where(p=>!p.Flag("builtin")))
+            if(preset.Get("settings").ValueKind == JsonValueKind.Object && JsonNode.DeepEquals(calibrated,Tone(preset.Get("settings"),true)))
+                return preset.Str("name","Custom sound");
         return "Custom sound";
     }
 }

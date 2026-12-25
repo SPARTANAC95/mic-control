@@ -817,11 +817,17 @@ class HardeningTests(unittest.TestCase):
         self.assertTrue(engine.quit_requested)
         self.assertTrue(engine.ping()['detached'])
         self.assertEqual(cfg.read_text(), 'Device: all\nPreamp: -2 dB\n')
-        again = self.make_engine()
+        again = self.make_engine()                      # off while the app is closed, not for good
         again.startup()
-        self.assertTrue(again.detached)
-        self.assertFalse(again.is_hooked())
+        self.assertFalse(again.detached)
+        self.assertTrue(again.is_hooked())
+        self.assertIn('Preamp: -2 dB', cfg.read_text())
         self.assertEqual(again.applied['gain'], 4)
+        again.handle('/api/detach', {})                 # Disconnect in Settings does stay
+        final = self.make_engine()
+        final.startup()
+        self.assertTrue(final.detached)
+        self.assertFalse(final.is_hooked())
 
     def test_disconnect_is_a_real_off_switch_and_self_repair_respects_it(self):
         cfg = self.cfg / 'config.txt'

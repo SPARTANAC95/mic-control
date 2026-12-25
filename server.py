@@ -50,7 +50,7 @@ PORT = 47820
 URL = f"http://127.0.0.1:{PORT}/"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 STATIC = {"/fonts/": APP_DIR / "fonts"}
-PAGE_FILES = ("index.html", "workspace.css", "workspace.js", "live.js", "live.css", "call-check.js", "cable-preview.js", "cable-preview.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css",
+PAGE_FILES = ("index.html", "workspace.css", "workspace.js", "live.js", "live.css", "call-check.js", "cable-preview.js", "cable-preview.css", "soundboard.js", "soundboard.css", "studio.js", "studio.css", "voice-history.js",
               "meter-engine.js", "meter-worklet.js", "tuner.js", "tuner.css", "tuner-worker.js",
               "voice-lab.js", "voice-lab.css", "voice-analysis.js", "voice-capture.js", "voice-worker.js")
 PAGE_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
@@ -1023,7 +1023,12 @@ class MicControl:
         self._pending_recovery_save = False
         # The off-switch (Settings > Equalizer APO > Disconnect): config.txt no longer pulls Mic Control in, so
         # mic and outputs are untouched in every app, and the self-repair leaves it that way until Reconnect.
-        self.detached = data.get("detached") is True
+        # "Disconnect and quit" means off while the app is closed: the next start connects it again. Disconnect in
+        # Settings stays until Reconnect.
+        self.reconnect_on_start = False
+        self.detached = data.get("detached") is True and data.get("reconnectOnStart") is not True
+        if data.get("detached") is True and not self.detached:
+            log("connecting the mic again (it was disconnected by Disconnect and quit)")
         # global shortcut that mutes the mic from any app (registered by the tray icon), e.g. "ctrl+alt+m"
         self.mute_hotkey = clean_hotkey(data.get("muteHotkey")) or ""
         self.hotkey_ok = None      # None = not registered yet, True/False = what the tray reported
@@ -1067,9 +1072,12 @@ class MicControl:
         self._service_probe = 0
         self._direct_lost_at = None
         self._direct = dict(status="setup", interruptions=0, recoveries=0, lastReason="", lastRecoveryMs=None)
+        self.voice_history = mic_watch.History(STATE_FILE.with_name("voice-history.json"))
         self.mic_watch = mic_watch.MicWatch(self.watched_mic, log)  # started by main(): the real app only
         self.input_change = None    # Windows changed the mic's format while the app ran (shown until dismissed)
         self._voice = None          # last advice from the level meter
+        # "It's fine like this": the shortfall the user accepted. Speak up again only when it gets clearly worse.
+        self.quiet_ok = chain._clamp_number(data.get("quietOk"), 0, 60, precision=1)
         self.refresh_devices()
 
     # ----- devices -------------------------------------------------------
@@ -1091,7 +1099,99 @@ class MicControl:
         if advice and advice["status"] != (self._voice or {}).get("status", "ok"):
             log(f"mic level: {advice['status']} (voice {advice['speech']} dB, peak {advice['peak']} dB, boost {s['gain']:g} dB, suggested {advice['boost']})")
         self._voice = advice
+        if advice and advice["status"] == "quiet":
+            advice["dismissed"] = self.quiet_ok is not None and advice["short"] < self.quiet_ok + 4
         return advice
+
+    def note_voice(self, now=None):
+        """Keep a point of the voice level now and then while the user talks (called by the watchdog)."""
+        heard, dev = self.mic_watch.heard(), self.device()
+        if not heard or not dev or (self.level and heard["speech"] < self.level["speech"] - mic_watch.UNLIKELY):
+            return
+        now = time.time() if now is None else now
+        if self.voice_history.due(dev["id"], heard["speech"], now) and self.voice_history.add(
+                t=round(now), gain=self.applied["gain"], source="live", device=dev["id"], channels=dev["channels"], **heard):
+            self.save_history()
+
+    def note_level(self, level, device, channels=None):
+        try:
+            t = time.mktime(time.strptime(level["when"], "%Y-%m-%d %H:%M"))
+        except (ValueError, OverflowError):
+            return False
+        return self.voice_history.add(t=t, speech=level["speech"], room=level["noise"], gain=level["gain"], source="auto", device=device, channels=channels)
+
+    def save_history(self):
+        try:
+            write_atomic(self.voice_history.path, self.voice_history.text())
+        except OSError as e:
+            log(f"couldn't save the voice level history: {e}")  # the next point tries again
+
+    def recover_history(self):
+        """First start with a history: earlier Auto level results are still in the daily settings copies."""
+        if self.voice_history.path.exists():
+            return
+        found = False
+        for path in [*sorted(history_dir().glob("settings-????-??-??.json")), STATE_FILE]:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                level, device = clean_level(data.get("level")), data.get("device")
+            except (OSError, ValueError, AttributeError, RecursionError):
+                continue
+            if level and isinstance(device, str):
+                found = self.note_level(level, device) or found
+        if found:
+            self.save_history()
+
+    # ----- quick changes from the tray and the Overview ------------------
+    def commit_sound(self, current, applied):
+        """Make a sound live and save it in one step. If Windows or the disk refuses, everything stays as it was."""
+        self.release_voice(write=False)
+        previous = self.current, self.applied, self.bypass, self.level_hold
+        self.current, self.applied, self.bypass, self.level_hold = current, applied, False, None
+        try:
+            self.write_mic(now=True)
+            if self.mic_error or self.config_error:
+                raise ValueError(self.mic_error or self.config_error)
+            self.save()
+        except (OSError, ValueError):
+            self.current, self.applied, self.bypass, self.level_hold = previous
+            self.write_mic(now=True)
+            raise
+
+    def use_preset(self, name, builtin):
+        """Switch the voice preset. Routing, mute and guitar stay, and so does the boost when the preset would drop
+        it by 6 dB or more: a quick switch in the middle of a game must never cost the start of a sentence."""
+        settings = (self.builtin if builtin else self.presets).get(name)
+        if settings is None:
+            raise ValueError("That preset is gone.")
+        if self.current != self.applied:
+            raise ValueError("Studio has unsaved changes. Apply or revert them first.")
+        now = self.current
+        new = chain.sanitize(copy.deepcopy(settings), self.lib)
+        keep = builtin or now["gain"] - new["gain"] >= 6
+        if keep:
+            new["gain"], new["gate"]["thresh"] = now["gain"], now["gate"]["thresh"]
+        new.update(route=now["route"], mute=now["mute"], enabled=True, guitar=copy.deepcopy(now["guitar"]))
+        self.commit_sound(new, copy.deepcopy(new))
+        log(f"preset: {name}" + (" (boost kept)" if keep and not builtin else ""))
+
+    def active_preset(self):
+        """The preset the current sound came from, or None. Built-ins leave boost and gate threshold to the user."""
+        def tone(s, level):
+            t = {k: v for k, v in s.items() if k not in ("route", "enabled", "mute", "guitar", "version")}
+            if not level:
+                t.pop("gain", None)
+                t["gate"] = {k: v for k, v in s["gate"].items() if k != "thresh"}
+            return t
+        exact, loose = tone(self.current, True), tone(self.current, False)
+        return (next((n for n, s in sorted(self.presets.items()) if tone(s, True) == exact), None)
+                or next((n for n, s in self.builtin.items() if tone(s, False) == loose), None)
+                or next((n for n, s in sorted(self.presets.items()) if tone(s, False) == loose), None))
+
+    def preset_status(self):
+        return {"voicePreset": self.active_preset(),
+                "voicePresets": [{"name": n, "builtin": True} for n in self.builtin]
+                + [{"name": n, "builtin": False} for n in sorted(self.presets)]}
 
     def publish_direct(self, reason=""):
         """Publish immutable snapshots under the settings lock. Counts describe route loss,
@@ -1216,6 +1316,8 @@ class MicControl:
                 and None not in (old["channels"], old["rate"], dev["channels"], dev["rate"]):
             show = lambda d: f"{d['channels']} channel{'' if d['channels'] == 1 else 's'}, {d['rate'] / 1000:g} kHz"
             self.input_change = {"from": show(old), "to": show(dev)}
+            self.voice_history.events.append({"t": time.time(), "kind": "format", "text": f"{show(old)} to {show(dev)}", "device": dev["id"]})
+            self.save_history()
             self.mic_watch.reset()  # merging two inputs into one can halve the voice: listen afresh
             log(f"Windows changed the mic format: {show(old)} -> {show(dev)}")
         self.config_device()
@@ -1510,7 +1612,7 @@ class MicControl:
             if start is not None:
                 raise
 
-    def set_detached(self, detached):
+    def set_detached(self, detached, until_start=False):
         """A failed disconnect must not disable self-repair, or vice versa."""
         if not self.config_dir:
             raise ValueError("Equalizer APO is not installed.")
@@ -1534,7 +1636,7 @@ class MicControl:
             self.hook()
         self.config_error = None
         try:
-            self.save_changes(detached=detached)
+            self.save_changes(detached=detached, reconnect_on_start=bool(detached and until_start))
         except OSError:
             if self.detached != detached:
                 self.unhook() if self.detached else self.hook()
@@ -1900,6 +2002,7 @@ class MicControl:
                 "device": self.device_id, "deviceInfo": self.device_info, "monitor": self.monitor.settings(),
                 "crashGuard": self.crashed, "soundMode": self.sound, "soundCrash": self.sound_crash,
                 "muteHotkey": self.mute_hotkey, "level": self.level, "detached": self.detached,
+                "reconnectOnStart": self.reconnect_on_start, "quietOk": self.quiet_ok,
                 "directSmartGate": self.lib.direct_smart, "features": self.features}
         if self.live.protected or self.live.smart or self.live.adaptive or self.live.distance or self.live.focus:
             data["live"] = self.live.settings()
@@ -1998,6 +2101,7 @@ class MicControl:
             self.adopt_existing()
             self.write_mic(now=True)
             self.write_sound()
+            self.recover_history()  # before save(): that may rotate the oldest daily copy away
             self.save()  # stores migrated settings in the current format
             self._environment = self.connection_state()
             self.publish_direct()
@@ -2082,6 +2186,7 @@ class MicControl:
         return {"ok": True, "quitting": self.quit_requested, "engine": self.engine_version, "page": page_version(), "revision": self.revision(),
                 **self.mixer_status(), "live": self.live.public(self), "detached": self.detached, "tray": tray.alive(),
                 "directHealth": self._direct.copy(), "voice": self.voice_advice(), "inputChange": self.input_change,
+                **self.preset_status(),
                 "voiceMeasuring": bool(self.voice_hold),
                 "soundLatency": chain.sound_latency_ms(self.lib, self.sound),
                 "soundMode": self.sound, "soundEnabled": self.features["sound"],
@@ -2124,6 +2229,7 @@ class MicControl:
             "level": self.level,
             "voice": self.voice_advice(),
             "inputChange": self.input_change,
+            **self.preset_status(),
             "levelTarget": chain.LEVEL_TARGET,
             "voiceReference": bool(voice_reference_size()),
             "sound": {"mode": self.sound, "held": self.held, "modes": chain.sound_public(), "outputs": outputs,
@@ -2221,10 +2327,10 @@ class MicControl:
                 self.live.stop()
             if self.live.active and (
                     path in ("/api/bypass", "/api/level", "/api/device", "/api/hook", "/api/restore",
-                             "/api/restart", "/api/voice/begin", "/api/crash-guard/clear")
+                             "/api/restart", "/api/voice/begin", "/api/crash-guard/clear", "/api/boost", "/api/presets/use")
                     or (path == "/api/mixer" and ("guitarOn" in body or "guitarMute" in body))):
                 raise ValueError("Stop Rust Live before changing this control.")
-            if self.live.protected and path in ("/api/bypass", "/api/level", "/api/voice/begin", "/api/restore"):
+            if self.live.protected and path in ("/api/bypass", "/api/level", "/api/voice/begin", "/api/restore", "/api/boost", "/api/presets/use"):
                 raise ValueError("Turn off protected mode before changing this control.")
             if path == "/api/voice/begin":
                 return self.begin_voice(body)
@@ -2465,8 +2571,25 @@ class MicControl:
                 if level is None:
                     raise ValueError("Incomplete level measurement.")
                 self.save_changes(level=level)
-                self.input_change = None
+                self.input_change = self.quiet_ok = None
+                if self.device() and self.note_level(dict(level, gain=self.applied["gain"]), self.device_id, self.device()["channels"]):
+                    self.save_history()
                 self.mic_watch.reset()
+            elif path == "/api/boost":
+                # Like the mute button: live and saved at once, without touching other unapplied edits.
+                gain = chain._clamp_number(body.get("gain"), *chain.LIMITS["gain"])
+                if gain is None:
+                    raise ValueError("Choose a boost between -12 and +24 dB.")
+                current, applied = copy.deepcopy(self.current), copy.deepcopy(self.applied)
+                current["gain"] = applied["gain"] = gain
+                self.commit_sound(current, applied)
+                log(f"boost set to {gain:g} dB")
+            elif path == "/api/presets/use":
+                self.use_preset(str(body.get("name", "")), body.get("builtin") is True)
+            elif path == "/api/voice-level/dismiss":
+                if not self._voice or self._voice["status"] != "quiet":
+                    return self.snapshot()
+                self.save_changes(quiet_ok=max(0.0, self._voice["short"]))
             elif path == "/api/notice/clear":
                 self.notice = self.input_change = None
             elif path in ("/api/hook", "/api/detach"):
@@ -2528,7 +2651,7 @@ class MicControl:
                 # Only the explicit, confirmed tray action requests a persistent disconnect.
                 self.release_voice()
                 if path == "/api/disconnect-and-quit":
-                    self.set_detached(True)
+                    self.set_detached(True, until_start=True)
                 self.quit_requested = True
                 return {"ok": True}
             elif path == "/api/autostart":
@@ -2697,6 +2820,10 @@ class Handler(BaseHTTPRequestHandler):
                 app.monitor.list_outputs()
                 state = app.snapshot()
             return self._send(200, state)  # sent after the lock is released: a slow reader can't hold the settings
+        if path == "/api/voice-history":
+            with app.lock:
+                history = app.voice_history.public(app.device_id, chain.LEVEL_TARGET)
+            return self._send(200, history)
         if path == "/api/soundboard/state":
             return self._send(200, soundboard_action("_state", {"refresh": "refresh=1" in url.query}))
         if path == "/api/player/state":
@@ -3072,6 +3199,8 @@ def watchdog(signals=()):
                     if ticks % 5 == 0:
                         app.heal()
                     app.check_hold()
+                    if ticks % 20 == 0:
+                        app.note_voice()
                     app.publish_direct()
                     version = current_engine_version()
                     candidate = updates.ready(version, time.monotonic())

@@ -2,6 +2,7 @@
 settings.json
 /.voice-reference/
 settings.backup.json
+voice-history.json
 settings.broken-*.json
 backups/
 *.tmp
