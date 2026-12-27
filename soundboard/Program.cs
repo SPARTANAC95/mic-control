@@ -76,21 +76,23 @@ sealed class ClipSource : ISampleProvider
 sealed class Effects : ISampleProvider
 {
     readonly ISampleProvider source;
-    sealed record State(Fx Fx, SmbPitchShiftingSampleProvider? Pitch);
+    sealed record State(Fx Fx, SmbPitchShiftingSampleProvider? Pitch, float Factor, float[]? Delay, float[]? Room);
     volatile State state;
     public Fx Settings
     {
         get => state.Fx;
-        set => state = BuildState(value, state.Pitch);
+        set { if (state.Fx != value) state = BuildState(value, state); }
     }
-    // Build the FFT on the command thread, only for a shifted voice. Dropping its state
-    // at zero avoids replaying stale speech when the effect is switched on again.
-    State BuildState(Fx fx, SmbPitchShiftingSampleProvider? previous = null) =>
-        new(fx, fx.pitch == 0 ? null : previous ?? new SmbPitchShiftingSampleProvider(source, 1024, 4, 1));
-    readonly float[] delay = new float[48000];
-    readonly float[] room = new float[48000];
+    // Allocate only enabled effects on the command thread. Power-of-two rings
+    // cover the maximum delays of 12000 and 4079 frames without large objects.
+    // Switching off or muting drops the history, even across rapid edits.
+    const int DelaySize = 16384, RoomSize = 4096;
+    State BuildState(Fx fx, State? previous = null) => new(fx,
+        fx.pitch == 0 || fx.volume <= 0 ? null : previous?.Pitch ?? new SmbPitchShiftingSampleProvider(source, 1024, 4, 1),
+        fx.pitch == 0 ? 1 : MathF.Pow(2, fx.pitch / 12),
+        fx.echo > 0 && fx.volume > 0 ? previous?.Delay ?? new float[DelaySize] : null,
+        fx.reverb > 0 && fx.volume > 0 ? previous?.Room ?? new float[RoomSize] : null);
     int cursor;
-    bool hadEcho, hadRoom;
     double phase;
     float low, high, last, gain;
     public WaveFormat WaveFormat => source.WaveFormat;
@@ -100,13 +102,18 @@ sealed class Effects : ISampleProvider
         var current = state;
         var fx = current.Fx;
         var pitch = current.Pitch;
-        if (pitch != null) pitch.PitchFactor = MathF.Pow(2, fx.pitch / 12);
+        if (pitch != null) pitch.PitchFactor = current.Factor;
         int read = (pitch ?? source).Read(buffer, offset, count);
-        // Delays must not retain earlier dry or muted speech for a future effects toggle.
-        bool echoOn = fx.echo > 0 && fx.volume > 0, roomOn = fx.reverb > 0 && fx.volume > 0;
-        if (hadEcho && !echoOn) Array.Clear(delay);
-        if (hadRoom && !roomOn) Array.Clear(room);
-        hadEcho = echoOn; hadRoom = roomOn;
+        if (fx.volume <= 0)
+        {
+            // Keep consuming the live feed. Never store muted speech in pitch,
+            // telephone or delay history to be played after a later unmute.
+            Array.Clear(buffer, offset, read);
+            gain = high = low = last = 0;
+            return read;
+        }
+        var delay = current.Delay;
+        var room = current.Room;
         for (int i = offset; i < offset + read; i++)
         {
             float x = float.IsFinite(buffer[i]) ? buffer[i] : 0;
@@ -123,21 +130,23 @@ sealed class Effects : ISampleProvider
             if (fx.drive != 0)
                 x = x * (1 - fx.drive) + MathF.Tanh(x * (1 + fx.drive * 12)) * fx.drive;
             float echo = 0, reverb = 0;
-            if (echoOn)
+            if (delay != null)
             {
-                echo = delay[(cursor + 48000 - 12000) % 48000];
+                echo = delay[(cursor - 12000) & (DelaySize - 1)];
                 delay[cursor] = Math.Clamp(x + echo * .38f, -2, 2);
             }
-            if (roomOn)
+            if (room != null)
             {
-                reverb = (room[(cursor + 48000 - 1487) % 48000] + room[(cursor + 48000 - 2137) % 48000]
-                    + room[(cursor + 48000 - 3163) % 48000] + room[(cursor + 48000 - 4079) % 48000]) * .25f;
-                room[cursor] = Math.Clamp(x + reverb * .65f, -2, 2);
+                reverb = (room[(cursor - 1487) & (RoomSize - 1)] + room[(cursor - 2137) & (RoomSize - 1)]
+                    + room[(cursor - 3163) & (RoomSize - 1)] + room[(cursor - 4079) & (RoomSize - 1)]) * .25f;
+                room[cursor & (RoomSize - 1)] = Math.Clamp(x + reverb * .65f, -2, 2);
             }
             gain += (fx.volume - gain) * .002f;
             buffer[i] = Math.Clamp((x + echo * fx.echo + reverb * fx.reverb) * gain, -.95f, .95f);
-            cursor = (cursor + 1) % 48000;
+            cursor = (cursor + 1) & (DelaySize - 1);
         }
+        if (Math.Abs(high) < 1e-25f) high = 0;
+        if (Math.Abs(low) < 1e-25f) low = 0;
         return read;
     }
 }
@@ -181,8 +190,7 @@ sealed class Engine : IDisposable
     WaveFileWriter? writer;
     readonly object recordGate = new();
     Effects? micFx;
-    string? recordPath;
-    long recordAt;
+    long recordAt, lastCheckpoint;
     double RecordSeconds => (Environment.TickCount64 - recordAt) / 1000.0;
     volatile string? micError, recordError;
     string? error;
@@ -190,6 +198,7 @@ sealed class Engine : IDisposable
     string? previewId;
     long previewIdleSince;
     readonly Thread keys;
+    readonly AutoResetEvent keysWake = new(false);
     volatile bool quit;
     bool hotkeys;
     bool listen;
@@ -220,28 +229,47 @@ sealed class Engine : IDisposable
         if (source.WaveFormat.Channels != 1) throw new InvalidOperationException("Use a mono or stereo audio device/file.");
         return source.WaveFormat.SampleRate == 48000 ? source : new WdlResamplingSampleProvider(source, 48000);
     }
-    internal static float[] Decode(string path)
+    internal static float[] Decode(string path) => ReadAudio(path, true, out _);
+    internal static double Probe(string path)
+    {
+        ReadAudio(path, false, out int frames);
+        return frames / 48000.0;
+    }
+    static float[] ReadAudio(string path, bool retain, out int frames)
     {
         using var reader = new AudioFileReader(path);
-        if (reader.TotalTime.TotalSeconds > 120) throw new InvalidOperationException("Clips may be up to 2 minutes. Trim long files before importing.");
+        double duration = reader.TotalTime.TotalSeconds;
+        if (duration > 120) throw new InvalidOperationException("Clips may be up to 2 minutes. Trim long files before importing.");
         var mono = Mono(reader);
-        var all = new List<float>(); var block = new float[8192]; int got;
+        // Validate the entire stream on import, without buffering two minutes
+        // of PCM just to report the duration. Decode once on first playback.
+        var all = retain ? new float[Math.Clamp((int)Math.Round(duration * 48000), 480, 48000 * 120)] : Array.Empty<float>();
+        var block = new float[8192]; int got;
+        frames = 0;
         while ((got = mono.Read(block, 0, block.Length)) > 0)
         {
-            if (all.Count + got > 48000 * 120) throw new InvalidOperationException("Clip exceeds 2 minutes.");
-            for (int i = 0; i < got; i++) all.Add(float.IsFinite(block[i]) ? block[i] : 0);
+            if (frames + got > 48000 * 120) throw new InvalidOperationException("Clip exceeds 2 minutes.");
+            if (retain)
+            {
+                if (frames + got > all.Length) Array.Resize(ref all, Math.Min(48000 * 120, Math.Max(frames + got, all.Length * 2)));
+                for (int i = 0; i < got; i++) all[frames+i] = float.IsFinite(block[i]) ? block[i] : 0;
+            }
+            frames += got;
         }
-        if (all.Count < 480) throw new InvalidOperationException("This file contains no usable audio.");
-        return all.ToArray();
+        if (frames < 480) throw new InvalidOperationException("This file contains no usable audio.");
+        if (retain && all.Length != frames) Array.Resize(ref all, frames);
+        return all;
     }
     public object Command(JsonElement j)
     {
         lock (gate)
         {
-            switch (Str(j, "op"))
+            var op = Str(j, "op");
+            if (op is "configure" or "route" or "play" or "record-start") keysWake.Set();
+            switch (op)
             {
                 case "devices": return Devices();
-                case "probe": return new { duration = Decode(Str(j, "path")).Length / 48000.0 };
+                case "probe": return new { duration = Probe(Str(j, "path")) };
                 case "configure":
                     clips.Clear();
                     foreach (var c in JsonSerializer.Deserialize<Clip[]>(j.GetProperty("clips"))!) clips[c.id] = c;
@@ -296,8 +324,16 @@ sealed class Engine : IDisposable
                 case "micfx":
                     if (micFx != null) micFx.Settings = JsonSerializer.Deserialize<Fx>(j.GetProperty("fx"))!;
                     break;
-                case "play": Play(Str(j, "id"), Bool(j, "preview"), Str(j, "output", "default")); error = null; break;
-                case "stop": StopVoices(Str(j, "id")); error = null; break;
+                case "play":
+                    // Another window can switch cables after a user presses
+                    // Send. Check the destination under the routing lock.
+                    var expected = Str(j, "expectedRoute");
+                    bool local = Bool(j, "preview");
+                    if (!local && expected.Length > 0 && expected != routeId)
+                        throw new InvalidOperationException("Chat output changed. Check the selected cable and send again.");
+                    Play(Str(j, "id"), local, Str(j, "output", "default"));
+                    error = null; break;
+                case "stop": StopVoices(Str(j, "id"), Str(j, "target")); error = null; break;
                 case "record-start": StartRecording(Str(j, "output"), Str(j, "path")); break;
                 case "record-stop": StopRecording(); break;
                 case "status": break;
@@ -305,7 +341,7 @@ sealed class Engine : IDisposable
             }
             voices.RemoveAll(v => v.source.Ended);
             return new { route = route != null && route.Error == null, routeOutput = routeId, mic = mic != null,
-                recording = recording != null, recordPath, recordSeconds = recording == null ? 0 : RecordSeconds,
+                recording = recording != null, recordSeconds = recording == null ? 0 : RecordSeconds,
                 playing = voices.Where(v => !v.monitor).Select(v => new { id = v.id, preview = v.preview }).ToArray(),
                 listening = voices.Where(v => v.monitor).Select(v => v.id).ToArray(),
                 listenError, error = error ?? route?.Error ?? preview?.Error };
@@ -376,9 +412,21 @@ sealed class Engine : IDisposable
         previewIdleSince = 0;
         return preview!;
     }
-    void StopVoices(string id = "")
+    // A local monitor is a copy of a sent sound, never a separate preview.
+    // Legacy callers supplied preview=false even for Stop all. Only an
+    // explicit target is allowed to narrow a stop to a single output.
+    internal static bool MatchesStop(string target, bool preview, bool monitor) => target switch
     {
-        foreach (var v in voices.Where(v => id == "" || v.id == id).ToArray()) { v.bus.Mixer.RemoveMixerInput(v.fx); voices.Remove(v); }
+        "" => true,
+        "preview" => preview && !monitor,
+        "chat" => !preview || monitor,
+        _ => throw new ArgumentException("Unknown stop target.")
+    };
+    void StopVoices(string id = "", string target = "")
+    {
+        if (target != "" && id == "") throw new ArgumentException("Choose a clip to stop.");
+        foreach (var v in voices.Where(v => (id == "" || v.id == id) && MatchesStop(target, v.preview, v.monitor)).ToArray())
+        { v.bus.Mixer.RemoveMixerInput(v.fx); voices.Remove(v); }
         if (!voices.Any(v => v.preview)) { preview?.Dispose(); preview = null; }
         listenError = null;
     }
@@ -405,7 +453,7 @@ sealed class Engine : IDisposable
         {
             var capture = recording = new WasapiLoopbackCapture(recordDevice);
             writer = new WaveFileWriter(path, recording.WaveFormat);
-            recordPath = path; recordAt = Environment.TickCount64;
+            lastCheckpoint = recordAt = Environment.TickCount64;
             recording.DataAvailable += (_, e) => { lock (recordGate) { if (ReferenceEquals(recording, capture) && writer != null && RecordSeconds < 120) writer.Write(e.Buffer, 0, e.BytesRecorded); } };
             recording.RecordingStopped += (_, e) =>
             {
@@ -437,9 +485,10 @@ sealed class Engine : IDisposable
     }
     void Keys()
     {
+        int delay = Timeout.Infinite;
         while (!quit)
         {
-            Thread.Sleep(25);
+            keysWake.WaitOne(delay);
             lock (gate)
             {
                 if (quit) break; // no hotkey can reopen a bus after Dispose
@@ -449,6 +498,14 @@ sealed class Engine : IDisposable
                     {
                         if (recordError != null) error = recordError;
                         StopRecording();
+                    }
+                    else if (recording != null && Environment.TickCount64 - lastCheckpoint >= 1000)
+                    {
+                        // Publish the WAV lengths periodically on the housekeeping
+                        // thread so a helper crash leaves a readable prefix.
+                        lastCheckpoint = Environment.TickCount64;
+                        try { lock (recordGate) writer?.Flush(); }
+                        catch (IOException e) { recordError = "Could not save recording: " + e.Message; }
                     }
                     if (route != null && (micError ?? route.Error) is string reason)
                     {
@@ -468,6 +525,8 @@ sealed class Engine : IDisposable
                     }
                 }
                 catch (Exception e) { error = e.Message; }
+                // An idle library with no active audio or shortcuts needs no polling.
+                delay = hotkeys || route != null || recording != null || preview != null ? 25 : Timeout.Infinite;
                 if (!hotkeys) continue;
                 bool modifier = (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0;
                 for (int n = 0; n <= 9; n++)
@@ -486,11 +545,12 @@ sealed class Engine : IDisposable
     public void Dispose()
     {
         quit = true;
+        keysWake.Set();
         lock (gate)
         {
             try { StopRecording(); }
             finally { try { StopVoices(); } finally { StopRoute(); } }
         }
-        keys.Join(1000);
+        if (keys.Join(1000)) keysWake.Dispose();
     }
 }

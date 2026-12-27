@@ -101,11 +101,13 @@ async page=>{
   check(!await page.isChecked('#vlNative'),'Stale Adaptive preference affected direct mode');
   await close();
   await page.evaluate(()=>{
+    // Install the synthetic protected state and open in one event turn.
+    // A real heartbeat between two evaluate calls can clear this mock.
     state.live.protected=true;state.dirty=true;
     state.applied={...cur,gain:-3.5};cur.gain=3.5;
+    VoiceLab.openSavedAB();
   });
-  await open();
-  await page.waitForSelector('#vlReview');
+  await page.waitForSelector('.vl-quick #vlSection:enabled');
   check(rendered.length===2 && JSON.parse(Buffer.from(rendered[1]['x-voice-settings'],'base64').toString()).gain===-3.5,
     'Protected mix compared an unapplied edit');
   await close();

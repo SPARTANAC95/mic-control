@@ -1,6 +1,8 @@
 """Offline 48 kHz timing of the actual direct Podcast Deep VSTs.
 Uses no audio endpoint or live configuration. The saved dry clip is opt-in.
-Runs blocks back-to-back; time excludes Windows scheduling and native APO EQ.
+Runs blocks back-to-back, excluding device latency and native APO EQ.
+Use --baseline path/to/MicDeepGate3.dll to time a trusted previous build
+and require bit-identical final samples with the same downstream plugins.
 """
 from array import array
 import argparse
@@ -17,8 +19,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 import chain
 import voice_render as vr
+from compare_engines import dry_take
 from vsthost import Plugin
 
 N = 480
@@ -67,7 +71,7 @@ def release(p):
     p.call(1)
 
 
-def measure(samples, profile, seconds, legacy=False):
+def measure(samples, profile, seconds, *, gate_path=None):
     lib = chain.Library()
     buf = C.c_float*N
     left = buf()
@@ -82,10 +86,10 @@ def measure(samples, profile, seconds, legacy=False):
                 plugins.append((pid, mapper(lib,profile[key])))
         for pid, params in plugins:
             if pid == 'smartgate':
-                file = 'MicDeepGate.dll' if legacy else chain.SMART_DLL
+                path = gate_path or ROOT/'plugins'/chain.SMART_DLL
             else:
-                file = lib.plugins[pid]['file']
-            p = Plugin(str(ROOT/'plugins'/file), block=N)
+                path = ROOT/'plugins'/lib.plugins[pid]['file']
+            p = Plugin(str(path), block=N)
             stack.callback(release,p)
             if pid == 'smartgate':
                 for k,v in params.items():
@@ -116,7 +120,9 @@ def measure(samples, profile, seconds, legacy=False):
         if not all(map(math.isfinite,result)) or max(map(abs,result)) >= 1 or max(map(abs,result)) < 0.001:
             raise RuntimeError('Invalid, silent or clipped output')
         return dict(blocks=len(costs), meanMs=round(statistics.mean(costs),4),
+                    medianMs=round(statistics.median(costs),4),
                     filterMedianMs=round(statistics.median(gate),4), maxMs=round(max(costs),4),
+                    filterP99Ms=round(sorted(gate)[math.ceil(len(gate)*.99)-1],4),
                     p99Ms=round(sorted(costs)[math.ceil(len(costs)*.99)-1],4),
                     over10ms=sum(t>=10 for t in costs)),result
 
@@ -124,16 +130,25 @@ def measure(samples, profile, seconds, legacy=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--reference', type=Path, help='Private local .voice-reference folder')
+    parser.add_argument('--baseline', type=Path, help='Trusted previous Smart Gate DLL for exact comparison')
     parser.add_argument('--workers',type=int,default=min(6,max(1,(os.cpu_count() or 2)//2)))
     parser.add_argument('--seconds',type=int,default=30)
     args=parser.parse_args()
     if not 0<=args.workers<=min(os.cpu_count() or 1,16) or not 5<=args.seconds<=120:
         parser.error('Use 5-120 seconds and up to 16 workers')
+    if args.baseline:
+        if not args.baseline.is_file() or args.baseline.suffix.lower() != '.dll':
+            parser.error('Supply a trusted previous Smart Gate DLL')
+        args.baseline = args.baseline.resolve()
+        if args.baseline.samefile(ROOT/'plugins'/chain.SMART_DLL):
+            parser.error('The baseline must be a separate DLL')
     if args.reference:
         x=array('f',(args.reference/'input.f32').read_bytes())
         profile=chain.sanitize(json.loads((args.reference/'mix.json').read_bytes()),chain.Library())
     else:
-        x=array('f',(0.04*math.sin(i*.04)+.015*math.sin(i*.074) for i in range(96000)))
+        # Steady tones are correctly removed by DF3 after warmup. Exercise
+        # actual open/close cycles with the same voiced fixture as the A/B test.
+        x=array('f',dry_take(None))
         profile=chain.builtin_presets(chain.Library())['Podcast Deep']
     if (len(x)<N or not all(map(math.isfinite,x)) or not profile['gate']['on'] or
             not profile['denoise']['on'] or profile['denoise']['model']!='df3'):
@@ -143,16 +158,21 @@ def main():
         for q in (.54,1.31):
             vr._biquad(x,'HPQ',profile['lowcut']['freq'],q)
     print('VST timing only, excluding Windows and EQ. 10 ms per block.',flush=True)
-    if (ROOT/'plugins/MicDeepGate.dll').is_file() and chain.SMART_DLL!='MicDeepGate.dll':
-        old, _=measure(x,profile,args.seconds,legacy=True)
+    legacy = ROOT/'plugins/MicDeepGate.dll'
+    if args.baseline or (legacy.is_file() and chain.SMART_DLL != legacy.name):
+        old, previous=measure(x,profile,args.seconds,gate_path=args.baseline or legacy)
         print('Previous:',json.dumps(old),flush=True)
     base,out=measure(x,profile,args.seconds)
-    print('Baseline:',json.dumps(base),flush=True)
+    print('Current:',json.dumps(base),flush=True)
+    if args.baseline:
+        if memoryview(out).cast('B') != memoryview(previous).cast('B'):
+            raise RuntimeError('Output changed from the previous build')
+        print(f'Identical audio across builds ({len(out)} samples).',flush=True)
     if args.workers:
         with load(args.workers):
             report,loaded=measure(x,profile,args.seconds)
         print('Loaded:',args.workers,json.dumps(report),flush=True)
-        if out!=loaded:
+        if memoryview(out).cast('B') != memoryview(loaded).cast('B'):
             raise RuntimeError('Output changed under load')
         print('Identical audio under load.')
 

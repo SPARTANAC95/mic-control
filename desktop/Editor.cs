@@ -3,6 +3,7 @@ using Microsoft.Web.WebView2.Wpf;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 
 namespace MicControl;
@@ -13,14 +14,45 @@ public partial class MainWindow
 {
     private WebView2? browser;
     private TaskCompletionSource? editorReady;
-    private bool labOpen, loadingEditor;
+    private readonly EventWaitHandle? takeSignal;
+    private bool labOpen, loadingEditor, temporaryAudio;
     private string target="studio";
+    private bool checkRequested;
 
+    private void SetTemporaryAudio(bool held)
+    {
+        if(temporaryAudio==held) return;
+        temporaryAudio=held;
+        if(held) takeSignal?.Set();
+        else takeSignal?.Reset();
+    }
+
+    // An explicit tray request only opens the review panel. The user must
+    // still press Record in Studio before it starts the microphone.
+    internal void RequestVoiceCheck()
+    {
+        if(closing) return;
+        checkRequested=true;
+        if(!testMode) Reveal();
+        TryVoiceCheck();
+    }
+    private void TryVoiceCheck()
+    {
+        if(!checkRequested || closing || busy || connecting || !connected) return;
+        checkRequested=false;
+        _=OpenEditor("check");
+    }
+
+    private static void SetTab(Button button,bool selected)
+    {
+        button.Tag=selected?"on":null;
+        AutomationProperties.SetItemStatus(button,selected?"Selected":"");
+    }
     private void SelectTab(string name)
     {
-        DashboardTab.Tag=name=="overview"?"on":null;
-        StudioTab.Tag=name=="studio"?"on":null;
-        LabTab.Tag=name=="lab"?"on":null;
+        SetTab(DashboardTab,name=="overview");
+        SetTab(StudioTab,name=="studio");
+        SetTab(LabTab,name=="lab");
     }
 
     private void ShowHome()
@@ -33,20 +65,54 @@ public partial class MainWindow
 
     private void Home_Click(object sender, RoutedEventArgs e)
     {
+        RestoreFull();
         target="overview";
-        if(browser?.CoreWebView2!=null && editorReady?.Task.IsCompletedSuccessfully==true && Editor.IsVisible)
+        if(browser!=null && editorReady?.Task.IsCompletedSuccessfully==true && Editor.IsVisible)
         {
-            try { browser.CoreWebView2.PostWebMessageAsString("overview"); }
-            catch(InvalidOperationException) { DisposeEditor(); ShowHome(); }
+            try
+            {
+                if(browser.CoreWebView2 is {} web) { web.PostWebMessageAsString("overview"); return; }
+            }
+            catch(Exception ex) when(ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            { /* The renderer may have exited between the click and the post. */ }
+            DisposeEditor();
         }
-        else ShowHome();
+        ShowHome();
     }
     private void Studio_Click(object sender,RoutedEventArgs e) => _=OpenEditor("studio");
     private void Lab_Click(object sender,RoutedEventArgs e) => _=OpenEditor("lab");
+    // Only honor navigation requested by the visible editor. Follow the
+    // title bar's normal flow so a pending take or modal can veto leaving.
+    private void NavigateFromStudio(string message)
+    {
+        if(closing || wakePending || loadingEditor || !Editor.IsVisible ||
+            target is "overview" or "mini" || editorReady?.Task.IsCompletedSuccessfully!=true) return;
+        string muteKey=RegisteredMute();
+        switch(message)
+        {
+            case "nav-overview" when muteKey!="ctrl+1": Home_Click(this,new RoutedEventArgs()); break;
+            case "nav-studio" when muteKey!="ctrl+2": Studio_Click(this,new RoutedEventArgs()); break;
+            case "nav-lab" when muteKey!="ctrl+3": Lab_Click(this,new RoutedEventArgs()); break;
+            case "nav-mini" when muteKey!="ctrl+shift+m": RequestMini(); break;
+        }
+    }
     private void Settings_Click(object sender,RoutedEventArgs e) => _=OpenEditor("settings");
     private void Edit_Click(object sender,RoutedEventArgs e) => _=OpenEditor("mic");
+    private void OpenBand(string view)
+    {
+        if(!connected || busy || closing || Measuring || state.Flag("bypass")) return;
+        _=OpenEditor(view);
+    }
+    private void Band_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is Button {Tag:string view}) OpenBand(view);
+    }
     private void Compare_Click(object sender,RoutedEventArgs e) => _=OpenEditor("compare");
     private void CheckMic_Click(object sender,RoutedEventArgs e) => _=OpenEditor("check");
+    private void AutoLevel_Click(object sender,RoutedEventArgs e)
+    {
+        if(AutoLevel.IsEnabled && !busy && connected) _=OpenEditor("auto-level");
+    }
     private void Diagnostics_Click(object sender,RoutedEventArgs e) => _=OpenEditor("diagnostics");
     private void Browser_Click(object sender,RoutedEventArgs e)
     {
@@ -78,7 +144,7 @@ public partial class MainWindow
         var old=browser;
         browser=null;
         editorReady?.TrySetCanceled();
-        editorReady=null; labOpen=false;
+        editorReady=null; labOpen=false; SetTemporaryAudio(false);
         if(old==null) return;
         Editor.Children.Remove(old);
         old.Dispose();
@@ -95,6 +161,9 @@ public partial class MainWindow
     private async Task OpenEditor(string view)
     {
         if(closing) return;
+        RestoreFull();
+        CloseShortcuts();
+        CancelGainChange();
         target=view;
         Overview.Visibility=Visibility.Collapsed;
         Editor.Visibility=Visibility.Visible;
@@ -110,7 +179,9 @@ public partial class MainWindow
                 var profile = testMode ? Path.GetFullPath("output/desktop-check/webview") :
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                         "MicControl","Studio");
-                var env=await CoreWebView2Environment.CreateAsync(null,profile);
+                var testOptions=testMode ? new CoreWebView2EnvironmentOptions(
+                    "--use-fake-device-for-media-stream --disable-background-networking") : null;
+                var env=await CoreWebView2Environment.CreateAsync(null,profile,testOptions);
                 if(closing) return;
                 var host=browser=new WebView2{ DefaultBackgroundColor=System.Drawing.Color.FromArgb(16,17,19) };
                 Editor.Children.Add(host);
@@ -148,8 +219,27 @@ public partial class MainWindow
                     try {msg=e.TryGetWebMessageAsString();} catch(ArgumentException){return;}
                     switch(msg)
                     {
-                        case "ready": editorReady?.TrySetResult();break;
+                        case "ready":
+                            if(editorReady?.TrySetResult()==true) SetTemporaryAudio(false);
+                            break;
+                        case "take-open": SetTemporaryAudio(true);break;
+                        case "take-closed": SetTemporaryAudio(false);break;
+                        case "nav-overview" or "nav-studio" or "nav-lab" or "nav-mini":
+                            NavigateFromStudio(msg);
+                            break;
                         case "overview": if(target=="overview") ShowHome();break;
+                        case "mini":
+                            if(target=="mini")
+                            {
+                                target="overview";
+                                ShowHome();
+                                TryEnterMini(studioApproved:true);
+                            }
+                            break;
+                        case "overview-blocked":
+                        case "mini-blocked":
+                            if(msg==target+"-blocked") target=labOpen?"lab":"studio";
+                            break;
                         case "studio":
                         case "lab": labOpen=msg=="lab"; if(Editor.Visibility==Visibility.Visible) SelectTab(msg);break;
                     }
@@ -161,7 +251,7 @@ public partial class MainWindow
             if(!closing && browser!=null && target!="overview")
             {
                 browser.CoreWebView2.PostWebMessageAsString(target);
-                browser.Focus();
+                if(!testMode) browser.Focus();
             }
         }
         catch(Exception ex)

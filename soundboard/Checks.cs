@@ -45,10 +45,90 @@ static class Checks
             Assert(b.All(x => float.IsFinite(x) && Math.Abs(x) <= .951), "Extreme FX must remain finite and limited");
             fx.Settings = new Fx(volume: 0);
             fx.Read(b, 0, b.Length);
-            Assert(b.Skip(24000).All(x => Math.Abs(x) < .0001), "Live volume zero must mute");
+            Assert(b.All(x => x == 0), "Live volume zero must mute immediately");
+            CheckBuffers(samples, dryClip);
+            CheckRecordingCheckpoint();
+            CheckScopedStops();
             Console.WriteLine("PASS: dry sample identity, effect tails, trim, looping, live loop off, pitch frequency, extreme FX, live mute"); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+    }
+    static void CheckBuffers(float[] samples, Clip clip)
+    {
+        var signal = new float[96000];
+        signal[1000] = .5f;
+        var result = new float[signal.Length];
+        var src = new ClipSource(signal, clip with { end = 2 });
+        var echo = new Effects(src, new Fx(volume: 1, echo: 1));
+        echo.Read(result, 0, result.Length);
+        float repeat = .5f;
+        for (int i = 1000; i < result.Length; i += 12000)
+        {
+            Assert(Math.Abs(result[i] - repeat) < 1e-6f, "Echo timing and decay across ring wraps");
+            if (i != 1000) repeat *= .38f;  // the first repeat plays at full echo level
+        }
+        var room = new Effects(new ClipSource(signal, clip with { end = 2 }), new Fx(volume: 1, reverb: 1));
+        room.Read(result, 0, result.Length);
+        foreach (int delay in new[] { 1487, 2137, 3163, 4079 })
+            Assert(result[1000 + delay] == .125f, "Room reflection at the correct delay");
+
+        // A fast toggle between callbacks must clear buffered speech as well.
+        var setting = new Fx(volume: 1, echo: 1, reverb: 1);
+        var isolated = new Effects(new ClipSource(signal, clip), setting);
+        isolated.Read(result, 0, 1800);
+        isolated.Settings = setting with { volume = 0 };
+        isolated.Settings = setting;
+        isolated.Read(result, 1800, 44000);
+        Assert(result.Skip(1800).Take(44000).All(x => x == 0), "Muted delay history must not return");
+
+        var dry = new Fx(volume: 1);
+        var source = new ClipSource(samples, clip with { loop = true });
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var neutral = new Effects(source, dry);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert(bytes < 4096, "Dry playback allocated an effects buffer");
+        neutral.Read(result, 0, 256);
+        start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 512; i++) neutral.Read(result, 0, 256);
+        long callbacks = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert(callbacks == 0, "Steady dry callbacks allocated managed memory");
+        Console.WriteLine($"PASS: ring timing, immediate mute, dry FX construction {bytes} B, 512 reads {callbacks} B");
+    }
+
+    static void CheckScopedStops()
+    {
+        foreach (var (preview, monitor) in new[] { (true, false), (false, false), (true, true) })
+        {
+            Assert(Engine.MatchesStop("", preview, monitor), "Stop all must reach every output");
+            Assert(Engine.MatchesStop("preview", preview, monitor) == (preview && !monitor),
+                "Stop preview must leave chat and its headphone copy alone");
+            Assert(Engine.MatchesStop("chat", preview, monitor) == (!preview || monitor),
+                "Stop sending must also end its headphone copy without interrupting a preview");
+        }
+        using var engine = new Engine();
+        using var stale = System.Text.Json.JsonDocument.Parse("""{"op":"play","id":"test","preview":false,"expectedRoute":"old"}""");
+        try
+        {
+            engine.Command(stale.RootElement);
+            throw new Exception("A stale chat output was accepted");
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("Chat output changed")) { }
+        Console.WriteLine("PASS: separate preview, chat and monitor stops, stale destination rejection");
+    }
+
+    static void CheckRecordingCheckpoint()
+    {
+        using var memory = new MemoryStream();
+        using var file = new WaveFileWriter(memory, WaveFormat.CreateIeeeFloatWaveFormat(48000, 2));
+        var second = new byte[48000 * 8];
+        for (int i = 1; i <= 2; i++)
+        {
+            file.Write(second, 0, second.Length);
+            file.Flush();
+            using var snapshot = new WaveFileReader(new MemoryStream(memory.ToArray()));
+            Assert(snapshot.Length == i * second.Length, "An interrupted WAV must retain the last checkpoint");
+        }
+        Console.WriteLine("PASS: incomplete WAV remains readable after each checkpoint");
     }
     static int Crossings(float[] b) => Enumerable.Range(24001, b.Length - 24001).Count(i => b[i - 1] < 0 && b[i] >= 0);
     // Synthetic signal through the installed AudioRelay endpoints only. Never captures a real mic.

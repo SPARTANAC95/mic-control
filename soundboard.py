@@ -18,6 +18,7 @@ from array import array
 
 MAX_UPLOAD = 25 * 1024 * 1024
 MAX_CLIPS = 100
+COMMAND_TIMEOUT = 15
 EXTENSIONS = {'.wav', '.mp3', '.m4a', '.aac', '.flac', '.aiff', '.aif', '.wma'}
 DEFAULT_FX = dict(volume=.7, pitch=0, robot=0, echo=0, reverb=0, drive=0, telephone=False)
 
@@ -142,10 +143,12 @@ class Soundboard:
         self.root = Path(data_dir) / 'soundboard-data'
         self.root.mkdir(parents=True, exist_ok=True)
         self.meta = self.root / 'library.json'
+        self.pending = self.root / 'pending-capture.json'
         self.exe = Path(app_dir) / 'soundboard' / 'bin' / 'MicSoundboard.exe'
         self.lock = threading.RLock()
         self.sequence = 0
         self.proc = None
+        self.commands = None
         self.responses = queue.Queue()
         self.clips = []
         self.hotkeys = False
@@ -154,6 +157,9 @@ class Soundboard:
         self.record_id = None
         self.capture_output = None
         self.route_input = None
+        self.route_id = uuid.uuid4().hex  # Changes even on reconnect to the same endpoint.
+        self.disconnecting = False
+        self.chat_active = False
         self.mic_fx_id = None  # Only live while the native microphone route is active.
         self.devices = dict(inputs=[], outputs=[])
         self.devices_at = 0
@@ -163,6 +169,37 @@ class Soundboard:
         self.wave_lock = threading.Lock()
         self.wave_cache = OrderedDict()
         self.load()
+        self.recover_capture()
+
+    def recover_capture(self):
+        """Recover the Save/Discard choice only. Never reopen an audio device."""
+        try:
+            with self.pending.open('rb') as file:
+                marker = file.read(129)
+            if len(marker) > 128:
+                return
+            ident = json.loads(marker)
+            if not isinstance(ident, str) or uuid.UUID(ident).hex != ident:
+                return
+            path = self.root / (ident + '.wav')
+            if not path.is_file() or path.is_symlink():
+                return
+            if any(c['id'] == ident or c['file'].lower() == path.name for c in self.clips):
+                return  # The library commit survived but clearing the marker did not.
+            self.record_id = ident
+            self.notice = ((self.notice or '') + ' A recording is waiting. Save or discard it to continue.').strip()
+        except (OSError, ValueError, RecursionError):
+            pass
+
+    def clear_capture(self, *, committed=False):
+        try:
+            self.pending.unlink(missing_ok=True)
+        except OSError:
+            if not committed:
+                raise  # A failed discard must keep the Save/Discard choice available.
+            # A committed clip is authoritative. Recovery also checks the library.
+            self.notice = 'Your clip was saved. Its recording marker could not be removed.'
+        self.record_id = self.capture_output = None
 
     def parse(self, data):
         """(clips, hotkeys, listen, listen output) from library metadata, or an exception when it isn't valid."""
@@ -199,7 +236,12 @@ class Soundboard:
             try:
                 content = path.read_bytes()
                 self.clips, self.hotkeys, self.listen, self.listen_output = self.parse(json.loads(content.decode('utf-8-sig')))
-            except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                # A locked library is not corrupt. A later open can retry it.
+                raise ValueError('Could not read the Soundboard library. Retry after the file is available.') from exc
+            except (ValueError, KeyError, TypeError, RecursionError) as exc:
                 if path == self.meta:
                     broken = self.meta.with_name(f"library.broken-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.json")
                     try:
@@ -275,16 +317,52 @@ class Soundboard:
             self.wave_cache.move_to_end(key)
             return dict(id=ident, **self.wave_cache[key])
 
+    def reap(self):
+        """Drop stale route flags only after a confirmed child exit."""
+        if self.proc and self.proc.poll() is not None:
+            self.close()
+
+    def disconnect_unsafe(self):
+        """The caller owns the board lock and has rechecked the active input."""
+        self.reap()
+        if not self.route_input:
+            return
+        try:
+            result = self.call('route', on=False)
+            if not isinstance(result, dict) or result.get('mic') is not False or result.get('route') is not False:
+                raise ValueError('The microphone stop was not confirmed.')
+        except (ValueError, OSError):
+            # Do not leave an unconfirmed, potentially unmuted source live.
+            self.close(force=True)
+        self.route_id = uuid.uuid4().hex
+        self.route_input = self.mic_fx_id = None
+        self.chat_active = False
+        self.notice = 'Chat disconnected because the microphone changed or lost processing. Check Settings before reconnecting.'
+
     def start(self):
-        if self.proc and self.proc.poll() is None:
+        self.reap()
+        if self.proc:
             return
         if not self.exe.exists():
             raise ValueError('Soundboard helper is missing. Build soundboard/Soundboard.csproj first.')
         self.mic_fx_id = None
         self.route_input = None
+        self.chat_active = False
         self.responses = queue.Queue()
+        self.commands = queue.Queue()
         self.proc = subprocess.Popen([str(self.exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding='utf-8', bufsize=1, creationflags=0x08000000)
+        def write(proc, commands, replies):
+            # A wedged helper may stop draining a full pipe. Include the write in
+            # the same deadline as the reply, including for a large library.
+            try:
+                with proc.stdin as pipe:
+                    for command in iter(commands.get, None):
+                        pipe.write(command)
+                        pipe.flush()
+            except (OSError, ValueError):
+                replies.put({'error': 'Soundboard command was interrupted.'})
+
         def read(proc, replies):
             try:
                 for line in proc.stdout:
@@ -292,8 +370,12 @@ class Soundboard:
                         replies.put(json.loads(line))
                     except ValueError:
                         pass
+            except (OSError, ValueError):
+                pass
             finally:
                 replies.put({'error': 'Soundboard audio engine stopped. Try again.'})
+        threading.Thread(target=write, args=(self.proc, self.commands, self.responses), daemon=True,
+                         name='soundboard-commands').start()
         threading.Thread(target=read, args=(self.proc, self.responses), daemon=True).start()
         self.call('configure', clips=self.native_clips(), hotkeys=self.hotkeys,
                   listen=self.listen, listenOutput=self.listen_output, started=True)
@@ -303,16 +385,17 @@ class Soundboard:
             self.start()
         request = uuid.uuid4().hex
         try:
-            self.proc.stdin.write(json.dumps(dict(request=request, op=op, **data)) + '\n')
-            self.proc.stdin.flush()
-            reply = self.responses.get(timeout=15)
-            if reply.get('request') != request:
+            self.commands.put(json.dumps(dict(request=request, op=op, **data)) + '\n')
+            reply = self.responses.get(timeout=COMMAND_TIMEOUT)
+            if not isinstance(reply, dict):
+                raise OSError('Invalid Soundboard response.')
+            if reply.get('request') != request or not ('result' in reply or 'error' in reply):
                 raise OSError(reply.get('error', 'Soundboard response was interrupted.'))
             if 'error' in reply:
                 raise ValueError(reply['error'])
             return reply['result']
         except (BrokenPipeError, OSError, queue.Empty) as exc:
-            self.close()
+            self.close(force=True)
             raise ValueError('Soundboard engine disconnected or timed out. Retry the action.') from exc
 
     def native_clips(self):
@@ -334,7 +417,10 @@ class Soundboard:
             if not status.get('route') or not status.get('mic'):
                 self.mic_fx_id = None
                 self.route_input = None
-            status = dict(status, routeInput=self.route_input,
+            if self.chat_active and not status.get('route'):
+                self.route_id = uuid.uuid4().hex
+            self.chat_active = bool(status.get('route'))
+            status = dict(status, routeInput=self.route_input, routeId=self.route_id, captureId=self.record_id,
                           captureOutput=self.capture_output if self.record_id else None)
             if refresh or time.monotonic() - self.devices_at > 15:
                 devices = self.call('devices')
@@ -522,6 +608,8 @@ class Soundboard:
             elif action == 'route':
                 if not isinstance(data.get('on'), bool) or not isinstance(data.get('mic', False), bool):
                     raise ValueError('Choose whether to enable chat output and the microphone.')
+                if data['on'] and 'expectedRouteId' in data and data['expectedRouteId'] != self.route_id:
+                    raise ValueError('Chat output changed in another window. Check the cable and try again.')
                 output = str(data.get('output', ''))
                 input_id = str(data.get('input', ''))
                 if data.get('on') is True:
@@ -535,6 +623,8 @@ class Soundboard:
                     if data.get('mic') and (not source or any(s in source['name'].lower() for s in ('cable', 'virtual', 'voicemeeter'))):
                         raise ValueError('Choose a physical microphone to avoid a feedback loop.')
                 self.call('route', on=data['on'], output=output, input=input_id, mic=data.get('mic') is True)
+                self.route_id = uuid.uuid4().hex
+                self.chat_active = data['on']
                 self.route_input = input_id if data['on'] and data.get('mic') else None
                 self.mic_fx_id = None
             elif action == 'micfx':
@@ -553,46 +643,79 @@ class Soundboard:
                     # Never accept detached effects while showing the switch as off.
                     self.call('micfx', fx=effects({'volume': 1}))
                 self.mic_fx_id = ident
-            elif action in ('play', 'stop'):
-                if action == 'play' and not isinstance(data.get('preview', False), bool):
+            elif action == 'stop':
+                ident = data.get('id', '')
+                if not isinstance(ident, str):
+                    raise ValueError('Choose a clip to stop.')
+                if 'target' in data:
+                    if not ident or data['target'] not in ('preview', 'chat'):
+                        raise ValueError('Choose a clip and stop its preview or chat output.')
+                    self.call('stop', id=ident, target=data['target'])
+                else:
+                    # Escape, global stops and previous windows stop both paths.
+                    self.call('stop', id=ident)
+            elif action == 'play':
+                if not isinstance(data.get('preview', False), bool):
                     raise ValueError('Choose whether to preview or send this clip.')
+                if not data.get('preview') and 'expectedRouteId' in data and data['expectedRouteId'] != self.route_id:
+                    raise ValueError('Chat reconnected. Check the selected cable before sending again.')
+                expected = data.get('expectedRoute', '')
+                if not isinstance(expected, str) or ('expectedRoute' in data and not expected):
+                    raise ValueError('Choose the chat output before sending.')
                 self.call(action, id=str(data.get('id', '')), preview=data.get('preview') is True,
-                          output=str(data.get('output', 'default')))
+                          output=str(data.get('output', 'default')), expectedRoute=expected)
             elif action == 'record-start':
                 if self.record_id:
                     raise ValueError('Save the current recording first.')
                 self.check_capacity()
                 ident = uuid.uuid4().hex
-                self.call('record-start', output=str(data.get('output', 'default')), path=str(self.root / (ident + '.wav')))
+                path = self.root / (ident + '.wav')
+                self.write_atomic(self.pending, json.dumps(ident).encode('ascii'))
                 self.record_id = ident
-                self.capture_output = str(data.get('output', 'default'))
-            elif action == 'record-stop':
+                try:
+                    output = str(data.get('output', 'default'))
+                    self.call('record-start', output=output, path=str(path))
+                    self.capture_output = output
+                except Exception:
+                    if not path.is_file():
+                        self.clear_capture()
+                    raise
+            elif action in ('record-stop', 'record-discard'):
                 if not self.record_id:
                     raise ValueError('No recording is waiting to be saved.')
+                if 'expectedCaptureId' in data and data['expectedCaptureId'] != self.record_id:
+                    raise ValueError('The recording changed in another window. Check the current capture.')
                 self.call('record-stop')
+                if action == 'record-discard':
+                    self.clear_capture()  # Keep the original file for recovery.
+                    return self.snapshot()
                 ident = self.record_id
                 try:
                     if not any(c['id'] == ident for c in self.clips):
                         self.finish_file(ident, self.root / (ident + '.wav'), 'Capture ' + time.strftime('%H-%M-%S'))
                 finally:
                     if any(c['id'] == ident for c in self.clips):
-                        self.record_id = None
+                        self.clear_capture(committed=True)
                 return self.snapshot()
-            elif action == 'record-discard':
-                self.call('record-stop')
-                self.record_id = None  # Keep the original file for recovery.
             else:
                 raise ValueError('Unknown soundboard action.')
             return self.snapshot()
 
-    def close(self):
+    def close(self, *, force=False):
         with self.lock:
             if self.proc:
+                if self.commands is not None:
+                    self.commands.put(None)
+                if force and self.proc.poll() is None:
+                    self.proc.kill()
                 try:
-                    self.proc.stdin.close()
                     self.proc.wait(timeout=3)
-                except (OSError, subprocess.TimeoutExpired):
+                except subprocess.TimeoutExpired:
                     self.proc.kill()
                     self.proc.wait(timeout=3)
                 self.proc.stdout.close()
                 self.proc = None
+                self.commands = None
+            self.route_input = self.mic_fx_id = self.capture_output = None
+            self.route_id = uuid.uuid4().hex
+            self.chat_active = False

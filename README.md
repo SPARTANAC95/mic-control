@@ -1,6 +1,6 @@
 # Mic Control
 
-Windows microphone processing with a native **Overview**, **Studio** editor and **Voice Lab**. The controls below show an example using a simulated microphone, not a saved user profile.
+Windows microphone processing with a native **Overview**, **Studio** editor and **Voice Lab**. This example uses a simulated microphone.
 
 ![Native Mic Control Overview using synthetic data](docs/Studio.png)
 
@@ -35,20 +35,35 @@ Use `setup.bat -Full` to also request FFmpeg via WinGet for player imports. `-Co
 
 Open **MicControl.exe** in the project folder. Keep it next to `server.py`. The dashboard is a native .NET 9 WPF window. It starts or reuses the local Python controller. Opening the window keeps the selected microphone and saved preset. The optional virtual cable starts only on request.
 
-- **Overview** shows your Windows microphone, voice settings and the configured EQ curve at 48 kHz. Hover over the curve to see the calculated gain at a frequency. The curve excludes the preamp and dynamic effects.
+- **Overview** shows your Windows microphone, voice settings and EQ. Hover over a point to match its label to the control below, or tab through the voice settings. Select a band or value to edit it in Studio. The curve excludes the preamp and dynamic effects.
+- Click or right-click **Mic Control** at the top left for the tray menu. In Mini, use the waveform icon. Both open the same Windows menu as the notification area icon. Press **Esc** to dismiss it.
+- To check a missed right-click, press **F1** in Overview and select **Check tray**. During the 20-second countdown, right-click Mic Control beside the clock or under **Show hidden icons**. Press **Esc** to close the menu. The result only counts clicks on that icon. It measures the time between the tray receiving your click and Windows confirming the menu is ready. If a quit prompt comes forward instead, close it and try again.
+- **Mini** puts mute, monitoring and gain in a small movable window. Open it from the tray, the title bar or **Ctrl + Shift + M**. The pin keeps Mini above other windows until you unpin it or return to Overview. Finish a recording or an unsaved edit before switching views.
+- Press **Ctrl + G** to type gain in dB. You can enter hundredths, such as `+4.25`. **Ctrl + ↑ / ↓** changes gain by 0.5 dB. Overview saves a completed adjustment and offers Undo. In Studio, review your edits and choose **Apply** to keep them.
+- **Ctrl + 1**, **Ctrl + 2** and **Ctrl + 3** open Overview, Studio and Voice Lab. Press **F1** for keyboard help. A registered global mute shortcut takes priority over a matching local shortcut.
 - For direct use, select the same input in Discord and games that you see under **Microphone**, for example **Analogue 1 + 2 (Focusrite USB Audio)**. **Connect mic** restores the saved effects through Equalizer APO. **Monitor mic** lets you listen to the Windows input. **Edit voice** opens the microphone editor.
 - **Studio** → **Settings** → **Virtual cable** contains the optional Rust Live virtual cable, its Standard and Adaptive profiles, and diagnostics. While the cable is active, Overview shows its signal, estimated delay, audio thread CPU and session counters. **Mute cable** affects only this feed. **Stop cable** ends it. To restore direct processing, choose **Connect mic** and use the physical input in your apps.
-- **Check mic** opens Voice check. Press **Record 6 seconds** to capture the selected Windows input. Inspect peak, full-scale samples, duration and the waveform, then play **Local mic** or **Voice chat**. The second version simulates Opus compression. Only a recording from the listener can confirm what Discord delivered.
-- **Compare A/B** opens the enrolled recording with matched levels. Choose headphones and press Play. Use **A** for your saved sound and **B** for the current direct mix at the same point in the take. Opening the comparison keeps the mic closed. If output names are hidden, use **Choose headphones**. In browsers without an output picker, **Allow brief mic access** reveals the device names and immediately releases the mic without recording.
+- **Voice check** opens a six-second test. Press **Record 6 seconds** to capture the selected Windows input. Inspect peak, full-scale samples, duration and the waveform, then play **Local mic** or **Voice chat**. The second version simulates Opus compression. Only a recording from the listener can confirm what Discord delivered.
+- **Saved A/B** opens your saved reference recording with matched levels. Choose headphones and press Play. Use **A** for your saved sound and **B** for the current direct mix at the same point in the take. Opening the comparison keeps the mic closed. If output names are hidden, use **Choose headphones**. In browsers without an output picker, **Allow brief mic access** reveals the device names and immediately releases the mic without recording.
 - **Signal health** opens automatically with **Monitor mic**. It shows Windows input peak, clipped frames, gaps and recovered connections. Levels are measured before headphone volume. Effects and monitor delays are separate estimates. A dash indicates missing or stale data. The controller checks the selected device and Windows Audio after interruptions and respects an intentional disconnect.
 - **Studio** loads the full editor on demand using the Windows WebView2 runtime. **Voice Lab** opens the comparison tools inside that editor. Browser-specific favorites and tabs may differ. Presets and audio settings are shared. Use **Mic-Control-Browser.bat** for the standalone browser fallback.
 - Closing the window keeps the tray running when available. **Quit** stops Rust Live and monitoring. Equalizer APO keeps any connected, applied Windows processing. Choose **Disconnect and quit** from the tray to remove that too.
 
-Build with `.\desktop\build.ps1 -Check` using the .NET 9 SDK. Add `-Offline` if the WebView2 NuGet package is cached. The Windows x64 app host targets .NET 9 and can use the .NET 10 Desktop runtime if 9 is missing. It still needs Python and the adjacent project files. The embedded editor needs the WebView2 runtime. Run `python tools/desktop_smoke.py` to check the published executable against the isolated synthetic service. Use `python tools/desktop_smoke.py MicControl.exe --measure-idle` for a longer idle sample. Keep port 47827 free for this test.
+Build with `.\desktop\build.ps1 -Check` using the .NET 9 SDK. Add `-Offline` if the WebView2 NuGet package is cached. The Windows x64 app host targets .NET 9 and can use the .NET 10 Desktop runtime if 9 is missing. It still needs Python and the adjacent project files. The embedded editor needs the WebView2 runtime.
+
+Run `python tools/desktop_smoke.py` against the isolated synthetic service on port 47828. Use `python tools/desktop_smoke.py MicControl.exe --measure-idle` for a longer idle sample or replace `--measure-idle` with `--measure-plot` to measure EQ drawing and allocations.
 
 ## Studio
 
-Open **Home** to see your microphone EQ and active effects. Star a voice preset to pin it to Favorites. Selecting a preset opens it in the microphone editor and uses the current preview mode. **Apply** saves the sound. **Revert** returns to the saved settings.
+Open **Home** to see microphone status, EQ, gain and active effects. Star a voice preset to pin it to Favorites. Select the **Compare** icon on a row to check the EQ curves, gain, gate and dynamics without changing your sound. Press **/** to search, **↓** to focus a result and **→** to compare. Use the arrow buttons to browse the comparison. Selecting a preset name previews it or loads a draft in Protected mode. **Apply** saves the sound. **Revert** returns to the saved settings.
+
+- **Ctrl + K** finds controls by name or everyday terms such as “too quiet”. **Ctrl + P** puts presets first. Arrow keys move through matches and Enter opens the result.
+- Drag the input dial up or down, or focus it and use the arrow keys. Hold **Shift** for 0.1 dB steps. Press **Esc** during a drag to cancel it. Click the center number to enter hundredths of a dB. The bright arc starts at zero. Select the amber value below the dial to restore just the saved gain and keep your other edits. The guitar dial works the same way.
+- While **A/B original** is active, a wheel or EQ drag leaves the original signal alone until you release a changed value. **Esc**, losing focus or dragging back to the starting point keeps the original signal. In normal preview mode changes are audible as you drag.
+- In Overview or Mini, hold **Shift** with the gain buttons to adjust by 0.1 dB. Use **Ctrl + Shift + ↑ / ↓** for the same fine step. Numeric fields in Studio accept dB, Hz or kHz as appropriate.
+- **Review** shows differences from the saved sound. Restore individual controls or use **Ctrl + Z** to undo a gesture. If another window changes the mix or selected microphone, Studio pauses automatic previews. Check the input and choose **Use latest** or **Preview mine**. Protected mode calls this **Use my draft**.
+- Select the delay readout for processing time by effect. Parallel voice and guitar paths use the longer time. These estimates exclude audio hardware, headphone transmission and network delay.
+- Open **Help** for the input to select in a call. Press **/** to search by symptom. Follow a link to the relevant controls, or use **F1** to open the keyboard reference.
 
 Tabs share one audio session. Closing a tab leaves the sound and pending edits in place. Use **Alt + Left/Right** for navigation, **Ctrl + K** or **Ctrl + P** to find tools and presets, and **F9** to hide the sidebar in a wide window. Tabs and favorites are stored in the local window profile.
 
@@ -61,11 +76,11 @@ even while this window is closed.
   de-esser, compressor and a true-peak limiter
 - Effects rack: reverbs (Valhalla Supermassive, Dragonfly), voice FX (Graillon), drive (TSE 808)
 - Guitar on Input 2 with its own chain, mute and presets
-- **Auto level**: talk for a few seconds and it sets the Mic boost and noise gate for your voice and room
+- **Auto level** offers a measured gain and gate adjustment for review
 - Presets that are measured to be equally loud, live preview with Apply / Revert, undo and redo,
   A/B against the untouched mic
-- Low-latency "hear yourself" monitor (native WASAPI, ~17-30 ms)
-- Tray icon: minimize or close the window and it keeps running; mute and monitor from the tray
+- A local WASAPI monitor with a live delay estimate, automatic recovery and dropout reporting
+- A tray menu with mute, monitor, presets, Mini and quick access to Voice check
 - **Mute from anywhere**: a global shortcut (you pick it) mutes the mic in any app or game, with a small
   on-screen label so you know it worked
 - Crash guard: a plugin that crashes Windows audio gets switched off automatically
@@ -77,7 +92,7 @@ even while this window is closed.
 
 Open **Microphone → Voice Lab** or search for it with **Ctrl+K**. Use headphones and mute yourself in any call first. The panel opens without recording.
 
-1. Click **Record 20 seconds**. Leave three seconds for room sound. Speak at your usual distance, add a quiet sentence, then finish with one louder phrase. **Finish early** becomes available after six seconds. You can also use **Open audio file** with an existing dry recording. Uncheck the room tone option for a speech-only clip.
+1. Choose the original reading or **English**. Click **Record 20 seconds**. The prompts follow the recording clock through three seconds of room sound, seven seconds of normal speech, six quieter seconds and four louder seconds. You can also use your own words. **Finish early** becomes available after six seconds. You can also use **Open audio file** with an existing dry recording. Uncheck the room tone option for a speech-only clip.
 2. Click **Play** and switch between the original, your current settings, Studio Classic, a chosen preset and the mono 32 kbps Opus simulation. Playback starts after room tone. Scrub back to hear the room. **Match levels** measures the same words on each track and limits playback gain for headroom. **Blind test** shuffles two selected versions. Press A or B and then reveal the names.
 3. Read the measured level, room noise and warnings. Tick changes individually. **Listen to suggestions** renders a separate version. **Save preset** keeps the checked settings under a new name without changing the active sound. **Preview on live mic** sends the checked changes to the microphone. Use **Apply** to keep them.
 4. If you have a personal voice reference, choose **Open saved take**. **Saved sound** plays the previous render. On the Windows mic, use **Compare A/B** for a direct preview including Smart Gate. Select **Standard** or **Adaptive** for the optional Rust Live mix. With Smart gate enabled and Equalizer APO disconnected, Voice Lab selects Rust Live for previews even while the engine is stopped. The saved take opens without starting the mic or changing any settings.
@@ -216,14 +231,13 @@ The measurement and recommendation can differ from your applied gain. Click Prev
 The built-in presets (Podcast Deep, Broadcast Clear, Radio Host, Gaming Chat, Meeting, Natural) are tuned
 for a voice at that level and measured, through Equalizer APO's own engine, to come out at the same
 loudness (-17 LUFS within 0.2 LU on speech with a quiet and a shouted passage; `python tools/balance.py`).
-Switching presets changes the sound, not the volume. They keep your Mic boost and gate threshold;
-your own saved sounds restore everything.
+The built-in presets normally keep your input gain and gate threshold. A saved preset or a fixed-level comparison preset can include different levels. Use Compare to see the actual values before previewing. Live mute and Guitar input switches stay as set.
 
 ## Tips
 
 - Leave the Windows recording level at 100% and turn off "automatically adjust microphone" in Discord.
 - Distance to the mic changes everything: a dynamic mic at 30 cm sounds thin, at 5-10 cm full and deep.
-- **Settings → Monitor** selects your headphones and listening volume. Disable Direct Monitor on the interface if you hear an extra dry copy.
+- **Settings → Headphones** selects the playback device and listening volume. Disable Direct Monitor on the interface if you hear an extra dry copy.
   - **Preview mix** runs your Rust profile locally when Windows processing is disconnected and Rust Live is off. Only the selected headphones receive the mix. The physical mic remains raw. Stop the preview before starting Rust Live.
   - **Monitor cable** listens to the actual CABLE Output recording endpoint during Rust Live, before Discord processing. Other audio sent to the cable is included. Stopping Rust Live stops this monitor.
   - Both Rust monitoring options require explicit 48 kHz headphones and stop on a route change. They never fall back to speakers or the raw mic.
@@ -231,13 +245,12 @@ your own saved sounds restore everything.
 - **Meter** starts/stops the live input meter and EQ spectrum. **Test** records five seconds, plays them
   back on the selected output and reports the level. With a specific output selected, the test
   stops if the browser cannot identify that output. Choose **Follow Windows default** to follow
-  the system output. Test and Auto level release the microphone unless Meter was already on.
+  the system output. Known cable and loopback outputs are blocked for monitoring and test playback. Pick explicit headphones for a fixed route. If a browser hides the device names, it may follow a recognized Windows default or ask you to choose a verifiable output. Test and Auto level release the microphone unless Meter was already on.
 - Edits are live previews. **Apply** (Ctrl+S) saves them; **Revert** restores your last applied sound.
   **Ctrl+Z / Ctrl+Y** undo and redo an edit, **Ctrl+M** mutes, **Ctrl+B** is A/B. Double-click resets a control.
 - **Settings → Mute from anywhere** sets a shortcut that works in every app (needs the tray icon).
-  **Settings → Backup** saves your sound and presets to a file and restores them, also on another PC.
-- Use **Update** to replace a saved sound, or **Rename** to give it a new name. After **Delete**,
-  the message offers **Undo** for five seconds. Saving a new preset requires an unused name.
+- **Settings → Backup** saves the applied sound and presets to a file. When restoring, review the mix, new presets and matching names separately. Imported presets save immediately. Existing names are protected by default. Choose **Replace** only if you want to overwrite those presets. **Revert** affects the previewed mix only.
+- Use **Update** to replace a saved sound or **Rename** to give it a new name. The confirmation after **Update** or **Delete** offers **Undo**. A newly saved preset needs an unused name.
   In a narrow window, open **Presets** at the top of Mic or Guitar to see your sounds.
 - **Settings → Microphone → Disconnect** is the off-switch: it takes Mic Control out of Equalizer APO's
   config (your own lines stay), so every app gets the untouched mic until you click **Reconnect**.
@@ -246,20 +259,27 @@ your own saved sounds restore everything.
 
 - Starting the app writes nothing to Equalizer APO's folder when nothing changed, so opening it (or it
   starting with Windows) never interrupts your sound.
-- `settings.json` is flushed to disk on every save. A successful save also refreshes
-  `settings.backup.json` for recovery if the primary file is damaged. `backups/` retains daily copies
-  for two weeks (**Settings → Backup → Daily copies**; Restore takes those files too). The soundboard's
-  library recovers the same way, and the Sound Modes Player finds its clips again from their folders.
+- Changed settings are flushed to disk before replacing `settings.json`. A failed backup is retried automatically.
+  If the primary file is damaged, Mic Control checks `settings.backup.json` and then the last intact daily copy.
+  **Settings → Backup → Daily copies** opens two weeks of copies you can also restore manually.
+  Automatic recovery starts with both mixer channels muted, even when the backup was saved unmuted.
+  Review the recovered mix before unmuting. If several inputs match, choose one in Settings.
+  Windows processing must be connected for software mute to apply. Mute yourself in your call before
+  switching inputs. The previous input loses its Mic Control mute when processing moves to a different mic.
+- If two windows edit the same mix, Studio checks which preview is active before Apply. Review the
+  conflict before retrying. Mute and the guitar switches keep their current positions.
 - A mic that comes back under a new Windows id (driver reinstall, another USB port) is followed by name.
 - Only one engine runs at a time; a second start just brings the window back. If the engine can't start
   (for example its port is taken), it says so in a message box and in `mic-control.log`.
 - The start-with-Windows entry repairs itself when the app folder moved or Python was updated.
+- Right-clicking the tray icon opens a native Windows menu using the latest available state. The menu runs separately from status updates and shortcut handling. If its window stops responding, the controller can restart the tray process while keeping the audio engine running. Closing Studio with temporary takes or quitting from the tray with a take in the desktop editor asks before discarding it.
 - A tray icon that can't run (missing .NET Desktop Runtime) is tried five times, then left alone and
   reported in the window, instead of putting up a dialog every minute.
 - Timers that pace retries use the monotonic clock: changing the PC's clock can't stall anything.
 - Updating the app while it runs is safe: the engine waits until its files have been unchanged for 5 seconds,
   then starts the new code in a throwaway process on a copy of your settings (`server.py --selfcheck`).
-  Only code that comes up takes over; otherwise the running version keeps going and the window says why.
+  If the check fails, the running version keeps going and the window says why. Automatic updates wait
+  for unsaved edits, recordings, active chat routes, Player work and live previews to finish.
 
 ## Sound modes
 
@@ -301,7 +321,7 @@ Drag across the loudness graph or use `I` and `O` to mark a passage. Press `R` t
 
 Use **Rename** to label a clip without changing its source. You can cancel an import or retry
 a failed load. When two players are open, live processing resumes after the last one stops.
-Existing audio stays in place until its replacement finishes rendering. If the source has moved, a recipe update can use the original FLAC saved with the clip. The player checks its format, duration, decode status and frame count first.
+Existing audio stays in place until its replacement finishes rendering. Updates use the saved original FLAC even if the source file has been replaced. The player checks format, duration, decode status and frame count. New imports also keep a checksum of the decoded cut for recovery if the original FLAC goes missing. Older clips without a checksum can only verify the timing and decode in that case. A stalled render times out so the next clip can run.
 
 Clips are cut with ffmpeg (downmixed to stereo, Dolby's own night mode off) and rendered in a child process
 through the same plugin DLLs and settings Equalizer APO uses; they're kept in `player/` (not in git).
@@ -342,6 +362,9 @@ the output where you hear people. **Stop & save clip** adds the recording to the
 Capture includes everything playing on that output; it does not separate individual voices.
 Recording stops at two minutes; press **Stop & save clip** to keep it. A silent output may
 produce no usable samples. Original imported and captured files stay in `soundboard-data/`.
+If the app closes before you save, reopen Soundboard to save or discard the pending file.
+The helper updates the WAV header once a second so an interrupted recording can retain a playable portion.
+Restarting never resumes recording. An interrupted file may still be incomplete or unreadable.
 
 - Select **Edit** on a pad to rename, trim, enable **Loop**, or assign Ctrl+Alt+1–9.
 - **Preview** plays on your listening device. **Send** plays into the configured voice-chat output.
@@ -353,8 +376,9 @@ produce no usable samples. Original imported and captured files stay in `soundbo
 - Enable **Global hotkeys** for shortcuts outside the window. Mic Control must remain running
   (the tray is fine). Voice-chat output must be enabled for hotkeys to send clips.
 
-For voice chat, choose a virtual playback endpoint and your physical microphone, then enable output.
+For voice chat, choose a virtual playback endpoint. A fresh connection defaults to **Connect clips only**. To send voice too, select **Include my microphone** and **Connect mic + clips**. Only the processed input chosen in Settings is available. Disconnect the route before changing that input. If Mic Control detects a lost processing connection, it tries to disconnect the outgoing mic. Mute in your call if you need immediate silence. Muting the mic leaves sent clips audible.
 Use **Disconnect chat** to release the soundboard route and stop sending the live microphone through it. Switch your call back to the physical input if you want to keep talking.
+Disconnect chat before disconnecting Windows processing. When processing is disconnected, you can still use clips-only output.
 
 Select the matching virtual **recording** endpoint in Discord/FiveM/your game. For example,
 VB-CABLE playback is **CABLE Input**, and the input selected in Discord is **CABLE Output**.
@@ -390,6 +414,8 @@ All plugins belong to their makers and are used under their own licenses.
 Fonts: Lexend, SIL Open Font License (`fonts/OFL.txt`).
 
 ## Offline checks
+
+To compare Smart Gate builds, add `--baseline path/to/the/previous/MicDeepGate3.dll` to the stress test below. Use a trusted build. The test compares every output sample and reports processing time per block. A generated signal keeps the test independent of personal recordings.
 
 Run `python tools/direct_stress.py --reference .voice-reference --seconds 40 --workers 6` to compare a 40-second sequence of 10 ms blocks with and without CPU load. Omit `--reference .voice-reference` for a generated signal. This measures plugin execution and checks sample equality under load. It excludes Windows EQ, drivers, headphone playback and network delivery. The test runs offline as fast as the processor allows.
 
@@ -434,7 +460,14 @@ python tools/test_player.py --render-test
 monitor/bin/MicMonitor.exe --selftest
 monitor/bin/MicMonitor.exe --benchmark
 soundboard/bin/MicSoundboard.exe --selftest
+tray/bin/MicTray.exe --selftest
+python tools/tray_smoke.py tray/bin/MicTray.exe --check-recovery
+tray/bin/MicTray.exe --menu-status
 ```
+
+The tray check creates a private Windows desktop and exercises real popup menus with simulated status updates. It tests right-click bursts, switching between the title and the tray callback, focus loss, submenus, keyboard selection and dismissal. The optional recovery checks deliberately stall the test tray and verify that it exits for replacement. They leave the live icon and Windows desktop alone.
+
+To diagnose a missed click on the installed app, read the JSON from **--menu-status** with stdout redirected before and after a right-click. This command only reads the running tray's session counters. **explorer** tracks notification area right-clicks. **desktop** tracks the title and Mini buttons. Compare the same process ID. **inputs** counts presses, **requests** counts popup sessions after combining rapid clicks, **shown** counts the first Windows idle message in each menu, and **closed** counts returned sessions. **lastMs** measures from receipt in the tray to that first idle message. A dismissal before idle may increment only **closed**. The counters reset on tray exit and contain no audio or user settings.
 
 The render check needs FFmpeg and installed plugins. Benchmarks exercise individual components with simulated devices or generated audio. Measure end-to-end latency separately on the target interface.
 
@@ -450,7 +483,7 @@ The render check needs FFmpeg and installed plugins. Benchmarks exercise individ
 
 - `server.py`: the engine (local web server on port 47820, writes Equalizer APO's config, runs the monitor and tray)
 - `chain.py`: settings and the Equalizer APO config it generates
-- `index.html`, `studio.js` and `studio.css` contain the mixer and editing controls.
+- `index.html`, `studio.js` and `studio.css` contain the mixer and editing controls. `workspace.js` and `workspace.css` handle Home, preset comparison and tabs. `guide.js` and `guide.css` handle shortcuts, setup navigation, restore review and Help.
 - `meter-engine.js` and `meter-worklet.js` measure the input in 20 ms windows. `tuner-worker.js` runs pitch detection off the UI thread.
 - `monitor/`, `tray/`: the native monitor and tray icon (.NET 9; `dotnet publish -c Release -o bin`)
 - `tools/selftest.py`, `tools/stresstest.py`: tests through Equalizer APO's own engine (`Benchmark.exe`).

@@ -26,12 +26,15 @@ class MicWindowProcessor extends AudioWorkletProcessor {
     }
     const right = inputs[0][1] || left;
     const channels = Math.min(inputs[0].length, 2);
+    // A stream can renegotiate mono/stereo without an empty render quantum.
+    // Never attribute a partial window's peaks to the new channel layout.
+    if (this.channels && this.channels !== channels) this.clear();
     let offset = 0;
     while (offset < left.length) {
       // At 48 kHz one report covers 960 samples, which straddles two render quanta.
       const stop = Math.min(left.length, offset + this.size - this.count);
       this.count += stop - offset;
-      this.channels = Math.max(this.channels, channels);
+      this.channels = channels;
       for (; offset < stop; offset++) {
         const l = Number.isFinite(left[offset]) ? Math.abs(left[offset]) : 0;
         const r = Number.isFinite(right[offset]) ? Math.abs(right[offset]) : 0;

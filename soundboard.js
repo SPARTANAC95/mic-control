@@ -1,4 +1,4 @@
-(() => {
+const Soundboard = (() => {
   'use strict';
   const root = document.querySelector('[data-page="soundboard"]');
   const $ = s => root.querySelector(s);
@@ -8,6 +8,7 @@
   let board, selected, busy = false, routing = false, saving, timer, pollBusy = false, pollTimer, waveEditor;
   const padNodes = new Map();
   const pending = new Map();
+  let saveFailed = false;
   let mode = 'preview', favoritesOnly = false, query = '', stopping;
   let revision = 0, actions = Promise.resolve(), queued = 0, stopGeneration = 0;
   const prefs = {
@@ -15,7 +16,7 @@
     set(key,val) {try {localStorage.setItem('sb-' + key,val);} catch {}}
   };
   root.innerHTML = `
-    <div class="sb-top"><p class="desc" id="sbActivity" role="status">Keys 1–9 play the visible pads.</p>
+    <div class="sb-top"><p class="desc" id="sbActivity" role="status"></p>
       <button class="btn" id="sbDisconnect" hidden>Disconnect chat</button>
       <button class="btn" id="sbImport">+ Add sounds</button><button class="btn sb-panic" id="sbStop" title="Stop all clips. Voice-chat routing and recording stay active.">Stop all <kbd>Esc</kbd></button>
       <input id="sbFile" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.aiff,.aif,.wma" multiple hidden>
@@ -29,7 +30,7 @@
           <p class="desc" id="sbModeHint">Only you hear these sounds. Chat setup is below.</p>
           <div class="sb-listen"><label class="sb-toggle"><input type="checkbox" id="sbHearSent">Hear sent sounds</label><label>Hear through<select id="sbPreview"></select></label></div>
           <p class="desc" id="sbListenHint">Hear clips in your headphones while sending them to chat. Your microphone is not played back.</p>
-          <div class="sb-toolbar"><input id="sbSearch" type="search" placeholder="Find a sound…" aria-label="Find a sound"><button class="btn" id="sbFavorites" aria-pressed="false">★ Favorites</button><button class="btn" id="sbRandom">Random</button></div>
+          <div class="sb-toolbar"><input id="sbSearch" type="search" placeholder="Find a sound (/)" aria-label="Find a sound" aria-keyshortcuts="/" title="Press / to search. Enter focuses the first pad. Move between pads with the arrow keys."><button class="btn" id="sbFavorites" aria-pressed="false">★ Favorites</button><button class="btn" id="sbRandom">Random</button></div>
           <div id="sbPads" class="sb-pads"><div class="sb-empty">Loading your clips…</div></div>
           <div class="sb-actions sb-library-footer"><button class="btn" id="sbStarter">+ Reaction pack</button><span class="desc">6 built-in sounds, or drop audio files here.</span></div>
           <label class="sb-toggle"><input type="checkbox" id="sbKeys">Global hotkeys · Ctrl + Alt + 1–9</label><p class="desc">Assign shortcuts in Edit. Global shortcuts always send to chat, even in Listen here mode. Ctrl + Alt + 0 stops all clips. Mic Control can stay in the tray.</p>
@@ -38,15 +39,21 @@
           <div class="sb-fields"><label>Listen / record from<select id="sbCapture"></select></label></div>
           <div class="sb-actions"><button class="btn" id="sbRecord">● Record audio</button><button class="btn" id="sbDiscard" hidden>Discard capture</button><span class="desc" id="sbRecordTime">Ready to capture</span></div>
         </section>
-        <details class="card sb-routing" id="sbSetup"><summary>Voice-chat setup <span id="sbSetupBadge">Output off</span></summary><p class="desc">Choose your cable and mic, enable output, then select the cable as your mic in your game.</p>
-          <div class="sb-fields"><label>Virtual cable playback device<select id="sbOutput"></select></label><label>Your physical microphone<select id="sbInput"></select></label></div>
-          <label class="sb-toggle"><input type="checkbox" id="sbIncludeMic" checked>Include my microphone</label>
+        <details class="card sb-routing" id="sbSetup"><summary>Voice-chat setup <span id="sbSetupBadge">Output off</span></summary><p class="desc">Choose the cable your game uses. You can send clips alone or add your microphone.</p>
+          <div class="sb-fields"><label>Virtual cable playback device<select id="sbOutput"></select></label><label>Microphone from Settings<select id="sbInput" disabled></select></label></div>
+          <div class="sb-actions"><label class="sb-toggle"><input type="checkbox" id="sbIncludeMic" aria-describedby="sbMicHint">Include my microphone</label>
+            <button class="btn ghost" id="sbMicSettings" hidden>Microphone settings</button></div>
+          <p class="desc" id="sbMicHint" style="margin-bottom:14px"></p>
           <div class="sb-actions"><button class="btn white" id="sbRoute">Enable voice-chat output</button><button class="btn" id="sbDevices">Refresh devices</button></div>
-          <p class="sb-status" id="sbRouteStatus">Output is off. Preview is private.</p>
+          <p class="sb-status" id="sbRouteStatus" role="status">Output is off. Preview is private.</p>
           <p class="desc" style="margin-top:10px">Select the matching virtual recording device as your mic in Discord or your game. For VB-CABLE: send to <b>CABLE Input</b>, select <b>CABLE Output</b> in chat. <a href="https://vb-audio.com/Cable/" target="_blank" rel="noreferrer">Get VB-CABLE</a>.</p>
         </details>
       </div>
       <section class="card sb-editor"><div class="card-head"><div><h2>Clip editor</h2><p class="desc">Trim, loop or add effects. Edits save automatically.</p></div><span class="sb-live" id="sbSaveState" role="status">Saved</span></div>
+        <div id="sbSaveRecovery" class="sb-error" hidden>
+          <p>The last edit couldn’t be confirmed. Retry it or reload the saved clip.</p>
+          <div class="sb-actions"><button class="btn" id="sbRetrySave">Retry save</button><button class="btn" id="sbReloadSaved">Reload saved</button></div>
+        </div>
         <div id="sbEditor"><div class="sb-empty"><strong>Select a sound</strong>Import audio or record a phrase to start.</div></div>
       </section>
     </div>`;
@@ -65,9 +72,14 @@
       signal:signal || AbortSignal.timeout(30000),
       ...(data===undefined?{}:{method:'POST',headers:{'X-Mic-Control':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
     });
-    const body = await r.json(); if (!r.ok) throw Error(body.error || 'Soundboard request failed.'); return body;
+    const body = await r.json();
+    if (!r.ok) throw Error(body?.error || 'Soundboard request failed.');
+    if ((action === 'state' || action === 'update') && (!Array.isArray(body?.clips) || !body.status))
+      throw Error('The engine did not confirm the soundboard changes.');
+    return body;
   }
   function accept(data, selectId) {
+    if(!enabled())return;
     const old = board;
     // Escape bypasses the normal queue. Older replies must never relight
     // stopped pads or roll back a newer edit.
@@ -92,11 +104,13 @@
       return;
     }
     board = data;
-    for (const [id,patch] of pending) {const c = board.clips.find(c => c.id === id); if(c) Object.assign(c,patch);}
+    // Failed patches are held for an explicit retry. Show the confirmed
+    // controls so an uncommitted effect never looks live.
+    if (!saveFailed) for (const [id,patch] of pending) {const c = board.clips.find(c => c.id === id); if(c) Object.assign(c,patch);}
     if (selectId || !current() || (board.micFxId && selected !== board.micFxId)) {
       selected = board.micFxId || selectId || board.clips[0]?.id;
       editor();
-    }else if(!pending.has(selected) && !saving)syncEditor(current());
+    }else if(saveFailed || (!pending.has(selected) && !saving))syncEditor(current());
     if(!old || old.listenOutput!==board.listenOutput || JSON.stringify(old.devices)!==JSON.stringify(board.devices))deviceOptions();
     $('.sb-grid').inert=false;
     pads(); status(); schedulePoll(); if (board.error) error(board.error);
@@ -159,6 +173,8 @@
       const monitoring = mode==='preview' && heard && !playing;
       trigger.setAttribute('aria-label', (monitoring ? 'Monitoring ' : playing ? 'Stop ' : mode==='preview' ? 'Preview ' : 'Send ') + c.name);
       trigger.setAttribute('aria-pressed',String(playing));
+      if(i<9)trigger.setAttribute('aria-keyshortcuts',String(i+1));
+      else trigger.removeAttribute('aria-keyshortcuts');
       trigger.disabled=monitoring;
       trigger.title=monitoring?'Already playing through your listening device. Stop sending to end playback.':'';
       trigger.querySelector('.sb-play-icon').textContent = playing ? '■' : '▶';
@@ -173,13 +189,50 @@
       edit.setAttribute('aria-pressed', String(selected===c.id));
     });
   }
+  let connected=false;
+  function routeControls(s){
+    const mic=$('#sbInput'), include=$('#sbIncludeMic'), cable=$('#sbOutput'), start=$('#sbRoute');
+    const selected=s.route && s.mic ? s.routeInput : s.controlledInput;
+    const input=selected && board.devices.inputs.find(d=>d.id.toLowerCase()===selected.toLowerCase() &&
+      !/cable|virtual|voicemeeter/i.test(d.name));
+    const id=input?.id || (s.route && s.mic ? s.routeInput : '') || '';
+    const name=input?.name || (id?'Connected input unavailable':'No connected microphone');
+    // The processing target can change without a device list change. Bind
+    // consent to exactly one input, even across a stop and reconnect.
+    if(s.route)include.checked=!!s.mic;
+    else if(connected || mic.value!==id)include.checked=false;
+    connected=!!s.route;
+    if(mic.value!==id || mic.options[0]?.textContent!==name){
+      mic.replaceChildren(new Option(name,id));mic.title=name;
+    }
+    if(s.route && s.routeOutput)cable.value=s.routeOutput;
+    cable.title=cable.selectedOptions[0]?.textContent || '';
+    cable.disabled=routing || !!s.route;
+    include.disabled=routing || !!s.route || !input;
+    $('#sbMicSettings').hidden=typeof Guide==='undefined' || !!s.route;
+    $('#sbMicHint').textContent=s.route && s.mic?'Disconnect chat before changing your microphone. Mic mute leaves clips audible.':
+      !input?'To include your voice, connect a processed microphone in Settings and refresh devices. You can still send clips alone.':
+      include.checked?'Your selected microphone will go to chat. Mic mute leaves clips audible.':'Only clips will go to chat.';
+    const label=s.mic ? (s.micMuted?'Mic muted · clips live':'Mic + clips live') : 'Clips live';
+    $('#sbSetupBadge').textContent=s.route?label:'Output off';
+    start.textContent=s.route?'Disconnect chat':include.checked?'Connect mic + clips':'Connect clips only';
+    start.classList.toggle('on',!!s.route);
+    start.setAttribute('aria-pressed',String(!!s.route));
+    start.disabled=routing || (!s.route && (board.pendingRecording || !cable.value || (include.checked && !input)));
+    const message=s.route ? label : board.pendingRecording?'Save or discard your recording before connecting chat.':
+      !cable.value?$('#sbRouteStatus').dataset.missingCable || 'Choose a connected virtual cable to enable chat.':
+      'Output is off. Listen here works without a cable.';
+    const info=$('#sbRouteStatus');
+    if(info.textContent!==message)info.textContent=message;
+    info.classList.toggle('live',!!s.route);
+  }
   function status() {
     if (!board) return;
     const s=board.status;
     $('#sbKeys').checked = board.hotkeys;
     const sent=s.playing.filter(v=>!v.preview).length, local=s.playing.length-sent;
-    const activity=[s.route?(s.mic?'Mic live in chat':'Chat connected'):'',s.recording?'Recording':'',sent?sent+' on air':'',local?local+' previewing':'',board.micFxId?'Mic effects on':''].filter(Boolean).join(' · ');
-    const summary=activity || 'Keys 1–9 play the visible pads.';
+    const activity=[s.route?(s.mic?(s.micMuted?'Chat connected · mic muted':'Mic live in chat'):'Chat connected'):'',s.recording?'Recording':'',sent?sent+' on air':'',local?local+' previewing':'',board.micFxId?'Mic effects on':''].filter(Boolean).join(' · ');
+    const summary=activity || 'Press / to search, then Enter to focus the first pad.';
     if($('#sbActivity').textContent!==summary)$('#sbActivity').textContent=summary;
     $('#sbActivity').classList.toggle('active',!!activity);
     $('#sbHearSent').checked=!!board.listen;
@@ -187,26 +240,16 @@
     if(!s.route && mode==='chat')setMode('preview');
     // A second window can activate a different route. Locked controls must
     // display what the native worker is using, even after a device refresh.
-    if(s.route){
-      $('#sbIncludeMic').checked=!!s.mic;
-      if(s.routeOutput)$('#sbOutput').value=s.routeOutput;
-      if(s.routeInput)$('#sbInput').value=s.routeInput;
-    }
+    routeControls(s);
     if(board.pendingRecording && s.captureOutput)$('#sbCapture').value=s.captureOutput;
-    $('#sbSetupBadge').textContent=s.route?(s.mic?'Mic + clips live':'Clips live'):'Output off';
     $('#sbDiscard').hidden=!board.pendingRecording;
-    $('#sbRoute').textContent=s.route?'Disable voice-chat output':'Enable voice-chat output';
-    $('#sbRoute').classList.toggle('on',s.route);
-    $('#sbRoute').setAttribute('aria-pressed',String(!!s.route));
-    $('#sbRouteStatus').textContent=s.route ? 'Output enabled · ' + (s.mic?'mic + clips':'clips only') : 'Output is off. Listen here works without a cable.';
-    $('#sbRouteStatus').classList.toggle('live',s.route);
-    for(const id of ['sbOutput','sbInput','sbIncludeMic']) $('#'+id).disabled=routing || s.route;
     $('#sbRecord').textContent=s.recording?'■ Stop & save clip':board.pendingRecording?'Save capture':'● Record audio';
     $('#sbRecord').classList.toggle('on',board.pendingRecording);
     $('#sbRecord').setAttribute('aria-pressed',String(!!s.recording));
-    $('#sbRecordTime').textContent=s.recording ? Math.floor(s.recordSeconds)+' / 120 seconds' : board.pendingRecording?'Recording ready — save your clip':'Ready to capture';
-    $('#sbCapture').disabled=board.pendingRecording;
-    $('#sbRoute').disabled=routing || (board.pendingRecording && !s.route);
+    $('#sbRecordTime').textContent=s.recording ? Math.floor(s.recordSeconds)+' / 120 seconds' : board.pendingRecording?'Recording ready — save your clip':
+      $('#sbCapture').value?'Ready to capture':'Choose a connected output to record.';
+    $('#sbCapture').disabled=!!board.pendingRecording || busy;
+    $('#sbRecord').disabled=busy || (!board.pendingRecording && !$('#sbCapture').value);
     $('#sbDisconnect').hidden=!s.route;
     $('#sbDisconnect').disabled=routing;
     if(s.error) error(s.error);
@@ -231,9 +274,13 @@
       const el=$('#'+id), chosen=el.value || prefs.get(id);
       el.innerHTML=(defaultOption?'<option value="default">Windows default output</option>':'<option value="">Choose device…</option>')+list.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
       if([...el.options].some(o=>o.value===chosen)) el.value=chosen;
+      else if(chosen && defaultOption){
+        const missing=new Option('Saved output unavailable','');
+        missing.disabled=true;el.prepend(missing);el.value='';
+      }
       return el;
     };
-    const outs=board.devices.outputs, ins=board.devices.inputs;
+    const outs=board.devices.outputs;
     render('sbCapture',outs,true);
     const headphones=outs.filter(d=>!/cable|virtual|voicemeeter/i.test(d.name));
     const listen=render('sbPreview',headphones);
@@ -241,14 +288,9 @@
     if(preferred)listen.value=headphones.some(d=>d.id===preferred)?preferred:'';
     else if(!listen.value)listen.value=(headphones.find(d=>/headphones/i.test(d.name))||headphones[0])?.id || '';
     const virtual=outs.filter(d=>/cable|virtual|voicemeeter/i.test(d.name));
-    const out=render('sbOutput',virtual); if(!out.value && virtual.length) out.value=virtual[0].id;
-    const physical=ins.filter(d=>!/cable|virtual|voicemeeter/i.test(d.name));
-    const input=render('sbInput',physical);
-    if(!input.value) {
-      // WASAPI IDs end with the capture endpoint GUID selected in Studio.
-      const selected=typeof state !== 'undefined' && state?.deviceId;
-      input.value=(selected && physical.find(d=>d.id.toLowerCase().endsWith(selected.toLowerCase())) || physical[0])?.id || '';
-    }
+    const prior=$('#sbOutput').value || prefs.get('sbOutput');
+    const out=render('sbOutput',virtual);
+    if(!prior && virtual.length===1)out.value=virtual[0].id;
     $('#sbRouteStatus').dataset.missingCable=virtual.length?'':'No virtual cable found. Install VB-CABLE, then refresh devices.';
   }
   const controls=[['volume','Volume',0,1,.01],['pitch','Pitch',-12,12,1],['robot','Robot',0,1,.01],['echo','Echo',0,1,.01],['reverb','Reverb',0,1,.01],['drive','Distortion',0,1,.01]];
@@ -528,8 +570,8 @@
     $('#sbLoop').onchange=e=>edit({loop:e.target.checked},true);
     waveEditor = mountWaveform(c);
     $('#sbHotkey').onchange=e=>edit({hotkey:Number(e.target.value)});
-    $('#sbListen').onclick=()=>enqueuePlay(c.id,true);
-    $('#sbSend').onclick=()=>enqueuePlay(c.id,false);
+    $('#sbListen').onclick=e=>enqueuePlay(c.id,true,e.currentTarget);
+    $('#sbSend').onclick=e=>enqueuePlay(c.id,false,e.currentTarget);
     $('#sbClipStop').onclick=()=>act(()=>mutate('stop',{id:c.id}));
     for(const el of root.querySelectorAll('[data-fx]')) el.oninput=()=>{
       $('#sbVal-'+el.dataset.fx).textContent=display(el.dataset.fx,Number(el.value));
@@ -553,38 +595,84 @@
     $('#sbRemoveNo').onclick=()=>{$('#sbRemoveConfirm').hidden=true;$('#sbRemove').focus();};
     $('#sbRemoveYes').onclick=()=>act(async()=>{await flush();accept(await request('remove',{id:c.id}));});
     showPreset(c.fx);
+    lockEdits(saveFailed);
     status();
   }
+  function lockEdits(on) {
+    // Keep the stop and microphone controls available during recovery.
+    for (const el of root.querySelectorAll('#sbName,#sbLoop,.sb-trim,#sbHotkey,.sb-fx,#sbTelephone,#sbRemove,#sbRemoveConfirm'))
+      el.inert = on;
+  }
+  function saveState(label) {
+    const previous = saveFailed;
+    saveFailed = label === 'Not saved';
+    if (previous !== saveFailed) lockEdits(saveFailed);
+    root.dataset.unsaved = String(label !== 'Saved');
+    $('#sbSaveState').classList.toggle('failed',saveFailed);
+    $('#sbSaveState').textContent = label;
+    $('#sbSaveRecovery').hidden = !saveFailed;
+  }
+  $('#sbRetrySave').onclick = () => {
+    if (!saveFailed) return;
+    saveState('Saving…');
+    act(flush);
+  };
+  $('#sbReloadSaved').onclick = () => {
+    if (!saveFailed) return;
+    const editor = $('#sbEditor'), controls = $('#sbSaveRecovery');
+    editor.inert = controls.inert = true;
+    act(async () => {
+      try {
+        const latest = await request('state');
+        if (latest.sequence && board?.sequence > latest.sequence)
+          throw Error('The soundboard changed. Reload again.');
+        pending.clear();
+        accept(latest);
+        saveState('Saved');
+      } finally { editor.inert = controls.inert = false; }
+    });
+  };
   function edit(patch,immediate=false) {
     if(!current())return;
-    const id=selected;Object.assign(current(),patch);pending.set(id,{...pending.get(id),...patch});
+    const id=selected;
+    pending.set(id,{...pending.get(id),...patch});
+    // Making a failed editor inert can commit a focused field on blur.
+    // Keep that change for Retry without silently resuming autosave.
+    if(saveFailed)return;
+    Object.assign(current(),patch);
     if(patch.fx)showPreset(patch.fx);
     if(!patch.fx) pads();
-    $('#sbSaveState').classList.remove('failed');
-    $('#sbSaveState').textContent='Saving…';
+    saveState('Saving…');
     clearTimeout(timer);timer=setTimeout(()=>act(flush),immediate?0:90);
   }
   async function flush() {
     clearTimeout(timer);
     if(saving) {await saving;if(pending.size)return flush();return;}
     if(!pending.size)return;
+    if(saveFailed)throw Error('Retry the unsaved clip or reload its saved version first.');
     saving=(async()=>{
       while(pending.size){
-        const [id,patch]=pending.entries().next().value;pending.delete(id);
-        try {accept(await request('update',{id,...patch}));}
+        const [id,patch]=pending.entries().next().value;
+        try {
+          // Keep the patch overlaid on incoming snapshots until confirmed.
+          // Edits made while awaiting this response have their own object.
+          const result=await request('update',{id,...patch});
+          if(pending.get(id)===patch)pending.delete(id);
+          accept(result);
+        }
         catch(e){
-          $('#sbSaveState').classList.add('failed');
-          $('#sbSaveState').textContent='Not saved';
+          clearTimeout(timer);
+          if (!pending.has(id)) pending.set(id,patch);
+          saveState('Not saved');
           const restored=await request('state').catch(()=>null);
-          if(restored){accept(restored);editor();}
+          if(restored && saveFailed)accept(restored);
           throw e;
         }
       }
     })();
     try{
       await saving;
-      $('#sbSaveState').classList.remove('failed');
-      $('#sbSaveState').textContent='Saved';
+      saveState('Saved');
       if(current() && !pending.has(selected))syncEditor(current());
     }finally{saving=null;}
   }
@@ -595,26 +683,34 @@
     $('#sbModeHint').textContent=mode==='preview'?'Only you hear these sounds. Keys 1–9 play the visible pads.':'Pads send to your game / chat. Hold your game’s push-to-talk key if needed.';
     pads();
   }
-  function setup(){ $('#sbSetup').open=true;$('#sbSetup').scrollIntoView({behavior:'smooth',block:'center'});$('#sbRoute').focus({preventScroll:true});error($('#sbRouteStatus').dataset.missingCable || 'Enable voice-chat output below, then choose the matching cable input in your game.'); }
+  function setup(){
+    $('#sbSetup').open=true;
+    $('#sbSetup').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth',block:'center'});
+    ($('#sbRoute').disabled?$('#sbOutput'):$('#sbRoute')).focus({preventScroll:true});
+    error($('#sbRouteStatus').dataset.missingCable || 'Connect your voice-chat output below, then choose the matching cable input in your game.');
+  }
   async function resetMicFx(){if(board?.micFxId)await mutate('micfx',{id:null});}
-  async function play(id,preview){
+  async function play(id,preview,output,expectedRoute,expectedRouteId){
     if(!preview && !board?.status.route){setup();return;}
     const generation=stopGeneration;
     await stopping;
     await flush();if(generation!==stopGeneration)return;
-    const output=$('#sbPreview').value;
+    if(preview && output!==$('#sbPreview').value)
+      throw Error('The listening device changed. Check Hear through and preview again.');
+    if(!preview && (!expectedRoute || expectedRoute!==board.status.routeOutput || expectedRouteId!==board.status.routeId))
+      throw Error('The chat output changed. Check the selected cable and send again.');
     // An empty ID means the system default to the helper. Never fall back to
     // speakers when the user's chosen private preview device disconnected.
     if(preview && board.status.listening?.includes(id) && !board.status.playing.some(v=>v.preview && v.id===id)){
       throw Error('Already listening to this sent sound. Stop sending to end playback.');
     }
     if(preview && !output){
-      if(board.status.playing.some(v=>v.preview && v.id===id))return mutate('stop',{id});
+      if(board.status.playing.some(v=>v.preview && v.id===id))return mutate('stop',{id,target:'preview'});
       $('#sbPreview').focus();
       throw Error('Choose a connected device under Hear through before previewing.');
     }
     $('#sbNotice').textContent='';
-    const result=await request('play',{id,preview,output});
+    const result=await request('play',{id,preview,output,expectedRoute,expectedRouteId});
     // A slow play can reach the helper *after* an immediate Escape request.
     // Silence it before allowing any newly queued playback.
     if(generation!==stopGeneration){await mutate('stop',{id});return;}
@@ -625,11 +721,42 @@
     actions=actions.then(async()=>{try{error(null);await fn();}catch(e){error(e);}finally{queued--;root.setAttribute('aria-busy',String(queued>0));}});
     return actions;
   }
-  function enqueuePlay(id,preview){const generation=stopGeneration;return act(()=>generation===stopGeneration?play(id,preview):undefined);}
-  function trigger(id){return enqueuePlay(id,mode==='preview');}
+  // Never translate a visible Stop into a native playback toggle. A short
+  // clip can finish before the next poll, or while the button is held.
+  let pressedPad;
+  function rememberPad(e){
+    const button=e.target.closest('[data-play],#sbListen,#sbSend');
+    pressedPad=button && board ? {button, stop:button.getAttribute('aria-pressed')==='true',
+      preview:button.id==='sbListen' || (button.hasAttribute('data-play') && mode==='preview'),
+      output:$('#sbPreview').value, routeId:board.status.routeId} : null;
+  }
+  root.addEventListener('pointerdown',rememberPad,true);
+  root.addEventListener('pointercancel',()=>{pressedPad=null;},true);
+  root.addEventListener('keydown',e=>{
+    if(e.key!==' ' && e.key!=='Enter')return;
+    if(!e.repeat)rememberPad(e);
+    else if(e.target.closest('[data-play],#sbListen,#sbSend'))e.preventDefault();
+  },true);
+  function enqueuePlay(id,preview,button){
+    if(!board || !enabled())return;
+    const press=button && pressedPad?.button===button ? pressedPad : null;
+    pressedPad=null;
+    const stop=press?.stop ? press : null;
+    if(stop || board?.status.playing.some(v=>v.id===id && v.preview===preview)){
+      const target=(stop?.preview ?? preview)?'preview':'chat';
+      return act(()=>mutate('stop',{id,target}));
+    }
+    const generation=stopGeneration, output=$('#sbPreview').value;
+    const expectedRoute=preview?undefined:board.status.routeOutput;
+    const expectedRouteId=preview?undefined:board.status.routeId;
+    if(press && (press.preview!==preview || (preview ? press.output!==output : press.routeId!==expectedRouteId)))
+      return error('The output changed. Check where the clip will play and try again.');
+    return act(()=>generation===stopGeneration?play(id,preview,output,expectedRoute,expectedRouteId):undefined);
+  }
+  function trigger(id,button){return enqueuePlay(id,mode==='preview',button);}
   $('#sbPads').onclick=e=>{
     const p=e.target.closest('[data-play]'),editButton=e.target.closest('[data-edit]'),favorite=e.target.closest('[data-favorite]');
-    if(p)trigger(p.dataset.play);
+    if(p)trigger(p.dataset.play,p);
     if(editButton){
       const id=editButton.dataset.edit;
       $('#sbEditor').inert=true;
@@ -701,45 +828,107 @@
     return stopping;
   }
   $('#sbStop').onclick=stopAll;
+  // Searching and moving through results never play or send a sound.
+  $('#sbSearch').onkeydown=e=>{
+    if(e.isComposing || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)return;
+    if(e.key==='Enter' || e.key==='ArrowDown'){
+      e.preventDefault();
+      $('#sbPads [data-play]:enabled')?.focus();
+    }
+  };
+  $('#sbPads').onkeydown=e=>{
+    if(!e.target.matches('[data-play]') || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)return;
+    if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    const buttons=[...$('#sbPads').querySelectorAll('[data-play]')];
+    const cols=getComputedStyle($('#sbPads')).gridTemplateColumns.split(' ').length;
+    const delta={ArrowLeft:-1,ArrowRight:1,ArrowUp:-cols,ArrowDown:cols,Home:1,End:-1}[e.key];
+    let i=e.key==='Home'?0:e.key==='End'?buttons.length-1:buttons.indexOf(e.target)+delta;
+    while(buttons[i]?.disabled)i+=delta;
+    buttons[i]?.focus();
+  };
   document.addEventListener('keydown',e=>{
-    if(!root.classList.contains('on') || e.repeat || root.closest('[inert]') || e.defaultPrevented)return;
+    if(!root.classList.contains('on') || e.isComposing || e.repeat || root.closest('[inert]') || e.defaultPrevented)return;
     if(e.key==='Escape'){e.preventDefault();waveEditor?.cancel();stopAll();return;}
     if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||e.target.closest('input,select,textarea,[contenteditable],[role=slider]'))return;
+    if(e.key==='/'){e.preventDefault();$('#sbSearch').focus();$('#sbSearch').select();return;}
     if(/^[1-9]$/.test(e.key)){const c=visibleClips()[Number(e.key)-1];if(c){e.preventDefault();trigger(c.id);}}
   });
   $('#sbKeys').onchange=e=>{const on=e.target.checked;act(async()=>{try{await mutate('hotkeys',{on});}finally{$('#sbKeys').checked=board.hotkeys;}});};
+  // Native disconnects, a finished capture or a second window may change
+  // the meaning of a button before the user releases it. Never activate its
+  // new meaning on a stale press, including Space (which clicks on keyup).
+  function intentClick(id,read,run){
+    const button=$(id);
+    let pointer,space;
+    const remember=()=>board && JSON.stringify(read());
+    button.addEventListener('pointerdown',e=>{if(e.isPrimary && !e.button)pointer=remember();});
+    button.addEventListener('pointercancel',()=>{pointer=null;});
+    button.addEventListener('keydown',e=>{
+      if(e.key!==' ' && e.key!=='Enter')return;
+      if(e.repeat){e.preventDefault();return;}
+      if(e.key===' ')space=remember();
+    });
+    button.addEventListener('blur',()=>{space=null;});
+    button.onclick=e=>{
+      const press=e.detail || e.pointerType ? pointer : space;
+      pointer=space=null;
+      if(!board || !enabled() || button.disabled)return;
+      if(press && press!==remember())return error('The controls changed while you were pressing. Check the current status first.');
+      run();
+    };
+  }
+  const captureIntent=()=>[!!board.pendingRecording,board.status.captureId,$('#sbCapture').value];
   function capture(action){
     if(busy || !board)return;
+    const output=$('#sbCapture').value, expectedCaptureId=board.status.captureId;
+    if(action==='record-start' && !output)return error('Choose a connected output to record.');
     busy=true;$('#sbRecord').disabled=$('#sbDiscard').disabled=true;
+    $('#sbCapture').disabled=true;
     act(async()=>{
       try{
-        await flush();await mutate(action,{output:$('#sbCapture').value});
-        if(action==='record-stop'){await resetMicFx();selected=board.clips.at(-1)?.id;editor();pads();}
-      }finally{busy=false;$('#sbRecord').disabled=$('#sbDiscard').disabled=false;}
+        // A failed clip save must never prevent stopping or discarding an active capture.
+        if(action==='record-start'){
+          await flush();
+          if(output!==$('#sbCapture').value || board.pendingRecording)
+            throw Error('Capture changed. Check the selected output before recording.');
+        }
+        await mutate(action,{output,expectedCaptureId});
+        if(action==='record-stop' && !pending.size){await resetMicFx();selected=board.clips.at(-1)?.id;editor();pads();}
+      }finally{busy=false;$('#sbDiscard').disabled=false;status();}
     });
   }
-  $('#sbRecord').onclick=()=>capture(board?.pendingRecording?'record-stop':'record-start');
-  $('#sbDiscard').onclick=()=>capture('record-discard');
+  intentClick('#sbRecord',captureIntent,()=>capture(board.pendingRecording?'record-stop':'record-start'));
+  intentClick('#sbDiscard',captureIntent,()=>capture('record-discard'));
+  const routeIntent=()=>[!!board.status.route,board.status.routeId,$('#sbOutput').value,
+    $('#sbIncludeMic').checked,$('#sbInput').value];
   function setRoute(on){
     if(routing || !board)return;
     // Capture the intention now. A device loss or a second click during
     // autosave must never turn a disconnect into an enable request.
-    const change={on,output:$('#sbOutput').value,input:$('#sbInput').value,mic:$('#sbIncludeMic').checked};
+    const intent=JSON.stringify(routeIntent()), mic=on && $('#sbIncludeMic').checked;
+    const change={on,output:$('#sbOutput').value,input:mic?$('#sbInput').value:'',mic,expectedRouteId:board.status.routeId};
     routing=true;
     status();
     act(async()=>{
       try{
-        if(on)await flush();
+        if(on){
+          await flush();
+          if(intent!==JSON.stringify(routeIntent()))
+            throw Error('Chat setup changed. Review the input and cable before connecting.');
+        }
         await mutate('route',change);
         $('#sbNotice').textContent=on?'':'Chat output disconnected.';
         setMode(on && board.status.route?'chat':'preview');
       }finally{routing=false;status();}
     });
   }
-  $('#sbRoute').onclick=()=>setRoute(!board?.status.route);
+  intentClick('#sbRoute',routeIntent,()=>setRoute(!board.status.route));
   $('#sbDisconnect').onclick=()=>setRoute(false);
   $('#sbDevices').onclick=()=>act(async()=>{accept(await request('state?refresh=1'));});
-  for(const id of ['sbCapture','sbOutput','sbInput'])$('#'+id).onchange=e=>prefs.set(id,e.target.value);
+  for(const id of ['sbCapture','sbOutput'])$('#'+id).onchange=e=>{prefs.set(id,e.target.value);status();};
+  $('#sbIncludeMic').onchange=()=>routeControls(board.status);
+  $('#sbMicSettings').onclick=()=>Guide.jump('mic');
   const saveListening=()=>{
     const on=$('#sbHearSent').checked,output=$('#sbPreview').value || board.listenOutput || '';
     $('#sbHearSent').disabled=true;$('#sbPreview').disabled=true;
@@ -751,6 +940,27 @@
   $('#sbPreview').onchange=saveListening;
   const enabled = () => root.dataset.enabled==='true' || !document.querySelector('[data-feature=soundboard]');
   const activePage = () => enabled() && root.classList.contains('on') && !document.hidden;
+  const editing = () => !!(busy || routing || queued || saving || pending.size || waveEditor?.dragging);
+  const activeAudio = () => !!(board?.pendingRecording || board?.status.recording || board?.status.playing.length);
+  // A missing output disables Record even on an idle board. A search can hide
+  // a playing pad. Use the session, never button or tile styles, to guard Mini.
+  const blocksNavigation = () => enabled() && (editing() || activeAudio());
+  let navigationRead;
+  function refreshForNavigation() {
+    // Hidden pages stop polling. Recheck a previously active clip once when
+    // leaving Studio, so a finished sound cannot trap the user in the editor.
+    if (!enabled() || activePage() || editing() || !activeAudio()) return;
+    if (!navigationRead) {
+      const startedAt=revision;
+      navigationRead=request('poll',{revision:board.revision},AbortSignal.timeout(1000))
+        .then(data=>{
+          if (startedAt===revision && !editing() && !activePage() && data.status) accept(data);
+        })
+        .catch(()=>{}) // Keep the guard if the engine cannot confirm an idle board.
+        .finally(()=>{navigationRead=null;});
+    }
+    return navigationRead;
+  }
   function schedulePoll(delay) {
     clearTimeout(pollTimer);
     if (!activePage()) return;
@@ -759,12 +969,12 @@
   }
   async function poll(){
     if (!activePage() || pollBusy) return;
-    if (saving || busy || pending.size || queued || waveEditor?.dragging) { schedulePoll(350); return; }
+    if (saving || busy || (pending.size && !saveFailed) || queued || waveEditor?.dragging) { schedulePoll(350); return; }
     pollBusy=true;
     const startedAt=revision;
     try {
       const data = board?.revision ? await request('poll',{revision:board.revision}) : await request('state');
-      if (!saving && !pending.size && !queued && !waveEditor?.dragging && startedAt===revision) accept(data);
+      if (!saving && (!pending.size || saveFailed) && !queued && !waveEditor?.dragging && startedAt===revision) accept(data);
     } catch(e){error(e);}
     finally {pollBusy=false;schedulePoll();}
   }
@@ -777,9 +987,17 @@
   function featureChange(){
     pageChange();
     if(!enabled()){
-      ++revision;
-      board=null;
-      mode='preview';
+      // A subsequent opt-in must start from a fresh snapshot. Do not leave
+      // the previous session's Send controls usable while it reconnects.
+      ++revision; ++stopGeneration;
+      board=selected=pressedPad=null;
+      connected=false;$('#sbIncludeMic').checked=false;
+      $('.sb-grid').inert=true;
+      $('#sbDisconnect').hidden=true;
+      $('#sbActivity').textContent='';
+      $('#sbPads').replaceChildren(); padNodes.clear();
+      $('#sbNotice').textContent=''; error(null);
+      editor(); setMode('preview');
       return;
     }
     // Warm up saved hotkeys only after the user has opted in.
@@ -788,4 +1006,5 @@
   root.addEventListener('featurechange',featureChange);
   featureChange();
   window.addEventListener('beforeunload',e=>{if(pending.size || saving || queued){e.preventDefault();e.returnValue='';}});
+  return {blocksNavigation,refreshForNavigation};
 })();

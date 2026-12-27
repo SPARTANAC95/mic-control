@@ -65,3 +65,10 @@ class PluginSetup(unittest.TestCase):
         for encoding in ['utf-8', 'utf-16le']:
             with self.assertRaisesRegex(ValueError, 'Local path'):
                 package_windows.check_file('tray/bin/MicTray.dll', r'D:\Users\Example\project.pdb'.encode(encoding))
+            with self.assertRaisesRegex(ValueError, 'Local path'):
+                package_windows.check_file('MicControl.exe', r'C:\AI\Codex-Tasks\build.pdb'.encode(encoding))
+
+    def test_runtime_includes_offline_comparison(self):
+        self.assertIn('tools/compare_engines.py', package_windows.FILES)
+        self.assertTrue({'voice_render.py', 'chain.py', 'live_engine.py', 'vsthost.py',
+                         'native/bin/MicLive.exe', 'voice/bin/VoiceCore.dll'} <= package_windows.FILES)

@@ -17,7 +17,11 @@ ROOT = Path(__file__).resolve().parent
 EXE = ROOT / "native" / "bin" / "MicLive.exe"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LABEL = "CABLE Input (VB-Audio Virtual Cable)"
-LATENCY = 1890 / 48  # 39.375 ms. The partial input packet is measured separately.
+# Mirror native/src/dsp.rs ALIGN and native/src/adaptive.rs LOOK. The partial
+# input packet is measured separately. Round only when displaying milliseconds.
+ALIGN_FRAMES = 1890
+REPAIR_FRAMES = 16
+LATENCY = ALIGN_FRAMES / 48
 
 
 def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=False):
@@ -26,8 +30,10 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
     if not s["enabled"]:
         return {"gain": 1., "stages": []}
     stages = [dict(kind='repair')] if adaptive else []
+    delay = REPAIR_FRAMES if adaptive else 0
 
     def effect(pid, values):
+        nonlocal delay
         if pid in lib.disabled:
             raise ValueError(f"{pid} is paused by crash protection. Disable it before using Rust Live.")
         if pid == "reagate":
@@ -40,9 +46,10 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
             plugin = lib.plugins[pid]
             params = [(q["index"], values.get(q["name"], q["default"])) for q in plugin["params"]]
             stages.append(dict(kind="effect", file=plugin["file"], params=params))
+            delay += lib.latency_frames(pid, values=values)
 
     def eq(design, hz, q, db=0.):
-        stages.append(dict(kind="filter", design=design, hz=hz, q=q, db=round(db, 1)))
+        stages.append(dict(kind="filter", design=design, hz=hz, q=q, db=db))
 
     if s["lowcut"]["on"]:
         for q in (.54, 1.31):
@@ -52,6 +59,9 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
         if "df3" in lib.disabled:
             raise ValueError("DeepFilterNet3 is paused by crash protection. Choose RNNoise or turn suppression off.")
         stages.append(dict(kind="deepfilter"))
+        # The native model uses three exact hops. Only the standalone DLL
+        # buffers an additional hop for hosts with arbitrary packet sizes.
+        delay += 3 * 480
     elif s["denoise"]["on"]:
         grace = "VAD Grace Period (10ms per unit)"
         if not lib.usable("rnnoise"):
@@ -95,14 +105,9 @@ def graph(settings, lib, smart=False, adaptive=False, distance=False, focus=Fals
     if adaptive and s["comp"]["on"]:
         stages.append(dict(kind="leveler"))
     fixed("limiter", "loudmax", chain.limiter_values)
-    # The standalone DLL buffers an extra 10 ms for arbitrary host packets.
-    # The engine calls the same model directly with an exact hop.
-    delay = chain.chain_latency_ms(s, lib)
-    if deep:
-        delay += 30 - (lib.latency_ms("df3") if lib.usable("df3") else 0)
-    if delay + (16 / 48 if adaptive else 0) > LATENCY:
+    if delay > ALIGN_FRAMES:
         raise ValueError("This rack exceeds the Rust Live delay budget. Remove a lookahead effect.")
-    return {"gain": 10 ** (round(s["gain"], 1) / 20), "stages": stages}
+    return {"gain": 10 ** (s["gain"] / 20), "stages": stages}
 
 
 def encode(value):
@@ -123,9 +128,15 @@ def preview(samples, settings, disabled, smart=False, adaptive=False, distance=F
         raise ValueError("The Rust Live preview is unavailable.") from None
     if result.returncode or len(result.stdout) != len(samples):
         raise ValueError(result.stderr.decode("utf-8", "replace").strip()[:180] or "Native preview failed.")
-    if not all(map(math.isfinite, memoryview(result.stdout).cast("f"))):
+    output = memoryview(result.stdout).cast("f")
+    if not all(map(math.isfinite, output)):
         raise ValueError("Invalid samples in Rust Live preview.")
-    return result.stdout, []
+    # The live stream clamps at +/-1. Inspect the whole render before playback
+    # trim, even for short comparisons with too little speech to analyze.
+    warnings = []
+    if max(map(abs, output)) >= 1:
+        warnings.append("The preview reached 0 dBFS. Lower gain or enable the limiter to avoid clipping.")
+    return result.stdout, warnings
 
 
 def cable(device):
@@ -284,7 +295,7 @@ class Pulse:
             # serious dropout. Keep a bounded eight-second rolling window.
             self.alerts = (*self.alerts[-63:], (now, counts))
 
-    def public(self, report, now, age, pending):
+    def public(self, report, now, age, pending, *, link_only=False):
         if not report:
             link = "starting"
         elif age >= 1.0 or report.get("ended"):
@@ -301,6 +312,8 @@ class Pulse:
             link = "signal"
         else:
             link = "quiet"
+        if link_only:
+            return {"link": link}
         alert = {}
         for stamp, changes in reversed(self.alerts):
             if now - stamp >= 8.:
@@ -670,17 +683,25 @@ class Engine:
             settings["focus"] = True
         return settings
 
-    def public(self, app):
+    def public(self, app, *, tray=False):
         # Heartbeat readers do not take the app lock. Read the old totals
         # before the worker so a retiring worker cannot be counted twice.
         past, w, missing, stopping = self.past, self.worker, self.missing_since, self.stop_pending
         active = self.active
+        if tray and not active:
+            return {"active": False}
         status = w.status if w else {}
         running = bool(w and not stopping and w.serial and not w.done.is_set() and not status.get("ended"))
         now = time.monotonic()
         waiting = None if missing is None or stopping else max(0, math.ceil(15 - (now - missing)))
         muting = bool(w and not stopping and mute_pending(w.desired, status))
-        pulse = w.pulse.public(status, now, now - w.last, muting) if w and isinstance(w.pulse, Pulse) else {}
+        pulse = w.pulse.public(status, now, now - w.last, muting, link_only=tray) if w and isinstance(w.pulse, Pulse) else {}
+        if tray:
+            # Keep all signals used to confirm a mute, without constructing the
+            # graph, historic counters or game reports for the notification icon.
+            return {"active": active, "running": running, "mutePending": muting,
+                    "reconnectSec": waiting, "pulse": pulse,
+                    "status": {"muted": status["muted"]} if type(status.get("muted")) is bool else {}}
         rejected = self.rejection()
         return {"pulse": pulse, "game": self.game.public(), "desiredMute": app.current["mute"], "reconnectSec": waiting,
                 **self.settings(), "adaptive": self.adaptive, "distance": self.distance, "focus": self.focus,

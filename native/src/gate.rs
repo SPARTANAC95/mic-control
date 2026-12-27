@@ -81,6 +81,28 @@ impl SmartGate {
         self.trigger_db
     }
 
+    /// Keep the running envelope, phrase and room detector during VST
+    /// automation, including on sub-precision parameter writes.
+    #[cfg(feature = "direct-gate")]
+    #[allow(
+        dead_code,
+        reason = "Only the VST accepts automation in all-features builds"
+    )]
+    pub fn update_controls(&mut self, next: Self) {
+        self.ceiling = next.ceiling;
+        self.opening_db = self.opening_db.clamp(next.opening_db, next.ceiling);
+        self.opening_power = db_amp(self.opening_db).powi(2);
+        self.trigger_db = self.trigger_db.clamp(self.opening_db, next.ceiling);
+        self.floor_gain = next.floor_gain;
+        self.attack = next.attack;
+        self.release = next.release;
+        if self.open {
+            let elapsed = self.hold - self.remaining;
+            self.remaining = next.hold.saturating_sub(elapsed);
+        }
+        self.hold = next.hold;
+    }
+
     fn learn(&mut self, power: f32, peak_power: f32) {
         self.quietest = self.quietest.min(power);
         self.loudest = self.loudest.max(power);

@@ -1,8 +1,7 @@
 """Offline engine checks. Run this file with --benchmark to measure an idle minute."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, closing, nullcontext
 import copy
 import io
-import json
 from pathlib import Path
 import statistics
 import sys
@@ -53,12 +52,13 @@ def isolated():
 class Probe:
     """Run the real GET path and JSON encoding without TCP, native drivers or browser timing."""
     _stream_clip = server.Handler._stream_clip
+    wfile = SimpleNamespace(write=lambda data: len(data))
 
     def _headers(self, code, ctype, length, cache, headers=None):
         self.code, self.ctype, self.size, self.cache = code, ctype, length, cache
 
     def _send(self, status, payload, ctype="application/json", cache=False, headers=None):
-        self._headers(status, ctype, len(payload if isinstance(payload, bytes) else json.dumps(payload).encode()), cache)
+        server.Handler._send(self, status, payload, ctype, cache, headers)
         return payload
 
     def get(self, url):
@@ -72,7 +72,7 @@ def benchmark():
         probe = Probe()
         original = Path.read_bytes
         clock = time.monotonic()
-        samples = []
+        digest = server.hashlib.file_digest
 
         def counted(path):
             nonlocal disk
@@ -80,38 +80,52 @@ def benchmark():
             disk += len(data)
             return data
 
-        # Repeat a virtual minute of a visible UI plus a tray icon. Each iteration also includes
-        # the initial snapshot and a cold fingerprint cache. No native launch time is included.
-        with patch.object(Path, "read_bytes", counted), patch.object(server.time, "monotonic", lambda: clock):
-            for _ in range(5):
-                if hasattr(server, "_code_cache"):
-                    server._code_cache.clear()
+        def counted_digest(stream, *args, **kwargs):
+            nonlocal disk
+            disk += server.os.fstat(stream.fileno()).st_size
+            return digest(stream, *args, **kwargs)
+
+        # Exercise identical client requests on older builds that ignore client hints.
+        # Start cold for 60 s. Then measure steady state for a full fallback interval.
+        def measure(seconds, warm):
+            nonlocal clock, disk
+            server._code_cache.clear()
+            watch = closing(server.CodeWatch(server.APP_DIR)) if hasattr(server, "CodeWatch") else nullcontext()
+            with watch as engine.code_watch:
+                poll = engine.code_watch.poll if engine.code_watch else lambda now: server.current_engine_version()
+                if warm:
+                    poll(clock)
+                    probe.get("/api/state")
                 disk = 0
                 state_count = 1
                 start = time.perf_counter()
                 snapshot = probe.get("/api/state")
                 traffic = probe.size
-                for second in range(1, 61):
+                for second in range(1, seconds + 1):
                     clock += 1
-                    server.current_engine_version()
-                    if hasattr(engine, "poll_devices"):
-                        engine.poll_devices(clock, False)
-                    elif second % 15 == 0:
-                        engine.refresh_devices()
+                    poll(clock)
+                    engine.poll_devices(clock, False)
                     if second % 2 == 0:
-                        probe.get("/api/ping")
+                        probe.get("/api/ping?client=tray")
                         traffic += probe.size
                     if second % 3 == 0:
-                        ping = probe.get("/api/ping?window=1")
+                        ping = probe.get("/api/ping?window=1&client=studio")
                         traffic += probe.size
                         if not ping.get("revision") or ping["revision"] != snapshot.get("revision"):
                             snapshot = probe.get("/api/state")
                             traffic += probe.size
                             state_count += 1
-                samples.append((time.perf_counter() - start) * 1000)
-        print(f"Simulated 60 s, 24 presets, UI + tray. Median of 5 runs: {statistics.median(samples):.2f} ms, "
-              f"{state_count} full snapshot{'s' if state_count != 1 else ''}, "
-              f"{traffic:,} JSON bytes, {disk:,} code bytes read.")
+                return (time.perf_counter() - start) * 1000, state_count, traffic, disk
+
+        disk = 0
+        with patch.object(Path, "read_bytes", counted), patch.object(server.hashlib, "file_digest", counted_digest), \
+                patch.object(server.time, "monotonic", lambda: clock):
+            for duration, warm in ((60, False), (300, True)):
+                results = [measure(duration, warm) for _ in range(5)]
+                ms, count, traffic, read = map(statistics.median, zip(*results))
+                print(f"Simulated {duration} s ({'warm' if warm else 'cold'}), 24 presets, Studio + tray. "
+                      f"Median of 5 runs: {ms:.2f} ms, {count} full snapshot{'s' if count != 1 else ''}, "
+                      f"{traffic:,} JSON bytes, {read:,} code bytes read.")
 
 
 
@@ -276,7 +290,7 @@ class AssetTests(unittest.TestCase):
                 patch.object(server, "_code_cache", {}):
             probe = Probe()
             previous = server.page_version()
-            for name in ("studio.js", "studio.css", "meter-engine.js", "meter-worklet.js",
+            for name in ("studio.js", "studio.css", "guide.js", "guide.css", "meter-engine.js", "meter-worklet.js",
                          "tuner.js", "tuner.css", "tuner-worker.js"):
                 (Path(tmp) / name).write_bytes(b"/* test */")
                 self.assertEqual(b"/* test */", probe.get("/" + name))

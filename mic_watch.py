@@ -36,6 +36,7 @@ class VoiceLevel:
         self.clips = deque(maxlen=8)
         self.floor = None
         self._count = 0
+        self._changed = False
 
     def feed(self, peak, now=0.0):
         if not (math.isfinite(peak) and peak > 1e-6):
@@ -51,12 +52,13 @@ class VoiceLevel:
             while self.speech and now - self.speech[0][0] > WINDOW:
                 self.speech.popleft()
             self.speech.append((now, db))
+            self._changed = True
             if db >= CLIP_DB:
                 self.clips.append(now)
 
     def estimate(self):
         """{speech, peak} in dBFS before effects, or None until there has been enough speech."""
-        if len(self.speech) < NEEDED:
+        if len(self.speech) < NEEDED or (self.last is not None and not self._changed):
             return self.last
         values = sorted(db for _, db in self.speech)
         top = values[int(len(values) * .98)]
@@ -64,6 +66,7 @@ class VoiceLevel:
         mean = 10 * math.log10(sum(10 ** (v / 10) for v in used) / len(used))
         self.last = {"speech": round(mean - CREST, 1), "peak": round(values[int(len(values) * .995)], 1)}
         self.heard_at = self.speech[-1][0]
+        self._changed = False
         return self.last
 
     def clipping(self, now):
@@ -103,23 +106,54 @@ class History:
     def __init__(self, path):
         self.path, self.points, self.events = path, [], []
         try:
+            # The normal 1,500 rows total a few hundred kilobytes. A damaged
+            # or unrelated export should never hold up microphone startup.
+            if path.stat().st_size > 8 * 1024 * 1024:
+                return
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-            self.points = [p for p in map(self._point, data["points"]) if p]
-            self.events = [{"t": float(e["t"]), "kind": "format", "text": str(e["text"])[:120], "device": str(e["device"])}
-                           for e in data["events"] if math.isfinite(float(e["t"]))]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            points, events = data.get("points"), data.get("events")
+            if isinstance(points, list):
+                self.points = [p for p in map(self._point, points) if p]
+            if isinstance(events, list):
+                self.events = [e for e in map(self._event, events) if e]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             pass  # missing or damaged: start again, nothing else depends on it
         self.points.sort(key=lambda p: p["t"])
+        self.events.sort(key=lambda e: e["t"])
+        self._trim()
+
+    @staticmethod
+    def _time(value):
+        t = float(value)
+        # A far-future date would cause _trim to discard all the valid history.
+        if isinstance(value, bool) or not 0 <= t <= time.time() + 86400:
+            raise ValueError("Invalid history timestamp.")
+        return t
+
+    @classmethod
+    def _event(cls, event):
+        try:
+            if not isinstance(event["device"], str) or not isinstance(event["text"], str):
+                return None
+            return {"t": cls._time(event["t"]), "kind": "format", "text": event["text"][:120], "device": event["device"][:512]}
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
 
     @staticmethod
     def _point(p):
         try:
-            out = {k: float(p[k]) for k in ("t", "speech", "gain")}
-            out["room"] = None if p.get("room") is None else float(p["room"])
-            if not all(math.isfinite(v) for v in out.values() if v is not None):
+            if not isinstance(p, dict) or not isinstance(p.get("device"), str) or len(p["device"]) > 512:
                 return None
-            return {**out, "source": "auto" if p["source"] == "auto" else "live", "device": str(p["device"]),
-                    "channels": int(p["channels"]) if p.get("channels") else None}
+            if any(isinstance(p.get(k), bool) for k in ("speech", "gain", "room", "channels")):
+                return None
+            t, speech, gain = History._time(p["t"]), float(p["speech"]), float(p["gain"])
+            room = None if p.get("room") is None else float(p["room"])
+            channels = int(p["channels"]) if p.get("channels") else None
+            if not (-160 <= speech <= 0 and -12 <= gain <= 24 and (room is None or -180 <= room <= 0)
+                    and (channels is None or 1 <= channels <= 256) and p["source"] in ("live", "auto")):
+                return None
+            return {"t": t, "speech": speech, "gain": gain, "room": room, "source": p["source"],
+                    "device": p["device"], "channels": channels}
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
 
@@ -137,10 +171,13 @@ class History:
             return True
         return False
 
-    def text(self):
+    def _trim(self):
         newest = self.points[-1]["t"] if self.points else 0
         self.points = [p for p in self.points if p["t"] > newest - self.DAYS * 86400][-self.KEEP:]
         self.events = self.events[-100:]
+
+    def text(self):
+        self._trim()
         return json.dumps({"points": self.points, "events": self.events})
 
     def public(self, device, target):
@@ -175,12 +212,12 @@ class History:
                 continue
             if room * moved > 0 and abs(room) >= abs(moved) * .5:
                 formats = [e for e in events if same[0]["t"] <= e["t"] <= same[-1]["t"]]
-                why = ("Your room changed by about as much as your voice, so the mic signal itself was turned " + ("down" if moved > 0 else "up") + ". "
+                why = ("Your voice and room levels moved together. The input may have been turned " + ("down" if moved > 0 else "up") + ". "
                        + ("Windows changed the mic format in that time, which is the likely reason." if formats else
                           "The usual reasons are the gain knob or a changed mic format in Windows."))
             elif abs(room) <= 2:
-                why = "Your room sounds the same as before, so the mic is fine: you are " + (
-                    "further from it or speaking softer." if moved > 0 else "closer to it or speaking louder.")
+                why = "The room level is steady. You may be " + (
+                    "further from it or speaking more softly." if moved > 0 else "closer to it or speaking louder.")
             break
         return {"title": f"Your voice is {size} than at the start", "why": (why or "There is not enough data yet to tell why.") + advice}
 
@@ -204,16 +241,61 @@ def _release(pointer):
         C.WINFUNCTYPE(C.c_ulong, C.c_void_p)(table[2])(pointer)
 
 
+def _devices():
+    enumerator = C.c_void_p()
+    clsid, iid = _GUID("BCDE0395-E52F-467C-8E3D-C4579291692E"), _GUID("A95664D2-9614-4F35-A746-DE8DB63617E6")
+    C.oledll.ole32.CoCreateInstance(C.byref(clsid), None, 23, C.byref(iid), C.byref(enumerator))
+    return enumerator
+
+
+def _endpoint_id(device):
+    ident = C.c_wchar_p()
+    _method(device, 5, (C.POINTER(C.c_wchar_p),), C.byref(ident))
+    try:
+        return ident.value
+    finally:
+        C.windll.ole32.CoTaskMemFree(ident)
+
+
+def default_outputs():
+    """Return the multimedia and communications endpoint IDs without opening any stream.
+
+    A cached list of devices is refreshed by MicMonitor --list on topology
+    changes. Querying just its two default roles avoids a recurring .NET launch.
+    Called only on a background thread.
+    """
+    if C.windll.ole32.CoInitializeEx(None, 0) < 0:
+        raise OSError("Could not initialize the Windows audio device list")
+    enumerator = None
+    try:
+        enumerator = _devices()
+        result = []
+        for role in (1, 2):
+            device = C.c_void_p()
+            try:
+                _method(enumerator, 4, (C.c_int, C.c_int, C.POINTER(C.c_void_p)), 0, role, C.byref(device))
+                result.append(_endpoint_id(device))
+            except OSError as exc:
+                if (getattr(exc, "winerror", 0) or 0) & 0xffffffff != 0x80070490:  # E_NOTFOUND
+                    raise
+                result.append(None)
+            finally:
+                _release(device)
+        return tuple(result)
+    finally:
+        _release(enumerator)
+        C.windll.ole32.CoUninitialize()
+
+
 class Meter:
     """IAudioMeterInformation of one capture endpoint. Use and close it on the thread that made it."""
 
     def __init__(self, guid):
         self.meter = C.c_void_p()
         enumerator, device = C.c_void_p(), C.c_void_p()
-        clsid, iid = _GUID("BCDE0395-E52F-467C-8E3D-C4579291692E"), _GUID("A95664D2-9614-4F35-A746-DE8DB63617E6")
         meter_iid = _GUID("C02216F6-8C67-4B5B-9D00-D008E73E0064")
         try:
-            C.OleDLL("ole32").CoCreateInstance(C.byref(clsid), None, 23, C.byref(iid), C.byref(enumerator))
+            enumerator = _devices()
             _method(enumerator, 5, (C.c_wchar_p, C.POINTER(C.c_void_p)), "{0.0.1.00000000}." + guid, C.byref(device))
             _method(device, 3, (C.POINTER(_GUID), C.c_uint32, C.c_void_p, C.POINTER(C.c_void_p)),
                     C.byref(meter_iid), 23, None, C.byref(self.meter))
@@ -264,7 +346,14 @@ class MicWatch:
             return self._level.estimate(), self._level.clipping(time.monotonic())
 
     def _run(self):
-        C.windll.ole32.CoInitializeEx(None, 0)
+        initialized = C.windll.ole32.CoInitializeEx(None, 0) >= 0
+        try:
+            self._sample()
+        finally:
+            if initialized:
+                C.windll.ole32.CoUninitialize()
+
+    def _sample(self):
         meter = current = None
         while not self.stop.is_set():
             try:
@@ -279,9 +368,12 @@ class MicWatch:
                     continue
                 if meter is None:
                     meter = self._open(wanted)
+                level = self._level
                 peak = meter.peak()
                 with self._lock:
-                    self._level.feed(peak, time.monotonic())
+                    # A format/device change may reset the level during a slow read.
+                    if level is self._level:
+                        level.feed(peak, time.monotonic())
                 self.stop.wait(POLL if peak > 0 else .5)
             except Exception as e:  # noqa: BLE001 - unplugged, driver reset, Windows Audio restarting: try again
                 if not self._reported:
@@ -293,6 +385,7 @@ class MicWatch:
                 except OSError:
                     pass
                 meter = None
+                self.reset()
                 self.stop.wait(5)
         if meter:
             meter.close()

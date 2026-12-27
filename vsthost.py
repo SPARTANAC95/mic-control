@@ -43,7 +43,7 @@ def audio_master(effect, opcode, index, value, ptr, opt):
 
 
 class Plugin:
-    def __init__(self, path, rate=RATE, block=512):
+    def __init__(self, path, rate=RATE, block=512, *, defer_start=False):
         self.lib = C.WinDLL(path)
         main = C.CFUNCTYPE(C.POINTER(AEffect), AudioMaster)(("VSTPluginMain", self.lib))
         self.eff = main(audio_master)
@@ -58,9 +58,30 @@ class Plugin:
         self.call(0)                    # effOpen
         self.call(10, opt=float(rate))  # effSetSampleRate
         self.call(11, value=block)      # effSetBlockSize
+        self.block = block
+        self._started = False
+        if not defer_start:
+            self.start()
+
+    def start(self):
+        if self.eff is None:
+            raise RuntimeError("Cannot start a closed plugin.")
+        if self._started:
+            return
         self.call(12, value=1)          # effMainsChanged on
         self.call(71)                   # effStartProcess
-        self.block = block
+        self._started = True
+
+    def close(self):
+        if self.eff is None:
+            return
+        try:
+            if self._started:
+                self.call(72)           # effStopProcess
+                self.call(12, value=0)  # effMainsChanged off
+        finally:
+            self.call(1)                # effClose
+            self.eff = None
 
     @property
     def latency(self):

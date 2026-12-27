@@ -18,6 +18,7 @@ import copy
 import json
 import math
 import re
+from collections import OrderedDict
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -96,6 +97,9 @@ NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
 class Library:
     """The bundled plugins: their controls (from catalog.json) and how to put them in the config."""
 
+    MAX_CHUNKS = 400
+    MAX_CHUNK_BYTES = 8 << 20
+
     def __init__(self, catalog_file=CATALOG_FILE):
         self.load_error = None
         try:
@@ -112,7 +116,8 @@ class Library:
         self.direct_smart = False   # direct input preference, independent of presets and the cable
         self.smart_installed = True  # the Windows host additionally validates its installed copy
         self.hosts = {}       # plugin id -> loaded VST instance, only for chunk-based plugins
-        self.chunk_cache = {}  # (plugin id, values) -> base64 chunk
+        self.chunk_cache = OrderedDict()  # (plugin id, ordered values) -> base64 chunk
+        self.chunk_bytes = 0
         self.failures = []     # plugins that couldn't produce their state (logged by the server)
         self.disabled = set()  # plugin ids switched off after crashing the audio service (settings keep them)
         # plugin files actually present (tools/get_plugins.py fetches them); a missing one is simply skipped
@@ -129,6 +134,7 @@ class Library:
         for pid, p in self.plugins.items():
             out[pid] = {k: v for k, v in p.items() if k != "byname"}
             out[pid]["params"] = [{k: v for k, v in q.items() if k != "nums"} for q in p["params"]]
+            out[pid]["latency"] = self.latency_frames(pid, values={})  # App defaults at 48 kHz.
             out[pid]["installed"] = p["file"] in self.files
         return out
 
@@ -192,9 +198,8 @@ class Library:
         full = {q["name"]: q["default"] for q in p["params"]}
         full.update({k: v for k, v in values.items() if k in full})
         dll = Path(plugin_dir) / p["file"]
-        names = f'VSTPlugin: Library "{dll}" ' + " ".join(f'"{name}" {value:.6f}' for name, value in full.items())
         if p["route"] == "names":
-            return names
+            return f'VSTPlugin: Library "{dll}" ' + " ".join(f'"{name}" {value:.6f}' for name, value in full.items())
         try:
             return f'VSTPlugin: Library "{dll}" ChunkData "{self.chunk(pid, full)}"'
         except OSError as e:
@@ -205,27 +210,66 @@ class Library:
             return f'VSTPlugin: Library "{dll}"'
 
     def chunk(self, pid, full):
-        key = (pid, json.dumps(full, sort_keys=True))
-        if key not in self.chunk_cache:
-            host = self.hosts.get(pid)
-            if host is None:
-                from vsthost import Plugin  # loaded only when a chunk-based plugin is used
-                host = self.hosts[pid] = Plugin(str(APP_DIR / "plugins" / self.plugins[pid]["file"]))
-            for q in self.plugins[pid]["params"]:
-                host.set(q["index"], float(full[q["name"]]))
-            data = host.chunk()
-            if not data:
-                raise OSError(f"{pid} returned an empty state")
-            if len(self.chunk_cache) > 400:
-                self.chunk_cache.clear()
-            self.chunk_cache[key] = base64.b64encode(data).decode()
-        return self.chunk_cache[key]
+        # Catalog order is stable even if a caller built its dict in a different order.
+        # An EQ slider can request hundreds of states without changing the other VSTs.
+        params = self.plugins[pid]["params"]
+        key = (pid, tuple(full[q["name"]] for q in params))
+        cached = self.chunk_cache.get(key)
+        if cached is not None:
+            self.chunk_cache.move_to_end(key)
+            return cached
+        host = self.hosts.get(pid)
+        if host is None:
+            from vsthost import Plugin  # loaded only when a chunk-based plugin is used
+            host = self.hosts[pid] = Plugin(str(APP_DIR / "plugins" / self.plugins[pid]["file"]))
+        for q in params:
+            host.set(q["index"], float(full[q["name"]]))
+        data = host.chunk()
+        if not data:
+            raise OSError(f"{pid} returned an empty state")
+        encoded = base64.b64encode(data).decode()
+        if len(encoded) <= self.MAX_CHUNK_BYTES:
+            self.chunk_cache[key] = encoded
+            self.chunk_bytes += len(encoded)
+            while len(self.chunk_cache) > self.MAX_CHUNKS or self.chunk_bytes > self.MAX_CHUNK_BYTES:
+                self.chunk_bytes -= len(self.chunk_cache.popitem(last=False)[1])
+        return encoded
+
+    def latency_frames(self, pid, rate=48000, values=None):
+        """Plugin buffering in samples. Pass normalized slot values (even {}) for rack effects.
+
+        The catalog records a freshly loaded VST at 48 kHz. These transitions were measured
+        from the supported DLLs after setting the host rate and controls. Never load a DLL
+        on a status query. With no slot, use the fixed chain's Live EQ and ISP limiter.
+        """
+        plugin = self.plugins[pid]
+        frames = plugin.get("latency", 0)
+        if pid == "rnnoise" and not frames:
+            return 960  # Two unreported 10 ms blocks at the only supported rate.
+        if pid == "loudmax" and "ISP Detection" in plugin["byname"]:
+            isp = values is None or values.get("ISP Detection", plugin["byname"]["ISP Detection"]["default"]) > .5
+            return round(rate / 800) + (6 if isp else 0)
+        if pid == "slickeq" and "Quality" in plugin["byname"]:
+            # Choice labels are sampled near each region's centre. The DLL switches
+            # at these exact boundaries, including for old continuous controls.
+            quality = 1 if values is None else values.get("Quality", plugin["byname"]["Quality"]["default"])
+            if quality >= .75 or rate >= 100000:
+                return 0
+            if quality >= .25:
+                return 8 if rate >= 50000 else 16
+            return 171 if rate >= 50000 else frames
+        if pid == "kotelnikov" and rate >= 70000:
+            return 8
+        if pid == "nova" and rate > 48000:
+            return 25 if rate <= 96000 else 0
+        if pid == "graillon" and rate > 50000:
+            if rate in (352800, 384000):
+                return 6137 if rate == 352800 else 6681
+            return frames * (2 if rate <= 100000 else 4)
+        return frames
 
     def latency_ms(self, pid, rate=48000):
-        frames = self.plugins[pid]["latency"]
-        if pid == "rnnoise" and not frames:
-            frames = 960  # Actual buffering in the bundled VST.
-        return frames / rate * 1000
+        return self.latency_frames(pid, rate) * 1000 / rate
 
 
 def _num(text):
@@ -431,8 +475,14 @@ def rack_lines(lib, rack, plugin_dir):
     return [lib.line(slot["plugin"], slot["values"], plugin_dir) for slot in rack if slot["on"] and lib.usable(slot["plugin"])]
 
 
+def _gain_text(db):
+    # The editor stores hundredths. Preserve those in the APO path too,
+    # keeping existing one-decimal files stable on launch.
+    return f"{db:.2f}" if round(db, 1) != db else f"{db:.1f}"
+
+
 def voice_lines(s, lib, plugin_dir):
-    lines = [f"Preamp: {s['gain']:.1f} dB"]
+    lines = [f"Preamp: {_gain_text(s['gain'])} dB"]
     if s["lowcut"]["on"]:
         f = s["lowcut"]["freq"]
         # two stacked high-passes = 24 dB/octave Butterworth
@@ -461,7 +511,7 @@ def voice_lines(s, lib, plugin_dir):
     for name, kind in BAND_FILTERS:
         b = s[name]
         if b["gain"]:
-            lines.append(f"Filter: ON {kind} Fc {b['freq']:g} Hz Gain {b['gain']:.1f} dB Q {b['q']:.2f}")
+            lines.append(f"Filter: ON {kind} Fc {b['freq']:g} Hz Gain {_gain_text(b['gain'])} dB Q {b['q']:.2f}")
     if s["hicut"]["on"]:
         lines.append(f"Filter: ON LPQ Fc {s['hicut']['freq']:g} Hz Q 0.71")
     if s["warmth"]["on"] and lib.usable("slickeq"):
@@ -475,7 +525,7 @@ def voice_lines(s, lib, plugin_dir):
 
 def guitar_lines(g, lib, plugin_dir):
     f = g["lowcut"]
-    lines = [f"Preamp: {g['gain']:.1f} dB", f"Filter: ON HPQ Fc {f:g} Hz Q 0.54", f"Filter: ON HPQ Fc {f:g} Hz Q 1.31"]
+    lines = [f"Preamp: {_gain_text(g['gain'])} dB", f"Filter: ON HPQ Fc {f:g} Hz Q 0.54", f"Filter: ON HPQ Fc {f:g} Hz Q 1.31"]
     if g["gate"]["on"] and "reagate" not in lib.disabled and lib.has_file(GATE_DLL):
         lines.append(vst_names_line(Path(plugin_dir) / GATE_DLL, guitar_gate_params(g["gate"])))
     for key, spec in (("bass", "LSC Fc 120 Hz Gain {:.1f} dB Q 0.70"), ("mid", "PK Fc 750 Hz Gain {:.1f} dB Q 0.80"),
@@ -494,35 +544,63 @@ def guitar_lines(g, lib, plugin_dir):
     return lines + rack_lines(lib, g["rack"], plugin_dir)
 
 
-def rack_latency_ms(slots, lib, rate):
-    """Count each audible insert using the same quality setting as the rendered plugin."""
-    total = 0.0
+def _rack_delays(slots, lib, rate):
     for slot in slots:
         pid = slot["plugin"]
-        if not slot["on"] or not lib.usable(pid):
-            continue
-        if pid == "slickeq":
-            quality = lib.plugins[pid]["byname"].get("Quality")
-            if quality and quality.get("choices"):
-                pos = slot["values"].get("Quality", quality["default"])
-                mode = min(quality["choices"], key=lambda c: abs(c["value"] - pos))["text"]
-                if mode == "Live":
-                    continue
-                if mode == "Eco":
-                    total += 16 / rate * 1000
-                    continue
-        total += lib.latency_ms(pid, rate)
-    return total
+        if slot["on"] and lib.usable(pid):
+            yield "rack", pid, lib.latency_frames(pid, rate, slot["values"])
+
+
+def rack_latency_frames(slots, lib, rate):
+    """Count each audible insert using the same quality setting as the rendered plugin."""
+    return sum(frames for _, _, frames in _rack_delays(slots, lib, rate))
+
+
+def rack_latency_ms(slots, lib, rate):
+    return rack_latency_frames(slots, lib, rate) * 1000 / rate
+
+
+def _delay_stages(s, lib, rate, guitar=False):
+    """One source for the compact delay readout and the on-demand per-effect list."""
+    if not s["enabled"]:
+        return
+    if guitar:
+        if s["route"] != "guitar" or s["guitar"]["mute"]:
+            return
+        yield from _rack_delays(s["guitar"]["rack"], lib, rate)
+    else:
+        if s["denoise"]["on"] and rate == 48000:
+            model = s["denoise"].get("model", "rnnoise")
+            if lib.usable(model):
+                yield "denoise", model, lib.latency_frames(model, rate)
+        for control, pid in (("deesser", "nova"), ("comp", "kotelnikov")):
+            if s[control]["on"] and lib.usable(pid):
+                yield control, pid, lib.latency_frames(pid, rate)
+        yield from _rack_delays(s["rack"], lib, rate)
+    if s["limiter"]["on"] and lib.usable("loudmax"):
+        yield "limiter", "loudmax", lib.latency_frames("loudmax", rate)
+
+
+def _delay_ms(s, lib, rate, guitar):
+    total = sum(frames for _, _, frames in _delay_stages(s, lib, rate, guitar))
+    return round(total * 1000 / rate, 1)
 
 
 def guitar_latency_ms(s, lib, rate=48000):
     """Delay the guitar's plugins add on top of the monitor itself."""
-    if s["route"] != "guitar" or not s["enabled"] or s["guitar"]["mute"]:
-        return 0.0
-    total = rack_latency_ms(s["guitar"]["rack"], lib, rate)
-    if s["limiter"]["on"] and lib.usable("loudmax"):
-        total += lib.latency_ms("loudmax", rate)
-    return round(total, 1)
+    return _delay_ms(s, lib, rate, True)
+
+
+def chain_latency_ms(s, lib, rate=48000):
+    """Plugin lookahead and internal buffering on the standard voice route."""
+    return _delay_ms(s, lib, rate, False)
+
+
+def delay_breakdown(s, lib, rate, guitar=False):
+    """Delay is serial along a single path. Parallel voice and guitar times never add."""
+    stages = [dict(control=control, plugin=pid, frames=frames)
+              for control, pid, frames in _delay_stages(s, lib, rate, guitar) if frames]
+    return dict(frames=sum(row["frames"] for row in stages), stages=stages)
 
 
 def render(s, lib, pattern, plugin_dir, bypass=False):
@@ -572,23 +650,6 @@ def render(s, lib, pattern, plugin_dir, bypass=False):
         lines += ["Else:", "Copy: 1=0.0"]
     lines.append("EndIf:")
     return "\n".join(lines) + "\n"
-
-
-def chain_latency_ms(s, lib, rate=48000):
-    """Plugin lookahead and internal buffering on the standard voice route."""
-    if not s["enabled"]:
-        return 0.0
-    ids = []
-    if s["denoise"]["on"] and rate == 48000:
-        ids.append(s["denoise"].get("model", "rnnoise"))
-    if s["deesser"]["on"]:
-        ids.append("nova")
-    if s["comp"]["on"]:
-        ids.append("kotelnikov")
-    inserts = rack_latency_ms(s["rack"], lib, rate)
-    if s["limiter"]["on"]:
-        ids.append("loudmax")
-    return round(inserts + sum(lib.latency_ms(i, rate) for i in ids if lib.usable(i)), 1)
 
 
 def builtin_presets(lib):
@@ -802,8 +863,9 @@ def render_sound(lib, mode, plugin_dir):
 
 
 def sound_latency_ms(lib, mode, rate=48000):
-    return round(sum(lib.latency_ms(pid, rate) for pid, _ in SOUND_MODES[sound_mode(mode)]["stages"]
-                     if lib.has(pid) and sound_source(lib, pid)), 1)  # ReaComp adds no delay
+    total = sum(lib.latency_frames(pid, rate) for pid, _ in SOUND_MODES[sound_mode(mode)]["stages"]
+                if lib.has(pid) and sound_source(lib, pid))  # ReaComp adds no delay
+    return round(total * 1000 / rate, 1)
 
 
 def sound_public():

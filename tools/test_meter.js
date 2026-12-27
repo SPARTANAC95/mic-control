@@ -70,6 +70,19 @@ for (const rate of [32000, 44100, 48000, 88200, 96000, 192000]) {
   assert.equal(render(mono), false);
   assert.equal(packets.length, 2);
 }
+{
+  const {render, packets} = processor(48000);
+  const partial = new Float32Array(480).fill(1);
+  const signal = new Float32Array(960).fill(.25);
+  render(partial);
+  render(signal, new Float32Array(960));
+  render(partial, partial);
+  render(signal);
+  assert.deepEqual(packets, [
+    [.25, 0, .0625, 0, 0, 2, .03, 960],
+    [.25, .25, .0625, .0625, 0, 1, .06, 960]
+  ], 'A channel change must start a fresh window');
+}
 
 async function wrapper() {
   let loads = 0, connected = 0, node;

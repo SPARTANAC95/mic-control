@@ -12,9 +12,10 @@ def main(folder):
     os.environ.update(MICCONTROL_HOME=str(folder), MICCONTROL_APO_CONFIG=str(folder / 'apo'))
     import server
 
-    server.PORT = 47827
-    server.URL = 'http://127.0.0.1:47827/'
-    server.ALLOWED_HOSTS = {'127.0.0.1:47827'}
+    # Keep the off-screen WPF smoke test independent of browser UI checks.
+    server.PORT = 47828 if '--desktop-test' in sys.argv else 47827
+    server.URL = f'http://127.0.0.1:{server.PORT}/'
+    server.ALLOWED_HOSTS = {f'127.0.0.1:{server.PORT}'}
     server.apo_paths = lambda: (folder, folder / 'apo')
     server.capture_devices = lambda: [dict(
         id='{11111111-1111-1111-1111-111111111111}', name='Analogue 1 + 2', adapter='Focusrite USB Audio',

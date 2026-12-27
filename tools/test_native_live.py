@@ -427,7 +427,14 @@ class EngineTests(unittest.TestCase):
         self.enterContext(patch.object(server, "app", self.e))
         board = Mock(lock=threading.RLock(), route_input="usb")
         self.enterContext(patch.object(server, "board", board))
+        with self.assertRaisesRegex(ValueError, "Disconnect chat"):
+            self.api("/api/detach", {})
+        self.assertFalse(self.e.detached)
+        board.route_input = None
         self.api("/api/detach", {})
+        with self.assertRaisesRegex(ValueError, "Reconnect"):
+            server.soundboard_action("route", {"on": True, "mic": True})
+        board.route_input = "usb"  # defensive check even for a legacy sender
         with self.assertRaisesRegex(ValueError, "Soundboard"):
             self.change(start=True)
         board.route_input = None

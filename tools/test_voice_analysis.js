@@ -2,7 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 require('../voice-analysis.js');
-const {analyze, analyzeProcessed, comparisonGains, reviewSaved} = globalThis.VoiceAnalysis;
+const {analyze, analyzeMeter, analyzeProcessed, comparisonGains, createMatcher, playbackGains, reviewSaved} = globalThis.VoiceAnalysis;
 const rate = 48000;
 const amp = db => 10 ** (db / 20);
 const close = (actual, expected, precision = .001) =>
@@ -233,3 +233,108 @@ assert.throws(() => reviewSaved(flat, muted.subarray(0, 24)));
 assert.throws(() => reviewSaved(flat, tail.fill(NaN, tail.length - 1), rate, false));
 console.log('Saved sound checks passed. Cues, gain compensation, sustained dips, silence and invalid audio.');
 console.log('Voice analysis passed. Five rates, room and speech validation, gain, gate, suppression, brightness, dynamics, delay and playback matching.');
+
+// A meter sees no PCM. Its peak/power values should still give the same gain,
+// noise and conservative gate decisions as a Voice Lab take.
+function metered(x, settings=defaults, hz=rate) {
+  const frames=[];
+  for (let i=0; i<Math.floor(x.length*50/hz); i++) {
+    const start=Math.round(i*hz/50), end=Math.round((i+1)*hz/50);
+    let p=0, pk=0;
+    for (let j=start;j<end;j++) {p+=x[j]*x[j];pk=Math.max(pk,Math.abs(x[j]));}
+    frames.push({p:p/(end-start),pk});
+  }
+  return analyzeMeter(frames.slice(0,150),frames.slice(150),settings);
+}
+for (const hz of [16000, 22050, 44100, 48000, 96000]) {
+  const take=clip({hz,room:()=>-68,speech:i=>i<100?-35:i<155?-50:-30});
+  const raw=analyze(take,defaults,hz), meter=metered(take,defaults,hz);
+  assert.equal(raw.trusted,true);
+  assert.ok(raw.quietAt>=5 && raw.quietAt<6);
+  for(const key of ['valid','trusted','speech','noise','snr','gain','gate','peak','limited','gateSafe','voicedSeconds'])
+    assert.equal(meter[key],raw[key],key);
+  const adaptive=metered(take,{...defaults,smartGate:true},hz);
+  assert.equal(adaptive.gateSafe,false);
+  assert.equal(option(adaptive,'gate.thresh'),undefined);
+}
+for(const report of [silent,unstable,noisy,bump,overloaded,metered(faint),metered(clipped),metered(noise),
+    metered(quiet.slice().fill(.06,3*rate)),metered(quiet,{...defaults, route:'guitar',guitar:{mute:false}}),
+    analyzeMeter([],[]),analyzeMeter(Array(140).fill({pk:.01,p:.1}),Array(280).fill({pk:.02,p:1e-5})),
+    analyzeMeter(Array(140).fill({pk:NaN,p:1e-5}),Array(280).fill({pk:.1,p:.005}))]){
+  assert.equal(report.trusted,false,JSON.stringify(report));
+  assert.ok(report.guidance || report.reason);
+  assert.ok(!report.recommendations.some(r=>r.selected));
+}
+const near=quiet.slice();near[rate*3+2]=.97;
+for(const report of [analyze(near),metered(near)]){
+  assert.equal(report.trusted,false);
+  assert.equal(report.clipCount,0);
+  assert.match(report.guidance,/nearly/);
+  assert.equal(report.peakAt,3);
+}
+const clicks=clip({room:()=>-71,speech:()=>-43});
+for(const frame of [80,101,113,205,222])clicks[rate*3+960*frame]=.6;
+for(const report of [analyze(clicks),metered(clicks)]){
+  assert.equal(report.trusted,false);
+  assert.match(report.guidance,/peak/);
+  close(report.speech,-43);
+  assert.ok(report.peakAfterGain<=-3);
+}
+const gentle=clip({room:()=>-71,speech:()=>-39});
+gentle[rate*6]=amp(-17.9);
+for(const report of [analyze(gentle,{...defaults,gain:19}),metered(gentle,{...defaults,gain:19})]){
+  assert.equal(report.trusted,true);
+  assert.equal(report.optionalTrim,true);
+  assert.equal(report.gain,14.5);
+  assert.ok(!report.recommendations.some(r=>r.selected));
+}
+assert.equal(option(analyze(quiet,{...defaults,denoise:{on:true,model:'df3',strength:'light'}}),'denoise.on'),undefined);
+for(const hasRoom of [false,true]){
+  const versions=[dry,softer,delayed,chopped,clipped.slice(0,dry.length),louder,new Float32Array(dry.length)];
+  const incremental=createMatcher(rate,hasRoom), metrics=[];
+  for(let i=0;i<versions.length;i++){
+    metrics.push(incremental(versions[i]));
+    assert.deepEqual(playbackGains(metrics),comparisonGains(versions.slice(0,i+1),rate,hasRoom));
+  }
+  metrics.splice(2,1);versions.splice(2,1);
+  assert.deepEqual(playbackGains(metrics),comparisonGains(versions,rate,hasRoom));
+}
+console.log('Meter/PCM agreement, optional trim, quiet cue, noisy takes, peak protection and incremental playback matching passed.');
+
+// Run the real audio worklet code against mock input buffers. Never open an
+// audio endpoint or substitute the left microphone for a missing right one.
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+let Capture;
+const fakeRate=8000;
+vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','voice-capture.js'),'utf8'),{
+  sampleRate:fakeRate,registerProcessor:(_,processor)=>Capture=processor,
+  AudioWorkletProcessor:class {constructor(){this.messages=[];this.port={postMessage:data=>this.messages.push(data)};}}
+});
+const inputNode=(input,seconds=20)=>{
+  const node=new Capture({processorOptions:{seconds}});
+  node.port.onmessage({data:{arm:true,input}});
+  return node;
+};
+const left=new Float32Array(fakeRate).fill(.5),right=new Float32Array(fakeRate).fill(-.25);
+let node=inputNode(2);
+assert.equal(node.process([[left]]),false);
+assert.match(node.messages[0].error,/Input 2/);
+for(const channel of [0,1,2]){
+  const node=inputNode(channel);
+  for(let i=0;i<7;i++)assert.equal(node.process([[left,right]]),true);
+  node.port.onmessage({data:'finish'});
+  const pcm=node.messages.at(-1).samples;
+  assert.equal(pcm.length,fakeRate*7-Math.round(fakeRate*.65));
+  assert.ok(pcm.every(x=>x===[.125,.5,-.25][channel]));
+  assert.equal(node.process([[left,right]]),false);
+}
+for(const badInput of [[],[[left]],[[left,right.slice().fill(NaN)]]]){
+  const node=inputNode(2);
+  node.process([[left,right]]);
+  assert.equal(node.process(badInput),false);
+  assert.ok(node.messages.at(-1).error);
+}
+node=inputNode(0,8);
+for(let i=0;i<9;i++)node.process([[left,right]]);
+assert.equal(node.messages.at(-1).samples.length,8*fakeRate);
+console.log('Capture channel isolation, discontinuity handling, early finish and cable duration passed.');

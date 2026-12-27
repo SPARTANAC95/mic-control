@@ -239,7 +239,10 @@ impl Spec {
 impl Graph {
     pub fn process(&mut self, block: &mut Frame) {
         for v in &mut *block {
-            *v = if v.is_finite() {
+            // Match the offline renderer's +18 dB headroom. A corrupt
+            // but finite value can overflow after gain and poison filter
+            // history long after the bad packet has passed.
+            *v = if v.abs() <= 8. {
                 (f64::from(*v) * self.gain) as f32
             } else {
                 self.invalid += 1;

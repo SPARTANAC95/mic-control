@@ -1,24 +1,25 @@
 @font-face{font-family:'Inter Local';src:url('/fonts/inter-ext.woff2') format('woff2');font-weight:100 900;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
 @font-face{font-family:'Inter Local';src:url('/fonts/inter.woff2') format('woff2');font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
-/* Beacon workspace. Layout and color tokens are shared by the editor and tools. */
+/* Common shell for the Studio editor and the optional tools. */
 :root {
-  --bg:#101010; --rail:#191919; --card:#18181a; --card-2:#232325; --well:#111112;
-  --line:#ffffff10; --line-2:#363639; --track:#414145;
-  --text:#f6f6f7; --text-2:#e9e9ed; --muted:#c4c4ca; --dim:#adadb3; --faint:#94949b;
-  --accent:#8bc1ff; --green:#65debb; --blue:#70b4ff; --primary:#5299f3;
-  --font:'Inter Local','Segoe UI',sans-serif; --title:var(--font); --mono:var(--font);
-  --radius:16px; --left:17px; --right:22px; --hover:#ffffff0c; --chosen:#2d2d2f;
+  --bg:#101215; --rail:#15181c; --card:#191c21; --card-2:#23282e; --well:#101418;
+  --line:#2c3036; --line-2:#3c434b; --track:#434c56;
+  --text:#f4f6f8; --text-2:#dce2e8; --muted:#bec7d0; --dim:#a8b2bd; --faint:#949fae;
+  --accent:#71e4ba; --green:#71e4ba; --blue:#7bbeff; --primary:#71e4ba;
+  --yellow:#ffc478; --red:#ff95a7; --draft:#342b1e; --selected:#1d3431;
+  --font:'Inter Local','Segoe UI',sans-serif; --title:'Lexend',var(--font); --mono:var(--font);
+  --radius:13px; --left:21px; --right:22px; --hover:#ffffff0d; --chosen:#282e35;
 }
 body { background:var(--bg); font-family:var(--font); -webkit-font-smoothing:antialiased }
 button,input,select,textarea { font-family:var(--font) }
-::selection { background:#3979ba80; color:white }
-* { scrollbar-color:#424244 transparent; scrollbar-width:thin }
+::selection { background:#367465; color:white }
+* { scrollbar-color:#414952 transparent; scrollbar-width:thin }
 .app { grid-template-columns:clamp(211px,16.6vw,253px) minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto }
-.deskChrome { grid-area:1/1/2/-1; border-bottom:1px solid #292929; background:#131313; min-width:0 }
-.deskTop,.deskBar,.deskTab,.deskPath,.deskSelect,.deskBtn,#deskRoot,#findAction,#pageList button,
+.deskChrome,.deskTop,.deskBar,.deskTab,.deskPath,.deskSelect,.deskBtn,#deskBrand,#findAction,#pageList button,
 #railPins button,.shortcuts button,.homeCaption,#homeLinks button,.homeTools,.deskRow,.deskPreview>span:first-child {
   display:flex; align-items:center; min-width:0;
 }
+.deskChrome { grid-area:1/1/2/-1; padding:8px 15px; height:54px; gap:7px; background:#14171b; border-bottom:1px solid var(--line) }
 .deskChrome button,#deskHome button,#railPins button {
   background:transparent; border:0; border-radius:7px; color:var(--text-2);
   font-size:13px; font-weight:450; padding:0; transition:background .12s,color .12s;
@@ -26,66 +27,58 @@ button,input,select,textarea { font-family:var(--font) }
 .deskChrome button:hover:enabled,#deskHome button:hover:enabled,#railPins button:hover { background:var(--hover); color:white }
 .deskChrome svg,.deskStar svg,[data-glyph] svg,#homeLinks svg,.deskPreview svg { width:17px; height:17px; flex:none; display:block }
 [data-glyph]:not(button) { display:grid; place-items:center; flex:none }
-.deskTop { height:44px; gap:4px; padding:0 13px 0 17px }
-.deskTop>.grow { flex:1; min-width:6px }
-#deskBrand { background:linear-gradient(155deg,#83d5ff,#3696f9); color:#09203c; width:19px; height:19px; flex:none; border-radius:5px; margin-right:15px }
-#deskBrand svg { stroke-width:2.5; width:15px; height:15px }
-#deskBrand:hover { filter:brightness(1.16) }
-#deskTabs { display:flex; align-self:end; min-width:0; overflow:auto hidden; scrollbar-width:none; gap:3px }
-.deskTab { flex:0 1 auto; width:clamp(132px,13.7vw,187px); container-type:inline-size; border-radius:12px 12px 0 0; height:37px; padding-right:6px; color:var(--dim) }
-.deskTab:hover { background:#1c1c1c }
-.deskTab.chosen { background:#252525; color:#fff; box-shadow:inset 0 1px #ffffff09 }
-.deskTab .deskSelect { flex:1; padding:0 6px 0 12px; gap:9px; font-size:12.5px; height:100%; color:inherit }
+.deskBar { gap:2px; flex:none }
+#deskBrand { gap:9px; padding-right:8px; margin-right:9px; font:550 15px var(--title); letter-spacing:-.45px; color:var(--text) }
+#deskBrand span:first-child { background:var(--accent); color:#0b2420; width:28px; height:28px; border-radius:8px }
+#deskBrand svg { stroke-width:2.35; width:20px; height:20px }
+.deskTop { flex:1; gap:5px }
+#deskTabs { display:flex; gap:3px; overflow:auto hidden; scrollbar-width:none; min-width:0 }
+.deskTab { flex:0 1 auto; width:clamp(145px,11.5vw,173px); container-type:inline-size; border-radius:8px; height:34px; padding-right:5px; color:var(--dim) }
+.deskTab.chosen { flex-shrink:0; width:151px }
+.embedded #deskBrand { display:none }
+.deskTab:hover { background:var(--hover) }
+.deskTab.chosen { background:#272d33; color:white; box-shadow:inset 0 0 0 1px #ffffff0a }
+.deskTab.chosen .deskSelect svg { color:var(--accent) }
+.deskTab .deskSelect { flex:1; padding:0 5px 0 10px; gap:7px; font-size:12.5px; height:100%; color:inherit }
 .deskTab .deskSelect:hover:enabled { background:transparent }
-.deskSelect span,.deskPlaceholder,#deskPage,#railPins button span,#deskTone,.deskPreview b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.deskSelect span,.deskPlaceholder,#railPins button span,#deskTone,.deskPreview b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .deskTab button:focus-visible,.deskPath button:focus-visible,#railPins button:focus-visible { outline-offset:-2px }
-.deskTab .deskClose { width:23px; height:23px; color:var(--faint); display:grid; place-items:center }
-@container (max-width:151px) {
+.deskTab .deskClose { width:22px; height:22px; color:var(--faint); display:grid; place-items:center }
+@container (max-width:129px) {
   .deskTab .deskSelect { gap:6px; padding-inline:8px 3px; font-size:12px }
   .deskTab .deskSelect svg { width:15px }
 }
-@container (max-width:107px) {
+@container (max-width:99px) {
   .deskTab .deskSelect span { display:none }
   .deskTab .deskSelect { justify-content:center; padding:0 }
   .deskTab .deskClose { width:18px }
 }
 .deskClose svg { width:14px; height:14px }
 .deskChrome .deskBtn { width:32px; height:32px; justify-content:center; color:var(--muted); flex:none }
-.deskBtn[aria-pressed=true] { color:var(--accent); background:#67abff1c }
-.deskBtn:disabled { opacity:.29; cursor:default }
-#deskCommands { width:auto; font-size:12px; gap:7px; padding:0 9px; margin:0 4px 0 9px }
-#deskCommands svg { width:15px; height:15px }
-#pageList { inset:auto; margin:0; padding:6px; border-radius:14px; width:198px; background:#212123; color:var(--text); border:1px solid var(--line-2); box-shadow:0 14px 45px #0009; max-height:calc(100dvh - 60px) }
+.deskBtn[aria-pressed=true] { color:var(--accent); background:var(--selected) }
+.deskBtn:disabled { opacity:.35; cursor:default }
+#pageList { inset:auto; margin:0; padding:6px; border-radius:12px; width:198px; background:var(--card); color:var(--text); border:1px solid var(--line-2); box-shadow:0 14px 45px #0009; max-height:calc(100dvh - 60px) }
 #pageList button { gap:9px; padding:7px 9px; width:100% }
-.deskBar { padding:7px 16px 8px 11px; gap:3px }
-.deskPath,#findAction {
-  border-radius:99px; background:#202020; box-shadow:inset 0 0 0 1px #303030; gap:6px;
-  padding:0 12px; height:35px; font-size:13px; margin:0 0 0 6px; color:var(--text);
-}
-.deskPath { flex:1; padding-left:10px }
-.deskPath>[data-glyph] svg,.shortcuts [data-glyph] svg,.homeCaption svg { width:14px; height:14px; color:var(--faint) }
-#deskRoot,#deviceQuick { gap:7px; flex:none; color:var(--muted); height:25px; padding:0 5px; font-size:12.5px }
-#deskPage { flex:none; font-weight:500 }
-#deviceQuick { flex:0 1 auto; min-width:0; max-width:none; overflow:hidden }
-#deviceQuick span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.deskPath { max-width:min(20vw,285px); gap:3px; font-size:13px; margin-left:auto }
+.deskPath>[data-glyph] svg,.homeCaption svg { width:15px; height:15px; color:var(--muted) }
+#deviceQuick { gap:6px; height:32px; padding:0 5px; font-size:12.5px; margin:0; min-width:0; max-width:none; color:var(--text-2) }
 #deviceQuick svg { width:13px; height:13px }
-#findAction { display:flex; flex:0 0 min(34.5vw,570px); width:auto; color:#b7b7bb; gap:9px; padding:0 13px; text-align:left; font-size:12.5px; font-weight:400 }
-#findAction:hover:enabled { background:#272727; color:#eee }
-#findAction kbd,.action-finder kbd { background:#1b1b1c; border-color:#393939; border-radius:5px; font-size:10.5px; white-space:nowrap; color:#c6c6c8 }
+#findAction { flex:0 0 min(16vw,265px); height:33px; border-radius:8px; background:#1f242a; box-shadow:inset 0 0 0 1px #ffffff10; margin:0 3px; color:var(--dim); gap:8px; padding:0 10px; text-align:left; font-size:12.5px; font-weight:400 }
+#findAction:hover:enabled { background:var(--chosen); color:white }
+#findAction kbd,.action-finder kbd { background:#1b1e22; border-color:var(--line-2); border-radius:5px; font-size:10.5px; white-space:nowrap; color:var(--muted) }
 
 /* Sidebar and preset library */
-.rail { grid-area:2/1/3/2; margin:7px; min-height:0; padding:9px 8px; gap:2px; border-radius:18px; border:1px solid #2b2b2b; background:var(--rail); overflow:auto; align-items:stretch }
+.rail { grid-area:2/1/3/2; margin:0; min-height:0; padding:14px 10px; gap:3px; border-right:1px solid var(--line); background:var(--rail); overflow:auto; align-items:stretch }
 .deskGroup,.presets .sec { color:var(--dim); text-transform:none; letter-spacing:0; font-weight:450; font-size:12px; padding:0 9px; margin:16px 0 5px }
 .rail .nav,#railPins button { border-radius:8px; height:35px; gap:10px; width:100%; color:#e4e4e6; padding:0 9px; transition:background .12s,color .12s }
-.rail .nav[aria-current=page] { color:white; background:var(--chosen) }
+.rail .nav[aria-current=page] { color:var(--accent); background:var(--selected) }
 .rail .nav::before,.presets .pitem[aria-pressed=true]::before { display:none }
 .rail .nav .tip { font-weight:460; font-size:13px; letter-spacing:-.1px }
 .rail .nav .dot { top:15px; right:11px; width:5px; height:5px }
 .deskBadge {
   --shade:#5b5b60; --light:#84848a; --size:21px;
   display:inline-grid; place-items:center; width:var(--size); height:var(--size); flex:none;
-  background:linear-gradient(155deg,var(--light),var(--shade) 90%); color:white;
-  box-shadow:inset 0 1px 1px #ffffff38,0 1px 2px #0003;
+  background:color-mix(in srgb,var(--light) 12%,transparent); color:var(--light);
   border-radius:calc(var(--size)*.26); font-style:normal;
 }
 .deskBadge.azure { --shade:#1c69ed; --light:#68bbff }
@@ -95,6 +88,8 @@ button,input,select,textarea { font-family:var(--font) }
 .deskBadge.teal { --shade:#029598; --light:#50dace }
 .deskBadge.green { --shade:#1d9a56; --light:#6bdc91 }
 body .deskBadge svg { height:70%; width:70%; display:block; stroke-width:2.05 }
+.rail .nav .deskBadge { background:none; color:inherit }
+.rail .nav .deskBadge svg { width:18px; height:18px; stroke-width:1.85 }
 #railLibrary { margin:4px 0 5px; padding:1px 0 0; border-top:0; min-height:136px; scroll-padding-bottom:47px }
 #railLibrary .presets .save-row { position:sticky; bottom:0; z-index:1; padding:9px 2px 4px; background:var(--rail); box-shadow:0 -1px var(--line) }
 #railLibrary .presets .save-row input { padding-inline:7px; font-size:12px }
@@ -105,21 +100,40 @@ body .deskBadge svg { height:70%; width:70%; display:block; stroke-width:2.05 }
 #railLibrary .presets .sec:first-child { margin-top:9px }
 .presets .pitem { gap:9px; border-radius:8px; padding:0 9px; font-size:12.5px; color:var(--text-2); height:34px }
 .presets .pitem .deskBadge { --size:19px }
-.presets .pitem[aria-pressed=true] { background:#2b3541; color:#d3e8ff; box-shadow:none }
+.presets .pitem[aria-pressed=true] { background:var(--selected); color:var(--green); box-shadow:none }
 .presets .pitem[aria-pressed=true]:focus-visible { outline-color:var(--accent) }
 .presets .save-row { padding-inline:4px }
 #railPins { overflow:auto; min-height:0; flex:0 1 auto }
 #railPins button { text-align:left }
+#railGuide { display:none }
+#stMute kbd { display:none }
+@media(min-width:1101px) and (min-height:570px) {
+  .app:has(#deskHome.on) #railGuide { display:grid; gap:7px; font-size:12px; padding:5px 9px 16px; color:var(--dim); border-bottom:1px solid var(--line); margin-bottom:7px }
+  #railGuide .deskGroup { padding:0; color:var(--text-2); margin:6px 0 4px; font-weight:550 }
+  #railGuide>div { display:flex; justify-content:space-between; align-items:center }
+  #railGuide kbd,#stMute:enabled kbd { display:block; border:1px solid #ffffff15; border-radius:4px; padding:2px 5px; font:11px var(--font); color:var(--muted) }
+}
+#stMute { border-radius:7px; background:var(--card-2); padding:5px 9px; font-weight:500 }
+#stMute:hover:enabled { background:#36424a; color:white }
+#stMute.red { color:#ffb6c1; background:#49242e }
+#stMute.red:hover { background:#62303c }
+.head #title { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; line-height:1.3 }
 .main { grid-area:2/2/3/3; min-height:0 }
-.status { grid-area:3/1/4/-1; padding:7px 18px; min-height:30px; gap:15px; background:#131313; font-size:12px; border-top:1px solid #262626 }
-.head { min-height:62px; padding:11px var(--right) 10px var(--left); margin:0; gap:8px; border:0; background:var(--bg) }
-.head h1 { font-size:24px; font-weight:600; letter-spacing:-.85px }
+.status { grid-area:3/1/4/-1; padding:7px 18px; min-height:38px; gap:15px; background:var(--rail); font-size:12px; border-top:1px solid var(--line) }
+.head { min-height:61px; padding:12px var(--right) 10px var(--left); margin:0; gap:8px; border:0; background:var(--bg) }
+.head h1 { font:550 23px var(--title); letter-spacing:-.7px }
 .head .btn { height:32px; font-size:12.5px; padding-block:0; border-radius:8px }
 .head .icon-btn { height:31px; width:31px; background:transparent; color:var(--text-2) }
 .head .icon-btn:hover:enabled { background:var(--chosen) }
 #applyBtn { padding-inline:21px; box-shadow:none }
-#applyBtn:enabled { background:#67a9fb; color:#07182b; font-weight:600 }
-#applyBtn:enabled:hover { background:#8ac1ff }
+#applyBtn:enabled { background:var(--accent); color:#092219; font-weight:650 }
+#applyBtn:enabled:hover { background:#96f4d0 }
+#reviewChanges { display:inline-flex; align-items:center; justify-content:center; gap:3px; color:var(--yellow); background:var(--draft); padding:0 8px; height:30px; border:0; border-radius:7px }
+#reviewChanges:hover:enabled { background:#463822 }
+#reviewChanges:disabled { opacity:1; background:none; color:var(--dim); padding-inline:0 }
+#reviewChanges:disabled [data-glyph] { display:none }
+#reviewChanges svg { height:14px; width:14px }
+#reviewChanges #saveState { color:inherit }
 .banner.native { background:#172333; border-color:#2d4057 }
 .banner.native b { color:#bfdbfe }
 [data-page="soundboard"] { --sb-accent:var(--accent); --sb-signal:var(--green) }
@@ -148,82 +162,155 @@ body .deskBadge svg { height:70%; width:70%; display:block; stroke-width:2.05 }
 }
 
 /* Home */
-.homePanels { display:grid; grid-template-columns:1.03fr 1.12fr .9fr; gap:13px }
+.homePanels { display:grid; grid-template-columns:1.28fr .88fr 1.1fr; gap:12px }
 #deskHome .homePanel {
-  display:flex; flex-direction:column; background:var(--card); color:var(--text); border-radius:17px;
-  padding:17px 19px; min-width:0; height:184px; box-shadow:inset 0 0 0 1px var(--line); text-align:left;
+  display:flex; flex-direction:column; background:var(--card); color:var(--text); border-radius:var(--radius);
+  padding:16px 18px; min-width:0; min-height:184px; box-shadow:inset 0 0 0 1px var(--line); text-align:left;
 }
-#deskHome button.homePanel:hover { background:#1e1e20 }
-#deskHome .shortcuts h2,.homeCaption { font-size:13px; letter-spacing:-.2px; font-weight:600; margin:0; line-height:21px }
-.homeCaption,.homeTools,.homeAxis { justify-content:space-between }
-#deskHome .shortcuts { padding:14px 10px 12px }
-#deskHome .shortcuts h2 { margin:1px 9px 6px }
-#deskHome .shortcuts button { flex:1; gap:10px; width:100%; padding:0 9px; font-weight:420 }
-.shortcuts button [data-glyph] { margin-left:auto; opacity:.66 }
-.shortcuts .deskBadge { --size:20px; color:var(--light); background:color-mix(in srgb,var(--light) 15%,transparent); box-shadow:inset 0 0 0 1px #ffffff0b }
-.shortcuts .slate { color:#ccc }
-.shortcuts .deskBadge svg { stroke-width:1.75 }
-#deskTone,#deskCount { font-size:22px; line-height:1.4; font-weight:600; letter-spacing:-.7px; margin:6px 0 4px; display:block; max-width:100% }
-#deskCurve { width:100%; height:72px; margin:auto 0 6px; display:block }
+#deskHome .homeSound { background:linear-gradient(135deg,#1a2929 0%,#151f22 72%); box-shadow:inset 0 0 0 1px #30413f }
+#deskHome .homeSound:hover { box-shadow:inset 0 0 0 1px #538673 }
+.homePanel h2,.homeCaption { font:500 14px/20px var(--title); letter-spacing:-.2px; margin:0 }
+.homeCaption,.homeAxis { justify-content:space-between }
+.homeCaption { gap:8px; color:#c2d5ce }
+.editLink { display:flex; align-items:center; gap:4px; font:500 12px var(--font); color:var(--accent); white-space:nowrap }
+.editLink svg { color:var(--accent) }
+#deskState.pending { color:var(--yellow) }
+#deskHome .shortcuts { display:grid; grid-template-columns:1fr 1fr; align-items:stretch; gap:4px 3px; padding:15px 10px 12px }
+#deskHome .shortcuts h2 { grid-column:1/-1; margin:0 7px 3px }
+#deskHome .shortcuts button { gap:8px; width:100%; padding:4px 6px; font-size:12.5px; text-align:left; font-weight:480; min-height:34px }
+.shortcuts .deskBadge { --size:23px }
+.shortcuts .slate { color:#c6d1db }
+.shortcuts .deskBadge svg { stroke-width:1.85 }
+#deskTone { font:550 clamp(20px,1.8vw,29px)/1.25 var(--title); letter-spacing:-.8px; margin:5px 0 6px; display:block; max-width:100% }
+#deskCurve { width:100%; height:69px; margin:auto 0 7px; display:block; color:var(--accent) }
 .homeAxis { display:flex; font-size:10.5px; color:var(--dim); font-variant-numeric:tabular-nums; font-weight:400 }
-.homeRingRow { flex:1; display:flex; gap:17px; align-items:center }
-#deskRing { --portion:0deg; display:grid; place-items:center; width:clamp(59px,5.5vw,85px); aspect-ratio:1; flex:none; border-radius:50%; background:conic-gradient(#80b8ff,#a792ff var(--portion),#343437 var(--portion)); padding:6px }
-#deskRing i { background:var(--card); border-radius:50%; width:100%; height:100%; color:#dedee1 }
-#deskRing svg { width:20px; height:20px }
-#deskCount { margin:0; font-size:21px }
-.homeRingRow small { color:var(--muted); font-size:12px }
-#deskEngine { font-weight:420; font-size:12.5px; color:var(--text-2) }
-#homeLinks { display:flex; flex-wrap:wrap; gap:4px 7px; margin:12px 0 19px }
-#deskHome #homeLinks button { gap:7px; padding:7px 9px; font-size:12.5px; font-weight:420 }
-#homeLinks button,#signalPath button { --tint:#86b7ff }
-:is(#homeLinks,#signalPath) button:nth-child(2) { --tint:#6ccaf6 }
-:is(#homeLinks,#signalPath) button:nth-child(3) { --tint:#cd9dff }
-:is(#homeLinks,#signalPath) button:nth-child(4) { --tint:#fa939a }
-:is(#homeLinks,#signalPath) button:nth-child(5) { --tint:#ffbd83 }
+.gainSteps { display:flex; width:100%; align-items:center; justify-content:space-between; gap:6px }
+.homeFX .gainSteps { margin:12px 0 15px }
+.gainSteps button[data-boost],#deskHome button[data-boost] { display:grid; place-items:center; flex:none; width:32px; height:32px; border:1px solid var(--line-2); border-radius:8px; background:var(--card-2); color:var(--text); font:450 20px/1 var(--font) }
+.gainSteps button[data-boost]:enabled:hover,#deskHome button[data-boost]:enabled:hover { color:var(--accent); border-color:#76c1ad }
+#deskHome #deskGain { font:500 clamp(18px,1.8vw,26px)/1.3 var(--title); letter-spacing:-.8px; color:var(--accent); padding:3px 6px; white-space:nowrap }
+#deskHome #deskGain:hover { text-decoration:underline dotted; text-underline-offset:5px }
+#deskEngine { display:flex; align-items:center; gap:8px; color:var(--text-2); font-size:13px; font-weight:530; border-top:1px solid var(--line); padding-top:11px; margin-top:auto }
+#deskEngine[data-mode=muted] { color:var(--red) }
+#deskEngine[data-mode=offline] { color:var(--yellow) }
+#deskEngine:not([data-mode=cable])::before { content:""; flex:none; width:7px; height:7px; border-radius:50%; background:currentColor }
+#deskEngine[data-mode=on]::before { color:var(--accent) }
+.homeChain { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; align-items:center; margin-top:5px }
+#deskHome :is(#deskFX,#deskDelay) { display:flex; align-items:center; min-height:26px; gap:4px; color:var(--muted); font-size:12.5px; line-height:1.4 }
+#deskHome #deskFX svg { width:14px; height:14px }
+#deskHome #deskDelay { padding:0 7px; font-size:12px; font-variant-numeric:tabular-nums; background:var(--card-2) }
+#deskHome :is(#deskFX,#deskDelay):hover { color:var(--accent) }
+#homeLinks { display:flex; flex-wrap:wrap; gap:4px 8px; margin:10px 0 20px }
+#deskHome #homeLinks button { gap:7px; padding:7px 9px; font-size:12.5px; font-weight:450 }
+#homeLinks button,#signalPath button { --tint:#71e4ba }
+:is(#homeLinks,#signalPath) button:nth-child(2) { --tint:#7bbeff }
+:is(#homeLinks,#signalPath) button:nth-child(3) { --tint:#b8a4ff }
+:is(#homeLinks,#signalPath) button:nth-child(4) { --tint:#ff95a7 }
+:is(#homeLinks,#signalPath) button:nth-child(5) { --tint:#ffc478 }
 :is(#homeLinks,#signalPath) button:nth-child(6) { --tint:#77ded8 }
 #homeLinks svg,#signalPath svg { width:15px; height:15px; color:var(--tint); pointer-events:none }
-.homeTools { margin:0 0 7px; gap:8px; flex-wrap:wrap }
-.homeTools h2 { margin:0; font-size:16px; font-weight:580; letter-spacing:-.4px }
-#deskFilters { display:flex; gap:3px; align-items:center }
+.homeTools { margin:0; gap:12px; flex-wrap:wrap }
+.homeTools h2 { font:500 18px var(--title); letter-spacing:-.4px; margin:0 auto 0 0 }
+.presetSearch { display:flex; align-items:center; gap:7px; width:clamp(147px,17vw,260px); padding:7px 9px; background:var(--rail); box-shadow:inset 0 0 0 1px var(--line-2); border-radius:8px; color:var(--dim) }
+.presetSearch:focus-within { outline:2px solid var(--accent); outline-offset:1px }
+.presetSearch kbd { color:var(--muted); font:11px var(--font); border:1px solid var(--line-2); border-radius:4px; padding:1px 5px }
+.presetSearch:focus-within kbd,.presetSearch input:not(:placeholder-shown)+kbd { display:none }
+#presetSearch { background:transparent; min-width:0; width:100%; border:0; outline:none; font:13px var(--font); color:var(--text); padding:0 }
+#presetSearch::placeholder { color:var(--dim) }
+#deskFilters { display:flex; gap:3px; align-items:center; border-radius:8px; background:var(--rail); padding:3px }
 #deskHome #deskFilters button { height:28px; font-size:12px; color:var(--muted); padding-inline:11px }
 #deskHome #deskFilters button[aria-pressed=true] { background:var(--chosen); color:white }
-.deskColumns,.deskRow { --row: minmax(0,1fr) 18% 14% 14%; --star:44px; padding-right:var(--star); display:grid; grid-template-columns:var(--row); position:relative; color:var(--muted); font-size:12px; align-items:center }
-.deskColumns { height:33px; font-size:11.5px; color:var(--dim); margin-bottom:3px }
-.deskColumns span:first-child { padding-left:8px }
-.deskColumns span:last-child { display:none }
-.deskRow { display:flex; border-radius:10px; margin-bottom:2px }
-.deskRow:hover { background:#ffffff09 }
-#deskHome .deskPreview { display:grid; grid-template-columns:var(--row); width:100%; min-width:0; align-items:center; text-align:left; padding:10px 0; color:var(--muted); font-size:12.5px; font-weight:420; font-variant-numeric:tabular-nums }
+.presetHelp { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin:6px 0 12px; font-size:12.5px; line-height:1.5; color:var(--dim) }
+#presetCount { white-space:nowrap; font-variant-numeric:tabular-nums; color:var(--muted) }
+.deskColumns,.deskRow { --row:minmax(0,1fr) 24% 15% 13%; --tools:108px; padding-right:var(--tools); display:grid; grid-template-columns:var(--row); position:relative; color:var(--muted); font-size:12px; align-items:center }
+.deskColumns { height:31px; font-size:11.5px; color:var(--dim); background:var(--rail); border-radius:7px }
+.deskColumns span:first-child { padding-left:12px }
+.deskColumns span:last-child { position:absolute; right:43px; width:65px; text-align:center }
+.deskRow { display:flex; border-radius:8px; border-bottom:1px solid #ffffff08 }
+.deskRow:hover { background:#ffffff08 }
+.deskRow:has([aria-pressed=true].deskPreview) { background:var(--selected) }
+#deskHome .deskPreview { display:grid; grid-template-columns:var(--row); width:100%; min-width:0; align-items:center; text-align:left; padding:8px 0; color:var(--muted); font-size:12.5px; font-weight:450; font-variant-numeric:tabular-nums }
 #deskHome .deskPreview:hover { background:none }
-.deskPreview>span:first-child { padding:0 8px; gap:12px; font-variant-numeric:normal }
-.deskPreview .deskBadge { --size:29px }
+.deskPreview>span:first-child { padding:0 12px; gap:10px; font-variant-numeric:normal }
+.deskPreview .deskBadge { --size:28px }
 .deskPreview b { color:var(--text); font-size:13.5px; font-weight:490; letter-spacing:-.15px }
 .deskPreview span>svg { color:var(--accent); stroke-width:2.4 }
-#deskHome .deskStar { position:absolute; right:3px; width:34px; height:34px; display:grid; place-items:center; color:var(--faint) }
-#deskHome .deskStar[aria-pressed=true] { color:#ffcb61 }
+.deskPreview[aria-pressed=false]>span:first-child>svg { display:none }
+.deskPreview span>svg.toneShape { display:block; width:min(78%,155px); height:25px; color:#92b8ad }
+.deskPreview:hover .toneShape,.deskPreview[aria-pressed=true] .toneShape { color:var(--accent) }
+#deskHome :is(.deskCompare,.deskStar) { position:absolute; right:7px; width:34px; height:34px; display:grid; place-items:center; color:var(--dim) }
+#deskHome .deskCompare { right:58px }
+.deskCompare svg { width:17px; height:17px }
+#deskHome .deskCompare:hover { color:var(--accent) }
+#deskHome .deskStar:hover { color:var(--text) }
+#deskHome .deskStar[aria-pressed=true] { color:var(--yellow) }
 .deskStar[aria-pressed=true] svg { fill:currentColor }
 .deskEmpty { text-align:center; font-size:13px; color:var(--muted); padding:35px 0 }
+#deskHome .deskEmpty button { display:block; margin:5px auto 0; padding:7px 10px; color:var(--accent) }
+
+/* Read-only preset comparison. The plot and labels share each line style. */
+dialog.modal.studioSheet.homeCompare { width:min(492px,94vw); overflow:hidden }
+.comparePicker { display:flex; align-items:center; justify-content:center; gap:10px; margin:15px 0; flex:none }
+.comparePicker>div { display:flex; flex:1; min-width:0; align-items:baseline; justify-content:center; gap:10px }
+.comparePicker strong { font:500 16px var(--title); color:var(--accent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.comparePicker span { font-size:12px; white-space:nowrap; color:var(--dim); font-variant-numeric:tabular-nums }
+.comparePicker button { width:34px; height:34px; padding:0; flex:none; justify-content:center }
+.comparePicker button svg { width:17px; height:17px }
+.compareBody { overflow:auto; min-height:0; scrollbar-width:thin }
+.comparePlot { display:block; width:100%; height:clamp(58px,11vh,98px); background:var(--rail); color:var(--text) }
+.homeCompare .homeAxis { margin-top:5px }
+.homeCompare table { margin-top:10px; width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; table-layout:fixed }
+.homeCompare :is(th,td) { text-align:right; padding:6px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.homeCompare td+td { padding-left:6px }
+.homeCompare th { font-weight:480; color:var(--muted) }
+.homeCompare th:first-child { width:35%; text-align:left }
+.homeCompare .proposed,.homeCompare .changed { color:var(--accent) }
+.homeCompare .existing { color:var(--blue) }
+.homeCompare thead th:not(:first-child)::before { content:""; display:inline-block; vertical-align:middle; width:19px; margin-right:6px; border-top:2px solid }
+.homeCompare thead th.existing::before { border-top-style:dashed }
+.homeCompare td.changed { font-weight:600 }
+.homeCompare #compareNote { color:var(--muted); margin:13px 0 0 }
+.homeCompare #compareNote.caution { color:var(--yellow) }
+dialog.homeCompare .sheetActions { flex:none; margin-top:15px }
+@media(max-width:490px),(max-height:720px) {
+  .comparePicker { margin:9px 0 }
+  .comparePicker>div { flex-direction:column; align-items:center; gap:1px }
+  .comparePicker strong { max-width:100%; font-size:14px }
+  .comparePicker span { font-size:11px }
+  .homeCompare table { font-size:12px; margin-top:5px }
+  .homeCompare :is(th,td) { padding:4px 0 }
+  .homeCompare thead th:not(:first-child)::before { width:14px; margin-right:4px }
+  .homeCompare #compareNote { font-size:12px; margin-top:8px }
+  dialog.homeCompare .sheetActions { margin-top:10px }
+}
+@media(forced-colors:active) {
+  .homeCompare .comparePlot { forced-color-adjust:none; background:Canvas; color:CanvasText; outline:1px solid CanvasText; outline-offset:-1px }
+  .homeCompare .existing { color:CanvasText }
+  .homeCompare .proposed { color:LinkText }
+  #deskEngine::before { outline:1px solid CanvasText }
+}
 
 /* Editor, tools and command search */
 .card { box-shadow:inset 0 0 0 1px var(--line); border-radius:var(--radius) }
-.card h2 { font-size:16px; font-weight:580; letter-spacing:-.38px }
+.card h2 { font:500 16px var(--title); letter-spacing:-.38px }
 .card .sec { text-transform:none; letter-spacing:0; font-size:12.5px; font-weight:530 }
 .card .desc,.desc { font-size:12.5px; color:var(--dim) }
 .btn { border-radius:8px; letter-spacing:-.1px; font-weight:500 }
 .btn:not(.ghost,.white,.danger,.green,[aria-pressed=true]) { background:#2a2a2d; color:var(--text-2) }
 .btn:not(.ghost,.white,.danger,.green,[aria-pressed=true]):hover:enabled { background:#37373a; color:white }
 .btn.white { background:var(--primary); color:#081629 }
-.btn.white:hover:enabled { background:#7ab7ff }
+.btn.white:hover:enabled { background:#97efcf }
 .tg { background:#464649 }
 .tg::after,.tg[aria-checked=true]::after { background:white; box-shadow:0 1px 3px #0004 }
 .tg[aria-checked=true] { background:var(--primary) }
+.tg[aria-checked=true]::after { background:#12362b }
 .seg { border-radius:10px; padding:3px; background:#111112; box-shadow:inset 0 0 0 1px #ffffff08 }
 .seg button[aria-pressed=true],.snapshots .recall[aria-pressed=true] { color:white; background:#38383b; box-shadow:0 1px 4px #0003,inset 0 1px #ffffff09 }
 .mode[aria-pressed=true] { background:#243447; color:#deefff; border-color:#4d719a }
 .meter i { background:var(--track) }
 #studioBar { margin-bottom:13px }
 #signalPath button { border-radius:7px; padding:0 8px; gap:5px; font-size:12px; height:31px }
-#signalPath button[aria-current=true] { background:#262629; color:white }
+#signalPath button[aria-current=true] { background:var(--selected); color:var(--accent) }
 #signalPath button:hover,.snapshots button:hover { background:#303033; color:white }
 #liveBtn,#voiceLabBtn { background:#202022; color:var(--text-2); border:1px solid #ffffff0d; font-size:12px; height:31px; padding-inline:10px }
 #liveBtn:hover:enabled,#voiceLabBtn:hover:enabled { background:var(--chosen); color:white }
@@ -232,11 +319,9 @@ body .deskBadge svg { height:70%; width:70%; display:block; stroke-width:2.05 }
 #inputPanel #voiceCheckBtn { background:#253447; color:#bcdcff }
 #inputPanel #voiceCheckBtn:hover { background:#304867 }
 .snapshots>div { background:#1d1d20; border-color:#333335 }
-#curve { background:#111112; border-radius:11px }
-.band-cell { background:#202022; border-color:#ffffff0e }
+#curve { background:var(--well); border-radius:9px }
+.band-cell { background:var(--card-2); border-color:#ffffff0e }
 .band-cell.selected { border-color:color-mix(in srgb,var(--band) 45%,transparent); background:color-mix(in srgb,var(--band) 8%,#19191b) }
-.dial svg circle[fill=none] { stroke:#202022 }
-.dial svg .arc { stroke:#72b4ff }
 .modal { background:#0008 }
 .modal .modal-panel,.voice-lab .vl { background:#1c1c1e; border-radius:18px; border:1px solid var(--line-2); box-shadow:0 24px 90px #0009 }
 .vl header,.vl footer { background:#202022 }
@@ -266,106 +351,240 @@ body .deskBadge svg { height:70%; width:70%; display:block; stroke-width:2.05 }
   #signalPath button { padding-inline:11px; font-size:13.5px }
 }
 @media(max-width:1230px) {
-  :root { --left:12px; --right:16px }
+  :root { --left:14px; --right:16px }
+  .deskChrome { gap:5px; padding-inline:12px }
   #signalPath button { padding-inline:6px }
   .snapshots>span { display:none }
+  #deskHome .homePanel:not(.shortcuts) { padding-inline:13px }
+  #deskHome .shortcuts button { font-size:12px; gap:6px; padding-inline:4px }
+  #deskHome .homeFX .gainSteps button[data-boost] { width:28px; height:28px }
 }
 @media(max-width:1100px) {
-  .app { grid-template-columns:76px minmax(0,1fr) }
-  .rail { padding:6px; border-radius:15px; margin:6px }
-  .rail .nav { display:flex; align-items:center; justify-content:center; height:43px; flex:none; padding:0; gap:0; width:100% }
+  .app { grid-template-columns:65px minmax(0,1fr) }
+  .rail { padding:8px 7px; margin:0 }
+  .rail .nav { display:flex; align-items:center; justify-content:center; height:42px; flex:none; padding:0; gap:0; width:100% }
   .rail .nav .dot { top:6px; right:6px }
-  .rail .nav .tip,.deskGroup,#railPins,#deskFocus { display:none }
-  #findAction { flex-basis:32vw }
+  .rail .nav .tip,.deskGroup,#railPins,#deskFocus,#deskRoot { display:none }
+  #deskBrand { padding:0; margin-right:6px }
   .homePanels { gap:9px }
-  .homeRingRow { gap:11px }
-  #deskHome .homePanel:not(.shortcuts) { padding-inline:14px }
+  .layout { gap:10px }
+  .presets { padding:5px 12px }
+}
+/* Preserve both primary controls on the native host's smallest window. */
+@media(min-width:880px) and (max-width:980px) {
+  #micGrid:not(.expanded)>#eqPanel { grid-column:span 8 }
+  #micGrid:not(.expanded)>#inputPanel { grid-column:span 4 }
+  #micGrid:not(.expanded)>#dynamicsPanel { grid-column:span 6 }
+  #micGrid>.card { padding:14px }
+  .band-cell { padding-inline:6px }
+  #micGrid .card-head { column-gap:9px }
+  #studioBar { gap:6px }
+  #signalPath button { padding-inline:5px }
+  #boostDial .dial { width:142px }
+  .gainSteps.gainMain { gap:3px }
+  .gainSteps.gainMain button[data-boost] { width:29px; height:29px }
+}
+@media(min-width:880px) and (max-height:730px) {
+  .layout,#micGrid { gap:9px }
+  .rail { padding-block:9px }
+  .rail .nav { height:32px }
+  #studioBar { margin-bottom:8px }
+  #micGrid :is(#eqPanel,#inputPanel) { padding:12px 14px }
+  #micGrid :is(#inputPanel,#eqPanel) .card-head { margin-bottom:7px }
+  #micGrid:not(.expanded) #curve { height:clamp(145px,calc(100dvh - 445px),246px); min-height:145px }
+  .band-strip { margin-top:8px; gap:5px }
+  .band-cell { gap:1px; padding:6px 7px 2px }
+  .band-cell button { margin-bottom:1px }
+  .band-cell input { height:21px; margin:0 }
+  .eq-foot { margin-top:7px }
+  #inputMeter { margin:3px 0 6px }
+  #clearPeak { margin-bottom:4px }
+  .meterPair>div { height:11px }
+  #inputPanel #boostDial { padding:0 }
+  #boostDial .dial { width:clamp(112px,20dvh,145px) }
+  #boostDial .dial-ends { margin-top:-13px; font-size:10.5px }
+  .voice-line { margin-top:6px; font-size:11.5px; line-height:1.3 }
+  #inputPanel .routing-copy { padding:5px 0 4px }
+  #inputPanel #routeSeg button,#inputPanel .level-row .btn { height:29px; min-height:0; padding-block:0 }
+  #inputPanel #routeSeg { padding:2px }
+}
+@media(min-width:880px) and (max-height:620px) {
+  #inputPanel #boostDial .dial { width:106px }
+  #inputPanel .meterScale { margin-top:0 }
+  #micGrid :is(#inputPanel,#eqPanel) { padding-block:9px }
+  #micGrid :is(#inputPanel,#eqPanel) .card-head { margin-bottom:4px }
+  #inputPanel .routing-copy { padding:3px 0 }
+  #inputPanel .voice-line { margin-top:4px }
+  #inputPanel .meterPair>div { height:10px }
 }
 @media(max-width:980px) {
+  .presetSearch kbd { display:none }
   .head { min-height:54px; gap:5px; padding-block:8px }
   .head h1 { font-size:21px }
   .head .btn,#applyBtn { padding-inline:11px }
   .status { font-size:11.5px; gap:8px; padding-inline:10px }
   #deskTone { font-size:19px }
-  .homeRingRow small { font-size:11.5px }
-  #deskCount { font-size:19px }
-  .deskTop { padding-left:13px }
-  #deskBrand { margin-right:8px }
   #findAction kbd { display:none }
+  #deskHome .shortcuts button { min-width:0; font-size:11.5px; gap:4px }
+  #deskHome .shortcuts { padding-inline:8px; gap:3px }
+  .shortcuts .deskBadge { --size:20px }
+  #deskHome .homeFX button[data-boost] { width:26px; height:26px }
+}
+@media(max-width:862px) {
+  .deskPath { max-width:17vw }
+  .homePanels { grid-template-columns:1.2fr 1fr }
+  #deskHome .shortcuts { grid-column:1/-1; min-height:0; grid-template-columns:repeat(3,minmax(0,1fr)); padding:6px; gap:2px }
+  #deskHome .shortcuts h2 { display:none }
+  #deskHome .shortcuts button { min-height:32px; padding:0 6px; font-size:12px; gap:7px }
+  #deskHome .homePanel:not(.shortcuts) { min-height:158px }
+  .deskColumns,.deskRow { --row:minmax(0,1fr) 23% 15% 15% }
+  .deskTab.chosen { width:136px }
+  #findAction { flex:0 0 34px; justify-content:center }
+  #findAction .deskPlaceholder { display:none }
 }
 @media(max-width:760px) {
+  .deskColumns,.deskRow { --tools:78px }
+  .deskColumns span:last-child { display:none }
+  #deskHome .deskCompare { right:41px }
+  #deskHome .deskStar { right:3px }
   :root { --left:12px; --right:12px }
   .app { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr) auto }
   .deskTop { display:none }
-  .deskBar { padding:6px; gap:0 }
-  .deskPath { margin:0 4px; height:32px; font-size:12px }
+  .deskChrome { gap:5px; padding:6px 9px; height:45px }
+  .deskPath { margin:0 auto 0 2px; flex:1; max-width:none; font-size:12px }
+  #deviceQuick { display:flex }
   #findAction { width:34px; height:32px; flex:0 0 34px; margin:0; justify-content:center }
   #findAction .deskPlaceholder { display:none }
-  .rail { grid-area:2/1/3/2; flex-direction:row; padding:3px; margin:2px 8px; border-radius:12px }
+  .rail { grid-area:2/1/3/2; flex-direction:row; padding:4px; margin:0; border:0; border-bottom:1px solid var(--line) }
   .rail .nav { flex:1; height:34px; border-radius:8px; min-width:0 }
   .rail .nav .dot { top:5px; right:8% }
   .main { grid-area:3/1/4/2 }
   .head { min-height:0; padding-block:8px; gap:5px }
   .head h1 { font-size:19px; letter-spacing:-.6px }
   .status { grid-area:4/1/5/2; padding:6px 9px; gap:6px 10px }
-  .homePanels { grid-template-columns:1.1fr 1fr }
-  #deskHome .shortcuts { order:2; grid-column:1/-1; height:auto; display:grid; grid-template-columns:1fr 1fr; padding:6px; gap:2px }
-  #deskHome .shortcuts h2 { display:none }
-  #deskHome .shortcuts button { height:34px; padding:0 6px; font-size:12px; gap:7px }
   #homeLinks { margin:7px 0 12px; gap:1px }
   #deskHome #homeLinks button { font-size:12px; gap:5px; padding:7px }
-  .deskColumns,.deskRow { --row:minmax(0,1fr) 18% 15% 17% }
-  .deskPreview>span:first-child { gap:8px; padding-left:3px }
+  .deskPreview>span:first-child { gap:8px; padding-left:5px }
+  .homeTools { gap:6px }
+  .homeTools h2 { font-size:16px }
 }
-@media(max-width:615px){
-  #deskDeviceArrow,#deviceQuick { display:none }
+@media(max-width:615px) {
+  #deskSettings,#deskDeviceArrow { display:none }
   .snapshots>span { display:block }
   .deskColumns,.deskRow { --row:minmax(0,1fr) 20% 22% }
   .deskColumns span:nth-child(2),.deskPreview>span:nth-child(2) { display:none }
   .deskPreview .deskBadge { --size:24px }
-  #deskHome .homePanel:not(.shortcuts) { height:151px; padding:12px }
+  #deskHome .homePanel:not(.shortcuts) { min-height:147px; padding:12px }
   #deskTone,.homeTools h2 { font-size:15px }
-  .homeCaption { font-size:12px }
-  .homeRingRow { gap:8px }
-  #deskRing { width:46px; padding:4px }
-  #deskCount { font-size:16px }
-  #deskCurve { min-height:0 }
+  .homeCaption,.homePanel h2 { font-size:12px }
+  #deskCurve { height:55px }
   .homeAxis { font-size:9px }
   .homeAxis span:nth-child(2),.homeAxis span:nth-child(3) { display:none }
   #deskHome #deskFilters button { padding-inline:8px; font-size:11.5px }
-  #deskEngine { font-size:11px }
+  #deskEngine,#deskHome #deskFX,#deskHome #deskDelay { font-size:11.5px }
+  .presetSearch { order:3; width:100% }
+  .presetHelp { font-size:12px; margin-top:8px }
+  #reviewChanges { font-size:11.5px; padding-inline:4px }
 }
 @media(max-width:520px) {
-  .deskPath { padding-inline:8px; gap:4px }
-  #deskRoot { font-size:0; gap:0 }
   .head .btn,#applyBtn { padding:0 8px; font-size:12px }
   .head h1 { font-size:17px }
   .head .icon-btn { width:28px; height:28px }
   .deskColumns,.deskRow { --row:minmax(0,1fr) 24% }
-  .deskColumns span:nth-child(4),.deskPreview>span:nth-child(4),.shortcuts [data-glyph],.homeCaption [data-glyph] { display:none }
+  .deskColumns span:nth-child(4),.deskPreview>span:nth-child(4),.editLink { display:none }
   .deskPreview b { font-size:12.5px }
-  .homePanels { grid-template-columns:1fr 1fr }
-  .homeRingRow small { font-size:10.5px }
+  .homePanels { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px }
+  #homeLinks { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1px 4px }
+  #deskHome #homeLinks button { font-size:11.5px }
+  .homeChain { margin-top:2px }
+  #deskEngine { padding-top:7px }
+  #deskHome .shortcuts { grid-template-columns:1fr 1fr }
+  #deskHome .homePanel:not(.shortcuts) { padding:10px }
+  .homeFX .gainSteps { gap:1px; margin:10px 0 }
+  #deskHome #deskGain { padding:0; font-size:15px; letter-spacing:-.4px }
+  #deskHome .homeFX .gainSteps button[data-boost] { width:25px; height:29px }
   .deskCommandFoot { padding-inline:12px }
+  #reviewChanges { grid-column:2; height:26px }
+  #reviewChanges #saveState { font-size:0 }
+  #stMute { padding:3px 5px }
+  #studioBar .snapshots { width:auto }
+  #studioBar .snapshots>span { display:none }
+  #studioBar { gap:5px }
+  #micGrid:not(.expanded) #curve { min-height:154px; height:clamp(154px,30vh,235px) }
+  #deskHome #homeLinks button { padding-inline:5px }
 }
 @media(max-width:365px) {
+  #deskHome #deskDelay { padding:0 4px; font-size:11px }
   :root { --left:9px; --right:9px }
   .head h1 { font-size:15px }
-  .homePanels { gap:6px }
-  #deskHome .homePanel:not(.shortcuts) { padding:10px }
-  #deskRing { width:40px }
   #deskHome .shortcuts button { font-size:11.5px }
+  #deskHome #deskGain { font-size:13px }
   .homeTools h2 { font-size:14px }
   .deskCommandFoot span:first-child { display:none }
+  #deskHome #deskFilters button { padding-inline:6px }
+  #reviewChanges [data-glyph] { display:none }
 }
-@media(max-height:590px) {
-  .head { min-height:0; padding-block:5px }
-  .deskTop { height:36px }
+@media(max-height:675px) and (min-width:761px) {
+  .deskChrome { height:45px; padding-block:5px }
+  .head { min-height:48px; padding-block:6px }
+  .head h1 { font-size:20px }
   .deskTab { height:32px }
-  .deskBar { padding-block:3px }
-  .rail .nav { height:31px }
+  .rail .nav { height:32px }
   .deskGroup { margin-top:6px }
+  #deskHome .homePanel { min-height:155px; padding-block:11px }
+  #deskHome .shortcuts button { min-height:30px }
+  #deskCurve { height:57px }
+  #homeLinks { margin:6px 0 12px }
 }
+
 @media(prefers-reduced-motion:reduce){
   .deskChrome button,#deskHome button,#railPins button,.rail .nav { transition:none }
+}
+
+/* In Windows contrast themes Chromium removes gradients, shadows and many
+   background fills. Use the user's system colors on custom control parts. */
+@media (forced-colors:active) {
+  .tg { forced-color-adjust:none; border:2px solid ButtonText; background:ButtonFace; transition:none }
+  .tg::after { top:1px; left:1px; background:ButtonText; box-shadow:none; transition:none }
+  .tg[aria-checked=true] { background:Highlight; border-color:Highlight }
+  .tg[aria-checked=true]::after { background:HighlightText }
+  .tg:disabled { background:ButtonFace; border-color:GrayText; opacity:1 }
+  .tg:disabled::after { background:GrayText }
+
+  :is(.sl,.band-cell) input[type=range] { forced-color-adjust:none; background:Canvas; color:CanvasText }
+  :is(.sl,.band-cell) input[type=range]::-webkit-slider-runnable-track { background:CanvasText; height:2px }
+  :is(.sl,.band-cell) input[type=range]::-webkit-slider-thumb {
+    background:Highlight; border:2px solid CanvasText; box-shadow:0 0 0 2px Canvas;
+    width:14px; height:14px; margin-top:-6px;
+  }
+  .band-cell.selected { outline:2px solid Highlight; outline-offset:-3px }
+  .band-cell button i { background:currentColor }
+  .meterPair b,.meter i,.fader .bar {
+    forced-color-adjust:none; background:Canvas; outline:1px solid CanvasText; outline-offset:-1px;
+  }
+  .meterPair em,.meter i b,.fader .bar .fill { background:Highlight }
+  .meterPair b::after { display:none }
+
+  .seg,.presetSearch:not(:focus-within),#deskFilters,.homePanel:not(:focus-visible),
+  .btn:enabled:not(:focus-visible),.st:enabled:not(:focus-visible) { outline:1px solid ButtonText; outline-offset:-1px }
+  .deskTab.chosen { outline:2px solid Highlight; outline-offset:-2px }
+  #deskCurve,#deskRows .deskPreview svg.toneShape,.deskTab.chosen .deskSelect svg,.deskPath>[data-glyph] svg,.editLink svg,
+  :is(#signalPath,#homeLinks,#liveBtn,#voiceLabBtn) svg,.btn svg { color:CanvasText }
+  #deskArea { fill:none }
+  #deskCurve path:not([id]),.toneShape path:first-child { stroke:currentColor; opacity:.35 }
+  #curve { background:Canvas; color:CanvasText }
+  button:is([aria-current=page],[aria-current=true],[aria-pressed=true],[aria-selected=true]) {
+    /* Avoid a forced text backplate covering the selected label. */
+    forced-color-adjust:none; background:Highlight !important; color:HighlightText !important;
+    box-shadow:none !important; transition:none;
+  }
+  button:is([aria-current=page],[aria-current=true],[aria-pressed=true],[aria-selected=true])
+    :is(svg,span,b,small,.deskBadge,kbd) { color:HighlightText !important; background:transparent }
+  :is(button,input,select,[tabindex="0"]):focus-visible:where(:not(.dial,#presetSearch)) {
+    outline:2px dashed CanvasText !important; outline-offset:2px;
+  }
+  :is(.rail,.deskTab,.seg,#deskFilters,.modal) button:focus-visible { outline-offset:-3px }
+  button:is([aria-current=page],[aria-current=true],[aria-pressed=true],[aria-selected=true]):focus-visible {
+    outline-color:HighlightText !important; outline-offset:-3px;
+  }
 }

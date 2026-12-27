@@ -13,6 +13,7 @@ use std::ffi::{c_char, c_void};
 type Ptr = *mut c_void;
 type Callback = unsafe extern "C" fn(*mut Effect, i32, i32, isize, Ptr, f32) -> isize;
 type Process = unsafe extern "C" fn(*mut Effect, *mut *mut f32, *mut *mut f32, i32);
+const DELAY: i32 = 4 * 480;
 
 #[repr(C)]
 struct Effect {
@@ -73,9 +74,19 @@ impl Adapter {
             enabled: true,
         }
     }
+    fn clear(&mut self) {
+        self.net.reset();
+        self.io.fill(0.);
+        self.used = 0;
+        #[cfg(feature = "direct-gate")]
+        {
+            self.gate = direct::Detector::new();
+            self.guard = guard::InputGuard::default();
+        }
+    }
     fn step(&mut self, x: f32) -> f32 {
         if !self.enabled {
-            return x;
+            return if x.is_finite() { x } else { 0. };
         }
         let y = self.io[self.used];
         self.io[self.used] = if cfg!(feature = "direct-gate") {
@@ -120,7 +131,7 @@ unsafe extern "C" fn dispatch(
     // access for configuration while audio is suspended.
     unsafe {
         match op {
-            0 | 11 | 71 | 72 => 1,
+            0 | 11 | 71 => 1,
             1 => {
                 drop(Box::from_raw((*e).object));
                 drop(Box::from_raw(e.cast::<Instance>()));
@@ -133,17 +144,17 @@ unsafe extern "C" fn dispatch(
                 let enabled = opt == 48000.;
                 if enabled != state.enabled {
                     // Never replay audio buffered before a format transition.
-                    *state = Adapter::new();
+                    state.clear();
                     state.enabled = enabled;
+                    (*e).delay = if enabled { DELAY } else { 0 };
                 }
                 1
             }
-            12 => {
-                if val == 0 {
-                    let state = &mut *(*e).object;
-                    let active = state.enabled;
-                    *state = Adapter::new();
-                    state.enabled = active;
+            12 | 72 => {
+                // Hosts can stop and resume processing without a mains cycle.
+                // Discard queued speech and recurrent state on either stop.
+                if op == 72 || val == 0 {
+                    (*(*e).object).clear();
                 }
                 1
             }
@@ -215,7 +226,7 @@ extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
         outputs: 1,
         flags: 16,
         reserved: [0; 2],
-        delay: 1920,
+        delay: DELAY,
         realtime: 0,
         offline: 0,
         ratio: 1.,
@@ -241,6 +252,47 @@ extern "C" fn VSTPluginMain(_: Option<Callback>) -> *mut Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stop_or_rate_change_drops_partial_packets_and_hidden_state() {
+        let e = VSTPluginMain(None);
+        let signal: Vec<_> = (0..480 * 14 + 137)
+            .map(|i| 0.14 * (i as f32 * 0.021).sin() + 0.06 * (i as f32 * 0.044).sin())
+            .collect();
+        // SAFETY: a single test host owns the effect and both channel
+        // arrays for every synchronous in-place call through effClose.
+        unsafe {
+            let dispatch = (*e).dispatcher;
+            let render = |data: &mut [f32]| {
+                for block in data.chunks_mut(317) {
+                    let mut input = block.as_mut_ptr();
+                    let mut output = input;
+                    ((*e).replacing)(e, &mut input, &mut output, block.len() as i32);
+                }
+            };
+            let mut fresh = signal.clone();
+            render(&mut fresh);
+            assert!(fresh.iter().any(|v| v.abs() > 1e-5));
+            for (stop, start) in [(72, 71), (12, 12)] {
+                dispatch(e, stop, 0, 0, std::ptr::null_mut(), 0.);
+                dispatch(e, start, 0, 1, std::ptr::null_mut(), 0.);
+                let mut actual = signal.clone();
+                render(&mut actual);
+                assert_eq!(actual, fresh);
+            }
+            dispatch(e, 10, 0, 0, std::ptr::null_mut(), 44100.);
+            assert_eq!((*e).delay, 0);
+            let mut bypass = [0.1, f32::INFINITY, -0.2, f32::NAN, f32::NEG_INFINITY];
+            render(&mut bypass);
+            assert_eq!(bypass, [0.1, 0., -0.2, 0., 0.]);
+            dispatch(e, 10, 0, 0, std::ptr::null_mut(), 48000.);
+            assert_eq!((*e).delay, 1920);
+            let mut actual = signal;
+            render(&mut actual);
+            assert_eq!(actual, fresh);
+            dispatch(e, 1, 0, 0, std::ptr::null_mut(), 0.);
+        }
+    }
+
     #[test]
     fn arbitrary_packet_delay_matches_native_hops() {
         let mut a = Adapter::new();

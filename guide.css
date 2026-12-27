@@ -1,0 +1,163 @@
+/* Direction and feedback for device setup, help and time-sensitive controls. */
+/* Give the live switches stable, generous targets. A confirmed mute remains
+   distinct even with color overridden or animations disabled. */
+.status button.st { min-height:30px; padding-inline:6px; border-radius:7px }
+.status button.st:enabled:not(.red):hover { background:var(--card-2) }
+.status button.st:enabled:active { box-shadow:inset 0 0 0 1px var(--line-2) }
+.status button.st:disabled:not([aria-busy=true]) { cursor:default }
+.status #stMute { position:relative; min-height:32px; padding-inline:11px; font-weight:600;
+  background:#28333b; color:#ecf3fa; box-shadow:inset 0 0 0 1px #ffffff0e }
+.status #stMute svg { width:17px; height:17px }
+#stMute .muteCut {display:none}
+#stMute.red .muteCut {display:block}
+#stMute.red svg {color:inherit}
+#stMute[aria-busy=true] {opacity:1;cursor:progress}
+@media(min-width:1101px) {
+  .status { gap:8px; padding:6px 16px; font-size:12.5px }
+  .status #stMute { min-width:150px; justify-content:center }
+  #stMute kbd { margin-left:3px }
+  .status .meter {margin-left:3px}
+}
+@media(max-width:800px) {
+  .status { gap:3px 5px; padding:6px 9px }
+  .status button.st {padding-inline:5px}
+  .status #stMute {padding-inline:9px}
+}
+@media(max-width:480px) {
+  .status {padding:5px 8px;justify-content:space-evenly;gap:3px}
+  .status .grow {display:block;flex:0 0 100%;height:0}
+  .status button.st {padding-inline:3px; gap:4px}
+  .status #stMute {padding-inline:8px}
+  .status #stLive {max-width:51%}
+  #stLive span {overflow:hidden;text-overflow:ellipsis}
+}
+@media(forced-colors:active) {
+  .status #stMute {border:1px solid ButtonText}
+  .status #stMute.red {border:2px solid Highlight}
+}
+#latChip { border:1px solid var(--line); background:var(--card); border-radius:8px;
+  font:500 12px var(--font); color:var(--muted); padding:0 10px; font-variant-numeric:tabular-nums }
+#latChip::before { content:""; width:10px; height:10px; border-radius:50%; border:1.5px solid currentColor;
+  background:linear-gradient(currentColor,currentColor) center 28% / 1px 3px no-repeat,
+    linear-gradient(32deg,transparent 37%,currentColor 38% 60%,transparent 61%) 74% 65% / 4px 4px no-repeat }
+dialog.modal.studioSheet.delaySheet {width:min(430px,94vw)}
+button.delayRow { border:1px solid var(--line); font:13px/1.45 var(--font); cursor:pointer }
+button.delayRow:hover { border-color:var(--line-2) }
+#delayRows .delayRow span:last-of-type b { color:var(--text) }
+#settingsNav { position:sticky; top:0; background:var(--bg); z-index:3; display:flex; align-items:center;
+  gap:4px; padding:1px 0 11px; margin:0; max-width:100%; overflow-x:auto; scrollbar-width:thin }
+#settingsNav button,#helpShortcuts button,.guideLink,#helpClear {
+  display:inline-flex; align-items:center; border:none; border-radius:7px; font:500 12.5px/1.4 var(--font);
+  background:transparent; color:var(--muted); gap:7px; padding:7px 9px; cursor:pointer }
+#settingsNav button { flex:none; white-space:nowrap }
+#settingsNav button:is(:hover,:focus-visible),#helpShortcuts button:is(:hover,:focus-visible),.guideLink:is(:hover,:focus-visible),#helpClear:hover {
+  background:var(--card-2); color:var(--text) }
+#settingsNav button:focus-visible,#helpShortcuts button:focus-visible { outline-offset:-2px }
+#settingsNav span,#settingsNav svg,.guideSearch svg { width:16px; height:16px }
+#settingsNav button:is(:hover,:focus-visible) span {color:var(--accent)}
+.settings-grid>section h2 {display:flex; gap:9px; align-items:center; letter-spacing:-.25px}
+.settings-grid>section h2 .deskBadge { width:25px; height:25px; flex-shrink:0 }
+.settings-grid>section h2+.desc { margin-top:8px }
+.settings-grid .deskBadge svg,#helpShortcuts .deskBadge svg,#helpRoute .deskBadge svg { width:16px; height:16px }
+#setShortcut #hkBtn { border-color:var(--line-2); font-variant-numeric:tabular-nums }
+#setMic #detachBtn:not(:disabled):hover { color:var(--red) }
+#scroll:has([data-page=settings].on) {scroll-padding-top:54px}
+dialog.modal.backupSheet { width:min(470px,calc(100vw - 24px)); font-size:13px; line-height:1.5 }
+.backupSheet .backupSource,.backupSheet .backupNotes,.backupSheet li { overflow-wrap:anywhere }
+.backupSheet .restoreOption { display:flex; align-items:flex-start; gap:12px; padding:14px 0 8px;
+  border-top:1px solid var(--line); cursor:pointer }
+.backupSheet input { flex:none; accent-color:var(--accent); width:17px; height:17px; margin:1px 0; cursor:pointer }
+.backupSheet .restoreOption small { display:block; font-size:12.5px; margin-top:3px; color:var(--muted) }
+.backupSheet .restoreOption:has(#restoreReplace:checked) b { color:var(--yellow) }
+.backupSheet details { margin:0 0 12px 29px; color:var(--muted); font-size:12.5px }
+.backupSheet summary { color:var(--accent); cursor:pointer }
+.backupSheet ul { max-height:140px; overflow-y:auto; margin:7px 0; padding-left:17px }
+dialog.backupSheet .backupNotes { margin:16px 0 0 }
+#restoreConfirm.overwriting { background:var(--yellow); color:#1d1810 }
+#guidePage { padding-top:1px; font:13.5px/1.55 var(--font) }
+.guideColumns { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr); gap:26px; align-items:start; max-width:1280px }
+.guideTools { grid-column:2; grid-row:1; min-width:0; position:sticky; top:1px }
+#helpRoute { background:linear-gradient(115deg,#18352f60,transparent),var(--card); border:1px solid #2b5049; padding:18px }
+#helpRoute>div { display:flex; align-items:center; gap:8px; color:var(--accent); font-size:13px }
+#helpRoute h2 { margin:12px 0 5px; font:500 18px/1.4 var(--title); letter-spacing:-.4px; overflow-wrap:anywhere }
+#helpRoute p,#guideTopics p,#helpEmpty p { color:var(--muted); margin:6px 0 9px; line-height:1.58 }
+#helpRoute.attention { background:var(--card); border-color:var(--line-2) }
+#helpRoute.attention>div { color:var(--yellow) }
+#helpShortcuts { margin-top:12px; display:grid; gap:3px }
+#helpShortcuts button { display:flex; gap:12px; color:var(--text); padding:10px 12px; font-size:13.5px; text-align:left }
+#helpShortcuts button small { display:block; color:var(--dim); margin-top:3px; line-height:1.4; font-size:12px; font-weight:400 }
+#helpShortcuts button .deskBadge {height:30px;width:30px; flex-shrink:0}
+#helpShortcuts button:disabled { opacity:.55; cursor:default; background:none }
+.guideMain {grid-row:1;grid-column:1;min-width:0}
+.guideSearch {display:flex;align-items:center;gap:11px;background:var(--card);border:1px solid var(--line-2);
+  border-radius:10px;min-height:44px;color:var(--dim);padding:0 13px;margin-bottom:13px}
+.guideSearch:focus-within {border-color:var(--accent);box-shadow:0 0 0 2px #71e4ba21}
+.guideSearch>span:first-child {display:flex}
+#helpSearch {width:100%; min-width:0; flex:1; outline:none; padding:0; background:transparent; border:none; color:var(--text); font:14px/1.48 var(--font)}
+#helpSearch::-webkit-search-cancel-button { display:none }
+#helpSearch::placeholder {color:var(--dim)}
+#helpCount {font-size:12px}
+#helpCount:empty,.guideSearch:focus-within kbd,.guideSearch:has(#helpClear:not([hidden])) kbd {display:none}
+#helpClear {font-size:19px;padding:1px 7px}
+#guideTopics details {border-bottom:1px solid var(--line); color:var(--text); background:transparent; padding:0 2px; margin:0}
+#guideTopics details[open] { padding-bottom:13px }
+#guideTopics summary { display:flex; align-items:center; gap:10px; list-style:none; cursor:pointer; font:500 14px/1.4 var(--font);
+  color:var(--text-2); padding:15px 4px; border-radius:6px; outline-offset:-1px }
+#guideTopics summary:is(:hover,:focus-visible),#guideTopics details[open]>summary { color:var(--accent) }
+#guideTopics summary::after { content:''; flex:none; margin-left:auto; width:7px;height:7px; border:solid currentColor;
+  border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin-right:6px; opacity:.8 }
+#guideTopics details[open]>summary::after {transform:rotate(225deg)}
+#guideTopics details[open]>summary { padding-bottom:8px }
+#guideTopics p {padding:0 4px; max-width:76ch}
+#guideTopics b {color:var(--text-2);font-weight:600}
+.guideLink {color:var(--accent);margin-left:-3px;max-width:100%;text-align:left}
+.guideLink::after { content:'↗';font-size:14px; }
+.guideKeys { margin:6px 4px 12px; display:grid; grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;gap:11px 10px; color:var(--muted);font-size:13px }
+.guideKeys kbd {justify-self:end; white-space:nowrap}
+#guideTopics #keyReserved, .guideKeys kbd.reserved {color:var(--yellow)}
+.guideKeys kbd.reserved {border-color:currentColor}
+#railGuide [hidden],#findAction kbd[hidden] { display:none }
+@media(max-width:1000px) {
+  .guideColumns {gap:16px}
+  #settingsNav button {padding-inline:7px}
+}
+@media(max-width:760px),(max-height:530px) {
+  .guideColumns {display:flex;flex-direction:column;gap:13px}
+  .guideMain,.guideTools {width:100%}
+  .guideTools {position:static}
+  #helpRoute {padding:14px}
+  #helpRoute h2 {font-size:15px;margin:8px 0 4px}
+  #helpRoute p {font-size:12.5px;margin:4px 0}
+  #helpShortcuts {grid-template-columns:repeat(3,minmax(0,1fr));margin:7px 0 0}
+  #helpShortcuts button {justify-content:center;font-size:12px;gap:5px;padding:7px 3px;white-space:nowrap}
+  #helpShortcuts button .deskBadge {width:20px;height:20px}
+  #helpShortcuts button small {display:none}
+  #settingsNav {gap:3px;scrollbar-width:thin}
+  #settingsNav button {padding-inline:6px;gap:4px}
+  #settingsNav button {font-size:12px}
+}
+@media(max-width:670px) {
+  #settingsNav {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:0 0 9px;position:static}
+  #settingsNav button {justify-content:center;white-space:normal;padding:7px 3px;background:var(--card);font-size:11.5px}
+  #settingsNav span {display:none}
+  #scroll:has([data-page=settings].on) {scroll-padding-top:6px}
+}
+@media(max-width:480px) {
+  .guideKeys {font-size:12px}
+  .guideKeys kbd {font-size:10px}
+  #guideTopics summary {font-size:13px;padding-block:12px}
+  #helpSearch {font-size:13px}
+  .guideSearch {gap:5px;padding-inline:9px}
+}
+@media(max-width:370px) {
+  #helpShortcuts button .deskBadge {display:none}
+}
+@media(forced-colors:active) {
+  #helpRoute,#settingsNav button,.guideSearch,#guideTopics details,button.delayRow {border-color:CanvasText}
+  #helpRoute,button.delayRow {background:Canvas}
+  #settingsNav button,.guideLink {border:1px solid ButtonText}
+  #guideTopics details[open] summary {color:LinkText}
+  button.delayRow i {background:Highlight;forced-color-adjust:none}
+  .guideSearch:focus-within {outline:2px solid Highlight;outline-offset:-2px}
+}

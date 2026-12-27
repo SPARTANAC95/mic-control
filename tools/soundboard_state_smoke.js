@@ -17,11 +17,14 @@ async function check(page) {
   const fx = {volume:.7,pitch:0,robot:0,echo:0,reverb:0,drive:0,telephone:false};
   const state = {
     revision:'1', clips:['Bell','Pop'].map((name,i) => ({name,id:String(i+1),start:0,end:1,duration:1,fx})),
-    status:{playing:[],recording:false,route:true,mic:true,routeInput:'mic2',routeOutput:'cable2',listening:[]},pendingRecording:false,micFxId:'2',
+    status:{playing:[],recording:false,route:true,mic:true,routeInput:'mic2',controlledInput:'mic2',
+      routeId:'initial',routeOutput:'cable2',listening:[]},pendingRecording:false,micFxId:'2',
     devices:{inputs:[{id:'mic1',name:'USB Mic'},{id:'mic2',name:'Studio Mic'}],
       outputs:[{id:'speaker',name:'Speakers'},{id:'cable1',name:'CABLE Input'},{id:'cable2',name:'Virtual cable 2'}]}, listenOutput:'unplugged',listen:true
   };
   let releasePlay, plays=0, stops=0, blockPlay=false, updates=0, polls=0;
+  const stopRequests=[], routes=[], recordings=[];
+  let endJustBeforeCommand=false;
   let releaseSave, holdSave=false, sequence=0;
   const waveforms=[];
   const envelope=Buffer.alloc(1000);
@@ -39,6 +42,9 @@ async function check(page) {
       return route.fulfill({json:state});
     }
     const data=req.postDataJSON() || {};
+    if(endJustBeforeCommand && /\/(play|stop)$/.test(url.pathname)){
+      state.status.playing=[];endJustBeforeCommand=false;
+    }
     if(!url.pathname.endsWith('/waveform'))state.sequence=++sequence;
     switch(url.pathname.split('/').at(-1)){
       case 'state':break;
@@ -54,9 +60,16 @@ async function check(page) {
         }
         break;
       case 'route':
-        assert.equal(data.on,false,'Disconnect re-enabled audio');
-        state.status.route=state.status.mic=false;
+        routes.push(data);
+        state.status.route=data.on;
+        state.status.routeId='route-'+routes.length;
+        state.status.routeInput=data.mic?data.input:null;
+        state.status.routeOutput=data.on?data.output:null;
+        state.status.mic=!!data.mic;
         state.micFxId=null;break;
+      case 'record-start':case 'record-stop':case 'record-discard':
+        recordings.push(data);
+        break;
       case 'listen':state.listenOutput=data.output;state.listen=data.on;break;
       case 'micfx':state.micFxId=data.id;break;
       case 'update':
@@ -67,8 +80,13 @@ async function check(page) {
           return route.fulfill({json:late});
         }
         break;
-      case 'stop':stops++;state.status.playing=[];break;
+      case 'stop':
+        stops++;stopRequests.push(data);
+        state.status.playing=state.status.playing.filter(v=>
+          (data.id && data.id!==v.id) || (data.target && (data.target==='preview')!==v.preview));
+        break;
       case 'play':
+        if(!data.preview)assert.equal(data.expectedRoute,state.status.routeOutput);
         plays++;
         if(blockPlay)await new Promise(resolve=>releasePlay=resolve);
         state.status.playing=[{id:data.id,preview:data.preview}];break;
@@ -78,6 +96,10 @@ async function check(page) {
   });
   const $=s=>page.locator(s);
   const idle=()=>page.waitForFunction(()=>document.querySelector('.page').getAttribute('aria-busy')==='false');
+  const blocked=()=>page.evaluate(async()=>{
+    await Soundboard.refreshForNavigation();
+    return Soundboard.blocksNavigation();
+  });
   await page.goto('http://soundboard.test/');
   await $('#sbName').waitFor();
   assert.equal(await $('#sbName').inputValue(),'Pop');
@@ -159,6 +181,10 @@ async function check(page) {
   assert.equal(await $('[data-play="1"]').getAttribute('aria-pressed'),'true');
   assert.equal(await $('.sb-pad.selected.playing').count(),1);
   assert.equal(await $('.sb-pad.on-air').count(),0);
+  await $('#sbSearch').fill('Pop');
+  assert.equal(await $('.sb-pad.playing').count(),0);
+  assert.equal(await blocked(),true,'Filtering a playing pad hid live audio from the desktop guard');
+  await $('#sbSearch').fill('');
   const activePad=await $('[data-edit="1"]').evaluate(el=>getComputedStyle(el).backgroundColor);
   assert.notEqual(activePad,await $('[data-edit="2"]').evaluate(el=>getComputedStyle(el).backgroundColor));
   state.status.playing=[{id:'1',preview:false}];state.status.listening=['1'];
@@ -195,6 +221,63 @@ async function check(page) {
   releaseSave();holdSave=false;await idle();
   assert.equal(await $('.sb-pad.playing').count(),0,'Late autosave relit stopped pad');
   assert.equal(await $('#sbLoop').isChecked(),true);
+  // A short sound can finish before Stop arrives. Stop must not toggle
+  // it back on, particularly for a clip being sent to chat.
+  for (const [target,button] of [['preview','#sbListen'],['chat','#sbSend']]) {
+    await $(button).click();await idle();
+    const played=plays;
+    assert.equal(await $(button).getAttribute('aria-pressed'),'true');
+    endJustBeforeCommand=true;
+    await $(button).click();await idle();
+    assert.equal(plays,played,'Stop on an expired sound must not replay it');
+    assert.deepEqual(stopRequests.at(-1),{id:'1',target});
+    assert.equal(await $(button).getAttribute('aria-pressed'),'false');
+  }
+  state.status.playing=[{id:'1',preview:true},{id:'1',preview:false}];
+  await $('.sb-pad.on-air').waitFor();
+  await $('[data-play="1"]').click();await idle();
+  assert.deepEqual(state.status.playing,[{id:'1',preview:false}]);
+  await $('#sbModeChat').click();
+  await page.keyboard.press('1');await idle();
+  assert.deepEqual(state.status.playing,[]);
+  assert.deepEqual(stopRequests.at(-1),{id:'1',target:'chat'});
+  await $('[data-play="1"]').click();await idle();
+  const sent=plays;
+  const pad=await $('[data-play="1"]').boundingBox();
+  await page.mouse.move(pad.x+pad.width/2,pad.y+pad.height/2);
+  await page.mouse.down();
+  state.status.playing=[];
+  await $('[data-play="1"][aria-pressed=false]').waitFor();
+  await page.mouse.up();await idle();
+  assert.equal(plays,sent,'A poll while Stop was pressed must not turn it into Send');
+  await $('#sbModePreview').click();
+  holdSave=true;
+  const waitingSave=page.waitForRequest('**/api/soundboard/update');
+  await $('#sbLoop').uncheck();await waitingSave;
+  await $('#sbListen').click();
+  await $('#sbPreview').evaluate(el=>el.value='');
+  releaseSave();holdSave=false;await idle();
+  assert.match(await $('#sbError').textContent(), /listening device changed/);
+  assert.equal(plays,sent,'A queued preview may not follow the changed device');
+  await $('#sbPreview').evaluate(el=>el.value='speaker');
+  await $('#sbModeChat').click();
+  await $('.page').evaluate(el=>{
+    const toggle=document.createElement('button');
+    toggle.dataset.feature='soundboard';
+    document.body.append(toggle);
+    el.dataset.enabled='false';
+    el.dispatchEvent(new Event('featurechange'));
+  });
+  assert.equal(await $('.sb-grid').evaluate(el=>el.inert),true);
+  assert.equal(await $('.sb-pad').count(),0);
+  assert.equal(await $('#sbModePreview').getAttribute('aria-pressed'),'true');
+  await $('.page').evaluate(el=>{
+    el.dataset.enabled='true';
+    el.dispatchEvent(new Event('featurechange'));
+  });
+  await page.waitForFunction(()=>!document.querySelector('.sb-grid').inert);
+  assert.equal(await $('#sbModeChat').getAttribute('aria-pressed'),'false');
+  assert.equal(await $('#sbName').inputValue(), 'Clip');
   for(const width of [320,390,760,1001,1101,1320]){
     await page.setViewportSize({width,height:880});
     assert.ok(await $('.scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Overflow at '+width);
@@ -205,7 +288,76 @@ async function check(page) {
   assert.equal(await $('#sbDisconnect').isVisible(),false);
   assert.equal(await $('#sbModePreview').getAttribute('aria-pressed'),'true');
   assert.equal(await $('#sbMicFx').isDisabled(),true);
-  assert.equal(await $('#sbInput').isEnabled(),true);
+  assert.equal(routes.length,1);
+  assert.equal(routes[0].on,false,'Disconnect re-enabled audio');
+  assert.equal(await $('#sbInput').isDisabled(),true);
+  assert.equal(await $('#sbInput').inputValue(),'mic2');
+  assert.equal(await $('#sbIncludeMic').isChecked(),false,'A fresh chat session must not keep sending the mic');
+  await $('#sbSetup summary').click();
+  const refresh=async()=>{await $('#sbDevices').evaluate(el=>el.click());await idle();};
+  const hold=async id=>{
+    const b=$(id);
+    await b.scrollIntoViewIfNeeded();
+    const rect=await b.boundingBox();
+    await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);await page.mouse.down();
+  };
+  await $('#sbIncludeMic').check();
+  state.status.controlledInput='gone';
+  await refresh();
+  assert.equal(await $('#sbInput').inputValue(),'','An unrelated mic was silently substituted');
+  assert.equal(await $('#sbIncludeMic').isDisabled(),true);
+  assert.equal(await $('#sbIncludeMic').isChecked(),false);
+  await $('#sbRoute').click();await idle();
+  assert.equal(routes[1].on,true);
+  assert.equal(routes[1].mic,false);
+  assert.equal(routes[1].input,'');
+  await hold('#sbRoute');
+  state.status.route=false;state.status.routeId='offline';
+  await refresh();await page.mouse.up();await idle();
+  assert.equal(routes.length,2,'Releasing Disconnect restarted chat');
+  state.status.controlledInput='MIC2';
+  await refresh();await $('#sbIncludeMic').check();
+  await $('#sbRoute').focus();await page.keyboard.down('Space');
+  state.status.controlledInput='mic1';
+  await refresh();await page.keyboard.up('Space');await idle();
+  assert.equal(routes.length,2,'A held press enabled the wrong microphone');
+  assert.equal(await $('#sbInput').inputValue(),'mic1');
+  assert.equal(await $('#sbIncludeMic').isChecked(),false);
+  await $('#sbIncludeMic').check();
+  await $('#sbRoute').click();await idle();
+  assert.equal(routes[2].input,'mic1');
+  assert.equal(routes[2].mic,true);
+  assert.equal(routes[2].expectedRouteId,'offline');
+  await $('#sbSend').focus();await page.keyboard.down('Space');
+  const sentBeforeReconnect=plays;
+  state.status.routeId='same-cable-new-session';
+  await refresh();await page.keyboard.up('Space');await idle();
+  assert.equal(plays,sentBeforeReconnect,'A held press sent a clip to a different call');
+  state.status.micMuted=true;
+  await refresh();assert.match(await $('#sbActivity').textContent(),/mic muted/i);
+  await $('#sbDisconnect').click();await idle();
+  assert.equal(routes.at(-1).on,false);
+  await $('#sbCapture').selectOption('speaker');
+  const begin=()=>{state.pendingRecording=state.status.recording=true;state.status.recordSeconds=1;
+    state.status.captureOutput='speaker';state.status.captureId='saved-take';};
+  const finish=()=>{state.pendingRecording=state.status.recording=false;state.status.captureId=state.status.captureOutput=null;};
+  begin();await refresh();await hold('#sbRecord');
+  assert.equal(await blocked(),true,'Mini could hide a recording');
+  finish();await refresh();await page.mouse.up();await idle();
+  assert.equal(recordings.length,0,'Releasing Stop started a new capture');
+  begin();await refresh();await $('#sbRecord').focus();await page.keyboard.down('Space');
+  finish();await refresh();await page.keyboard.up('Space');await idle();
+  assert.equal(recordings.length,0,'Space release recorded a new capture');
+  const outs=state.devices.outputs;
+  state.devices.outputs=[outs[1]];await refresh();
+  assert.equal(await $('#sbOutput').inputValue(),'','Unplugged cable switched to another endpoint');
+  assert.equal(await $('#sbRoute').isDisabled(),true);
+  assert.equal(await $('#sbCapture').inputValue(),'','Unplugged capture source switched to Windows default');
+  assert.equal(await $('#sbRecord').isDisabled(),true);
+  assert.equal(await blocked(),false,'An unavailable capture device trapped an idle user in Studio');
+  state.devices.outputs=outs;await refresh();
+  assert.equal(await $('#sbCapture').inputValue(),'speaker');
+  await $('#sbSetup summary').click();
   const decodedBefore=waveforms.length;
   await $('#sbFile').setInputFiles(['first','second','third'].map(name=>({
     name:name+'.wav',mimeType:'audio/wav',buffer:Buffer.from('mock audio')
@@ -223,16 +375,46 @@ async function check(page) {
   assert.equal(await $('.sb-pad').count(),6);
   await $('#sbSearch').fill('');
   assert.equal(await $('.sb-pad').count(),100);
+  const playedBeforeSearch=plays;
+  await $('#sbFavorites').focus();
+  await page.keyboard.press('/');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'sbSearch');
+  await page.keyboard.type('sample 9');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  const focusedPad=()=>page.evaluate(()=>document.activeElement.dataset.play);
+  assert.equal(await focusedPad(),'15');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await focusedPad(),'96');
+  await page.keyboard.press('End');
+  assert.equal(await focusedPad(),'100');
+  await page.keyboard.press('Home');
+  assert.equal(await focusedPad(),'15');
+  const columns=await $('#sbPads').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focusedPad(),String(95+columns));
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focusedPad(),'15');
+  assert.equal(plays,playedBeforeSearch,'Navigating a search must not send a clip');
+  await page.keyboard.press('/');
+  await page.keyboard.press('Backspace');
+  assert.equal(await $('.sb-pad').count(),100);
   assert.ok(polls>0);
+  state.status.playing=[{id:'1',preview:true}];await refresh();
   await $('.page').evaluate(el=>el.classList.remove('on'));
+  assert.equal(await blocked(),true,'A hidden clip was still playing');
+  state.status.playing=[];
+  assert.equal(await blocked(),false,'A finished hidden clip permanently blocked Mini and Overview');
   const oldPolls=polls;
+  assert.equal(await blocked(),false);
   await page.waitForTimeout(2150);
   assert.equal(polls,oldPolls,'Hidden pages should not poll the soundboard');
   assert.deepEqual(errors,[]);
 }
 
 (async()=>{
-  const browser=await chromium.launch({args:['--mute-audio']});
+  const browser=await chromium.launch({args:['--mute-audio','--use-fake-device-for-media-stream']});
   try{await check(await browser.newPage());console.log('Soundboard state checks passed.');}
   finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

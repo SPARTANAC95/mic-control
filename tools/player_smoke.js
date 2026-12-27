@@ -27,12 +27,13 @@ const long = {...clip, id:'cdef12345678', name:'Long scene', length:180};
 const longWave = silentWave(180, 2);
 
 (async () => {
-  const browser = await chromium.launch({args:['--mute-audio']});
+  const browser = await chromium.launch({args:['--mute-audio','--use-fake-device-for-media-stream']});
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     const errors = [], holds = [], reads = [], syncs = [];
     let broken = true, misaligned = false, denyPlay = true, adds = 0;
+    let unconfirmed = false, delayHold = false, releaseHold, delayRead = false, releaseRead;
     page.on('pageerror', e => errors.push(e.message));
     await page.addInitScript(() => {
       window.AudioContext = class extends AudioContext {
@@ -48,6 +49,10 @@ const longWave = silentWave(180, 2);
       if (url.startsWith('/player/clip/')) {
         const revision = new URL(req.url()).searchParams.get('rev');
         reads.push({url, revision});
+        if (delayRead && url.endsWith('night.flac')) {
+          delayRead = false;
+          await new Promise(resolve => { releaseRead = resolve; });
+        }
         if (broken && url.endsWith('night.flac')) return reply({},404);
         if (misaligned && url.endsWith('voice.flac'))
           return route.fulfill({contentType:'audio/wav', body:silentWave(7)});
@@ -63,6 +68,11 @@ const longWave = silentWave(180, 2);
       if (url === '/api/player/listen') {
         const body = req.postDataJSON();
         holds.push(body);
+        if (delayHold && body.on) {
+          delayHold = false;
+          await new Promise(resolve => { releaseHold = resolve; });
+        }
+        if (unconfirmed && body.on) return reply({mode:'night', held:false});
         return denyPlay && body.on ? reply({error:'Could not pause live mode'},400)
           : reply({mode:'night', held:body.on});
       }
@@ -81,7 +91,7 @@ const longWave = silentWave(180, 2);
       if (url === '/api/player/rename') { clip.name = req.postDataJSON().name; return reply(state); }
       return route.abort();
     });
-    await page.goto('http://127.0.0.1:47827/player');
+    await page.goto('http://127.0.0.1:47934/player');
     await page.waitForSelector('[data-retry]');
     broken = false;
     await page.click('[data-retry]');
@@ -177,6 +187,26 @@ const longWave = silentWave(180, 2);
     await page.click('#play');
     await page.waitForFunction(() => !playing && document.querySelector('#live').textContent.includes('Night'));
     assert.deepEqual(holds.slice(4).map(h => h.on), [true,false]);
+    // Keep only the latest intention while a live-mode request is pending.
+    // A cancelled rapid Play must never re-pause the system output later.
+    const rapid = holds.length;
+    delayHold = true;
+    const started = page.waitForRequest('**/api/player/listen');
+    await page.click('#play'); await started;
+    await page.evaluate(() => {
+      for (let i = 0; i < 5; i++) { pause(); play(); }
+      pause();
+    });
+    assert.ok(releaseHold); releaseHold();
+    await page.evaluate(() => pendingListen);
+    assert.deepEqual(holds.slice(rapid).map(h => h.on), [true,false]);
+    assert.equal(await page.evaluate(() => !playing && !starting && !holdOutstanding), true);
+    unconfirmed = true;
+    await page.evaluate(() => play());
+    assert.equal(await page.evaluate(() => playing || starting), false, 'Missing hold cannot start playback');
+    await page.evaluate(() => pendingListen);
+    assert.match(await page.innerText('#toast'), /confirm/);
+    unconfirmed = false;
     await page.keyboard.press('r');
     assert.equal(await page.isVisible('#region'), false);
     await page.keyboard.press('r');
@@ -234,6 +264,16 @@ const longWave = silentWave(180, 2);
     await page.evaluate(() => poll());
     await page.click('[data-clip="' + other.id + '"]');
     await page.waitForSelector('#play:enabled');
+    const rows = await page.evaluate(() => {
+      let reads = 0;
+      const item = S.clips[0];
+      const source = item.source;
+      Object.defineProperty(item,'source',{configurable:true,get(){ reads++; return source; }});
+      for (let i=0;i<12;i++) select(i%2 ? 'original' : 'movie');
+      Object.defineProperty(item,'source',{configurable:true,writable:true,value:source});
+      return reads;
+    });
+    assert.equal(rows, 0, 'Mode switches should not rebuild an unchanged library');
     const beforeCache = reads.length;
     await page.click('[data-clip="' + clip.id + '"]');
     await page.waitForSelector('#play:enabled');
@@ -259,7 +299,12 @@ const longWave = silentWave(180, 2);
     await page.click('#play');
     await page.waitForFunction(() => playing);
     const originalClock = await page.evaluate(() => startedAt);
+    delayRead = true;
+    const pendingRead = page.waitForRequest('**/night.flac?*');
     await page.keyboard.press('3');
+    await pendingRead;
+    await page.keyboard.press('3');
+    assert.ok(releaseRead); releaseRead();
     await page.waitForFunction(() => active === 'night', {}, {timeout:20000});
     assert.equal(await pcmBytes(), retained);
     await page.keyboard.press('a');

@@ -79,9 +79,10 @@ async page => {
 
   // Simulate tray mute without touching the real audio endpoint/config.
   await post('/api/mixer', { micMute: true });
-  await button('Muted').waitFor({ timeout: 10000 });
-  check(await button('Muted').getAttribute('aria-pressed') === 'true', 'Tray mute not reflected');
-  await button('Muted').click(); await idle();
+  await button('Unmute mic').waitFor({ timeout: 10000 });
+  check(await button('Unmute mic').getAttribute('aria-pressed') === 'true', 'Tray mute not reflected');
+  await button('Unmute mic').click(); await idle();
+  await button('Mute mic').waitFor();
   check(!(await read()).current.mute, 'Mute button failed');
 
   await button('Add effect').click();

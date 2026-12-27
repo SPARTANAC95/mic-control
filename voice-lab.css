@@ -1,5 +1,35 @@
 /* Voice Lab follows the mixer controls. Teal marks the measured input,
    periwinkle marks the local listening path, amber marks recoverable issues. */
+.level-dialog .wiz {width:min(516px,94vw);max-height:94dvh;padding:24px;border:1px solid var(--line-2);font-variant-numeric:tabular-nums}
+.wiz-device {color:var(--dim);font-size:12px;line-height:1.45;overflow-wrap:anywhere;margin:6px 0 0}
+.wiz-steps {display:grid;grid-template-columns:repeat(3,1fr);gap:7px;list-style:none;padding:0;margin:20px 0 22px}
+.wiz-steps li {color:var(--dim);border-top:3px solid var(--line-2);padding-top:7px;font-size:12px}
+.wiz-steps li.done {border-color:#3f7e6d}
+.wiz-steps li[aria-current] {color:var(--green);border-color:currentColor}
+.wiz-head {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;margin-bottom:6px}
+.wiz-head .wiz-step,.level-dialog .wiz-step {font:500 18px/1.35 var(--font);margin:0 0 4px;outline:none}
+.wiz-time,.wiz-head strong {color:var(--green);font-weight:500;font-size:17px}
+.wiz-head s {text-decoration:none;font-size:14px;color:var(--dim);font-weight:400}
+.level-dialog .wiz-meter {height:8px;margin-top:19px}
+.level-dialog .wiz-meter b {background:linear-gradient(90deg,#37876c,var(--green))}
+.level-dialog .wiz-result {grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);overflow:hidden;border-radius:9px}
+.level-dialog .wiz-result div {background:var(--card-2);border-radius:0;min-width:0;padding:12px}
+.wiz .desc.wiz-foot,.wiz-filter {margin-top:14px}
+.wiz-filter {display:flex;gap:8px;align-items:center;cursor:pointer;font-size:13px}
+.wiz-filter input {width:16px;height:16px;accent-color:var(--green)}
+.level-dialog .wiz-warn {font-size:12.5px;line-height:1.55;margin:14px 0 0}
+.level-dialog .wiz-actions .btn {height:auto;min-height:36px;justify-content:center;white-space:normal}
+.level-dialog .wiz-actions .white {background:var(--green);color:#0b261d}
+.level-dialog .wiz-actions .white:hover {background:#99efcf}
+@media(max-width:510px){
+  .level-dialog .wiz {padding:17px}
+  .level-dialog .wiz-result div {padding:10px 9px}
+  .level-dialog .wiz-result span {font-size:11.5px}
+  .level-dialog .wiz-result b {font-size:13px}
+  .wiz-steps li {font-size:11px}
+  .level-dialog .wiz-actions .btn {flex:1 0 auto}
+  .level-dialog .wiz-actions [data-w=use] {flex-basis:100%}
+}
 .lab-tools {display:flex; align-items:center; gap:16px; flex-wrap:wrap; min-width:0}
 #voiceLabBtn {color:#98f4e4; background:#193631; height:31px; padding-inline:12px; font-size:12.5px; border:1px solid #31645c}
 #voiceLabBtn:hover {background:#254b44; color:#c1fff1}
@@ -35,13 +65,16 @@
 .vl hr {margin:22px 0 18px;border:0;border-bottom:1px solid var(--line)}
 #vlAlert {padding:12px 24px;background:#39242e;color:#ffb6c2;line-height:1.5}
 #vlBlocked {color:var(--yellow)}
+#vlRecording {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#vlInputPeak {font-size:12px;color:var(--green);margin-left:auto}
 .vl-stage {background:#0b1017; border:1px solid #2c3443;border-radius:11px;padding:15px;margin-bottom:19px}
 .vl-stage .vl-line b {font-size:13px;font-weight:500}
 .vl-wave {position:relative;height:100px;overflow:hidden;margin:10px 0 0}
 #vlWave {width:100%;height:100%;display:block}
-#vlChapters {position:absolute;inset:0;display:grid;grid-template-columns:15% auto;color:var(--accent);font-size:11px}
-#vlChapters span {padding:7px 6px}
-#vlChapters span:first-child {color:var(--green);border-right:1px dashed #62deca80}
+#vlChapters {position:absolute;inset:0;display:flex;color:var(--muted);font-size:11px}
+#vlChapters span {text-align:center;padding-top:6px;line-height:1.3}
+#vlChapters span:not(:last-child) {border-right:1px dashed var(--line-2)}
+#vlChapters span[aria-current] {color:var(--green);font-weight:600;background:#65e5bd0a;box-shadow:inset 0 2px var(--green)}
 #vlPlayhead {position:absolute;left:0;top:0;bottom:0;width:1px;background:#d5dafecc}
 #vlSeek {width:100%;margin:0;height:12px;accent-color:var(--accent);cursor:pointer}
 #vlSeek:disabled {display:none}
@@ -49,6 +82,23 @@
 #vlTransport label,.vl-label {display:flex;align-items:center;gap:6px;cursor:pointer}
 #vlTransport label {margin-left:auto;font-size:12px}
 #vlTransport #vlPlay {min-width:74px}
+#vlCueRow {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
+#vlCueRow>span,#vlPeaks .vl-line span {font-size:11.5px;color:var(--dim)}
+#vlCueRow .btn {min-height:28px;height:auto;font-size:11.5px;padding:5px 9px}
+#vlPeaks {font-size:12px;border-top:1px solid var(--line);padding-top:12px}
+#vlPeaks .vl-line {flex-wrap:wrap;gap:4px}
+#vlPeaks h4 {font-size:13px}
+#vlDryPeak,#vlMixPeak {display:grid;grid-template-columns:minmax(68px,93px) minmax(25px,1fr) 83px;gap:9px;align-items:center;margin:8px 0;color:var(--muted)}
+#vlPeaks i {display:block;height:6px;border-radius:3px;overflow:hidden;background:var(--track)}
+#vlPeaks b {display:block;height:100%;background:var(--green);border-radius:inherit}
+#vlMixPeak b {background:#93b9ff}
+#vlPeaks .near b {background:var(--yellow)}
+#vlPeaks strong {text-align:right;color:var(--text);font-weight:450}
+#vlPeaks .near strong {color:var(--yellow)}
+#vlWarnings details {margin:9px 0 13px}
+#vlWarnings summary {cursor:pointer;color:var(--text-2);font-size:12px}
+#vlWarnings summary:hover {color:var(--green)}
+#vlWarnings details p {padding-left:12px;border-left:2px solid var(--line-2)}
 #vlReview {border-top:1px solid #293140;margin-top:13px;padding-top:12px}
 .vl-review-controls,.vl-switch {display:flex;align-items:center;gap:8px;min-width:0}
 .vl-review-controls {flex-wrap:wrap}
@@ -59,8 +109,91 @@
 .vl-switch button[aria-pressed=true] {background:#344166;color:#e4e8ff}
 #vlDifference {margin:8px 0 0;line-height:1.45;color:var(--muted)}
 #vlDifference.vl-ok {color:var(--green)}
-#vlPrep blockquote {color:#e4e9ff;background:#1b2030;border-left:2px solid var(--accent);border-radius:0 8px 8px 0;margin:15px 0 19px;padding:12px 15px;line-height:1.75;font-size:14px}
-#vlPrepare .vl-warn {font-size:12px}
+/* Before recording, use the space for the four timed cues. There is no signal yet. */
+.voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) .vl-stage {margin-bottom:15px;padding:12px}
+.voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) .vl-wave {height:43px;margin-top:10px}
+.voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) :is(#vlWave,#vlPlayhead) {display:none}
+.voice-lab:not(.vl-reading) #vlChapters {background:var(--card);border-radius:5px}
+.voice-lab:not(.vl-reading) #vlChapters span::after {content:attr(data-length);display:block;font-size:11px;color:var(--green);margin-top:2px}
+.vl-reading #vlWave {position:absolute;bottom:0;height:calc(100% - 21px)}
+.vl-reading #vlPlayhead {top:21px}
+#vlLanguage {width:auto;flex:none;font-size:12px;color:var(--text-2);padding-inline:8px;height:30px}
+#vlScript {font-size:13px;line-height:1.55;color:var(--text-2);background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+#vlScript>div {display:grid;grid-template-columns:57px 1fr;gap:8px;padding:10px 13px}
+#vlScript>div+div {border-top:1px solid var(--line)}
+#vlScript b {font-size:11.5px;font-weight:500;color:var(--muted);margin-top:2px}
+#vlPrepare .vl-warn {font-size:12px;margin:16px 0 13px}
+#vlNext {color:var(--green);font-size:12.5px;white-space:nowrap}
+.vl-reading .vl {width:min(650px,96vw)}
+.vl-reading .vl-grid {display:block}
+.vl-reading .vl aside {display:none}
+.vl-reading #vlPrompt {font-size:20px;letter-spacing:-.45px}
+.vl-reading #vlGuide {font-size:13px}
+.vl-reading #vlScript {font-size:16px;color:var(--muted)}
+.vl-reading #vlScript>div {padding:12px 15px}
+.vl-reading #vlScript b {margin-top:3px;font-size:12px}
+.vl-reading #vlScript>div[aria-current] {color:var(--text);background:#1d3431;box-shadow:inset 3px 0 var(--green)}
+.vl-reading #vlScript>div[aria-current] b {color:var(--green)}
+.vl-reading #vlRecording {margin-top:18px}
+.vl-reading #vlInputPeak {font-variant-numeric:tabular-nums}
+.vl-reading #vlFinish:disabled {opacity:1;background:var(--card-2);color:var(--dim);cursor:default}
+@media(max-height:730px) {
+  .voice-lab:not(.vl-reading) .vl:has(#vlPrep:not([hidden])) :is(header,footer) {padding-block:10px}
+  .voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) {padding-block:13px}
+  .voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) .vl-stage {background:none;border:0;padding:0;margin-bottom:12px}
+  .voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) .vl-stage>.vl-line {display:none}
+  .voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) .vl-wave {margin-top:0}
+  #vlScript>div {padding-block:7px}
+  #vlPrepare .vl-warn {margin-block:11px}
+}
+@media(max-width:520px),(max-height:730px) {
+  .vl-reading .vl-main,.vl-reading .vl header,.vl-reading .vl footer {padding:12px 15px}
+  .vl-reading .vl-stage {padding:10px;margin-bottom:14px}
+  .vl-reading .vl-wave {height:65px}
+  .vl-reading #vlPrompt {font-size:17px}
+  .vl-reading #vlGuide {margin:4px 0 11px}
+  .vl-reading #vlRecording {margin-top:12px}
+  /* Reserve space for the longest line so that no buttons jump while reading. */
+  .vl-reading #vlScript {display:grid;font-size:15px}
+  .vl-reading #vlScript>div {grid-area:1/1;display:flex;flex-direction:column;justify-content:center;
+    border:0;gap:4px;visibility:hidden;padding:10px 13px}
+  .vl-reading #vlScript>div[aria-current],
+  .vl-reading #vlScript:not(:has([aria-current]))>div:first-child {visibility:visible}
+  .vl-reading #vlScript b {margin:0}
+}
+@media(max-width:440px) {
+  #vlPrompt {font-size:14px}
+  #vlScript>div {grid-template-columns:50px minmax(0,1fr);gap:5px;padding:9px 10px}
+  .vl-reading #vlInputPeak {min-height:17px;margin:0;flex-basis:100%}
+  .vl-reading #vlGuide {min-height:3.2em}
+  .vl-reading .vl footer {padding-block:8px}
+}
+@media(max-height:530px) {
+  .voice-lab:not(.vl-reading) .vl-main:has(>#vlPrep:not([hidden])) .vl-stage {display:none}
+  .vl-reading .vl-main,.vl-reading .vl header,.vl-reading .vl footer {padding:8px 12px}
+  .vl-reading .vl header h3 {font-size:17px}
+  .vl-reading .vl footer {position:static}
+  .vl-reading .vl-stage {padding:7px;margin-bottom:9px}
+  .vl-reading .vl-wave {height:38px;margin-top:4px}
+  .vl-reading #vlGuide {font-size:12px;margin-bottom:6px}
+  .vl-reading #vlScript {font-size:14px;line-height:1.45}
+  .vl-reading #vlScript>div {padding-block:7px}
+  .vl-reading #vlRecording {margin-top:8px}
+}
+@media(max-width:520px) and (max-height:670px), (max-height:490px) {
+  .voice-lab:not(.vl-reading) #vlPrep {display:flex;flex-direction:column}
+  .voice-lab:not(.vl-reading) #vlScript {order:1;margin-top:14px}
+  .voice-lab:not(.vl-reading) #vlGuide {margin:6px 0 0}
+  #vlPrepare .vl-warn {margin-block:8px}
+}
+@media(max-height:415px) {
+  .vl-reading .vl-wave {display:none}
+  .vl-reading #vlGuide {display:none}
+}
+@media(forced-colors:active) {
+  #vlChapters span[aria-current],.vl-reading #vlScript>div[aria-current] {outline:2px solid Highlight;outline-offset:-2px}
+  .vl-reading #vlScript>div[aria-current] b {text-decoration:underline}
+}
 #vlImport,#vlReference {width:100%;margin-bottom:7px}
 #vlReference {background:#193631;color:#a0f3e6;border:1px solid #31645c}
 #vlReference:hover {background:#254b44}
@@ -93,6 +226,7 @@
 #vlOptions strong {font-weight:500;font-size:13px}
 #vlOptions b {display:block;color:var(--accent);font-size:12px;margin:4px 0;font-weight:450}
 #vlOptions small {margin:0}
+#vlOptions label:has(input:disabled) {opacity:.72;cursor:default}
 #vlActions>.btn {width:100%;margin-top:7px;height:auto;white-space:normal}
 .vl-profile {border-top:1px solid var(--line);padding-top:14px}
 .vl-profile input {flex:1;width:100%;border:1px solid var(--line-2);border-radius:7px;background:var(--well);color:var(--text);font:inherit;font-size:12px;padding:8px}

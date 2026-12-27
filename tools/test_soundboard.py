@@ -12,11 +12,13 @@ import time
 from types import SimpleNamespace
 import unittest
 import wave
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import soundboard
 import server
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_engine_performance import isolated
 
 APP = Path(__file__).resolve().parent.parent
 
@@ -92,6 +94,34 @@ class WaveformAndPollingTests(unittest.TestCase):
                 self.board.handle('waveform', self.clip)
         self.board.handle('update', dict(id=self.clip['id'], start=.254, end=.674))
         self.assertEqual(self.clip['start'], .254)
+
+    def test_stop_is_explicit_and_scoped_to_the_requested_path(self):
+        ident = self.clip['id']
+        with patch.object(self.board, 'call', wraps=self.board.call) as call:
+            for target in ('preview', 'chat'):
+                self.board.handle('stop', dict(id=ident, target=target))
+                call.assert_any_call('stop', id=ident, target=target)
+            self.board.handle('stop', dict(id=ident))
+            call.assert_any_call('stop', id=ident)
+            self.board.handle('stop', {})
+            call.assert_any_call('stop', id='')
+            call.reset_mock()
+            for invalid in ({'target':'preview'}, {'id':ident, 'target':'other'},
+                            {'id':ident, 'target':None}, {'id':None}, {'id':ident, 'target':[]}):
+                with self.assertRaises(ValueError):
+                    self.board.handle('stop', invalid)
+            call.assert_not_called()
+
+    def test_send_carries_the_destination_selected_at_click_time(self):
+        ident = self.clip['id']
+        with patch.object(self.board, 'call', wraps=self.board.call) as call:
+            self.board.handle('play', dict(id=ident, expectedRoute='original'))
+            call.assert_any_call('play', id=ident, preview=False, output='default', expectedRoute='original')
+            call.reset_mock()
+            for invalid in ('', None, 1, []):
+                with self.assertRaises(ValueError):
+                    self.board.handle('play', dict(id=ident, expectedRoute=invalid))
+            call.assert_not_called()
 
     def test_slow_waveform_does_not_block_stop(self):
         started = threading.Event()
@@ -193,6 +223,166 @@ class WaveformAndPollingTests(unittest.TestCase):
             self.board.hotkeys = True
             self.board.handle('warmup', {})
             start.assert_called_once()
+
+
+class ControlledMicrophoneTests(unittest.TestCase):
+    """Synthetic endpoints and a fake sender. Never open an audio device."""
+
+    def setUp(self):
+        self.e, self.inputs, _ = self.enterContext(isolated())
+        self.e.features['soundboard'] = True
+        self.inputs.append(dict(self.inputs[0], id='other', name='Other mic'))
+        self.e.snapshot(refresh=True)
+        self.assertTrue(self.e.mic_connected())
+        self.board = soundboard.Soundboard(APP, server.STATE_FILE.parent)
+        self.enterContext(patch.object(server, 'board', self.board))
+        self.addCleanup(self.board.close)
+        self.id = '{0.0.1.00000000}.USB'
+        self.start = dict(on=True, mic=True, input=self.id, output='virtual')
+        self.status = dict(route=False, mic=False, playing=[])
+        self.starts = []
+
+        def fake(op, **data):
+            if op == 'devices':
+                return dict(inputs=[dict(id='other', name='Other mic'), dict(id=self.id, name='USB mic')],
+                            outputs=[dict(id='virtual', name='CABLE Input')])
+            if op == 'route':
+                self.starts.append(data)
+                self.status.update(route=data['on'], mic=data['on'] and data.get('mic', False))
+            return self.status.copy()
+
+        self.board.call = fake
+
+    @staticmethod
+    def route(request):
+        return server.soundboard_action('route', request)['status']
+
+    def test_never_send_uncontrolled_mic_or_trust_suffix_or_saved_preference(self):
+        for endpoint in ('other', 'USB', 'default', 'prefix.USB', '{0.0.0.00000000}.USB', '', None):
+            with self.subTest(endpoint=endpoint), self.assertRaisesRegex(ValueError, 'selected in Settings'):
+                self.route(dict(self.start, input=endpoint))
+        self.assertFalse(self.starts)
+        self.e.handle('/api/mixer', dict(micMute=True))
+        live = self.route(self.start)
+        self.assertEqual(live['controlledInput'], self.id.casefold())
+        self.assertTrue(live['micMuted'])
+        self.assertEqual(live['routeInput'], self.id)
+        with self.assertRaisesRegex(ValueError, 'Disconnect chat'):
+            self.e.handle('/api/device', dict(id='other'))
+        self.assertEqual(self.e.device_id, 'usb')
+        self.assertTrue(self.e.current['mute'])
+        self.route(dict(on=False))
+        state = self.e.snapshot()
+        self.e.handle('/api/device', dict(id='other', expectedDeviceId=state['deviceId'],
+                      expectedSwitchId=state['switchId'], releaseMute=True))
+        with self.assertRaisesRegex(ValueError, 'selected in Settings'):
+            self.route(self.start)
+
+    def test_clips_only_during_outage_and_device_change(self):
+        self.e.publish_direct('Repairing microphone processing.')
+        with self.assertRaisesRegex(ValueError, 'Reconnect'):
+            self.route(self.start)
+        self.assertFalse(self.starts)
+        clips = self.route(dict(self.start, mic=False, input=''))
+        self.assertTrue(clips['route'])
+        self.assertIsNone(clips['controlledInput'])
+        self.e.handle('/api/device', dict(id='other'))
+        self.assertTrue(self.board.chat_active)
+        self.assertIsNone(self.board.route_input)
+        self.e._live_mixer = None
+        with self.assertRaisesRegex(ValueError, 'Reconnect'):
+            self.route(self.start)
+        self.assertFalse(self.route(dict(on=False))['route'])
+
+    def test_route_and_recording_changes_are_guarded_across_windows(self):
+        first = self.route(self.start)
+        self.route(dict(on=False))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.route(dict(self.start, expectedRouteId=first['routeId']))
+        self.assertFalse(self.board.chat_active)
+        self.route(self.start)
+        with self.assertRaisesRegex(ValueError, 'reconnected'):
+            self.board.handle('play', dict(id='test', expectedRoute='virtual', expectedRouteId=first['routeId']))
+        self.route(dict(on=False))
+        ident = self.board.handle('record-start', dict(output='headphones'))['status']['captureId']
+        for action in ('record-discard', 'record-stop'):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'recording changed'):
+                self.board.handle(action, dict(expectedCaptureId='stale'))
+        self.assertEqual(self.board.record_id, ident)
+        self.board.handle('record-discard', dict(expectedCaptureId=ident))
+        self.assertIsNone(self.board.record_id)
+
+    def test_controller_rechecks_route_after_native_open(self):
+        call = self.board.call
+
+        def change(op, **data):
+            if op == 'route' and data['on']:
+                self.e.publish_direct('Waiting for Windows Audio.')
+            return call(op, **data)
+
+        self.board.call = change
+        with self.assertRaisesRegex(ValueError, 'changed while connecting'):
+            self.route(self.start)
+        self.assertEqual([r['on'] for r in self.starts], [True, False])
+        self.assertIsNone(self.board.route_input)
+
+    def test_route_start_cannot_overlap_a_device_change_already_in_progress(self):
+        with self.e.lock:
+            with self.assertRaisesRegex(ValueError, 'settings are changing'):
+                self.route(self.start)
+        self.assertFalse(self.starts)
+
+    def test_unconfirmed_helper_disconnect_ends_the_stale_sender(self):
+        self.route(self.start)
+        with patch.object(self.board, 'call', return_value={'route': False, 'mic': True}), \
+                patch.object(self.board, 'close', wraps=self.board.close) as close:
+            self.board.disconnect_unsafe()
+            close.assert_called_once_with(force=True)
+        self.assertIsNone(self.board.route_input)
+        self.assertFalse(self.board.chat_active)
+
+    def test_deferred_disconnect_cannot_stop_a_newer_route(self):
+        self.route(self.start)
+        self.e.publish_direct('Reconnecting.')
+        with patch.object(server.threading, 'Thread') as task:
+            server.protect_soundboard_mic()
+            server.protect_soundboard_mic()
+            task.assert_called_once()
+        self.e.publish_direct()
+        newer = self.route(self.start)
+        task.call_args.kwargs['target']()
+        self.assertEqual(newer['routeId'], self.board.route_id)
+        self.assertEqual(self.board.route_input, self.id)
+        self.assertFalse(self.board.disconnecting)
+
+    def test_lost_processing_disconnects_off_mixer_thread_even_if_the_window_is_closed(self):
+        self.route(self.start)
+        self.e._live_mixer = None
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        call = self.board.call
+
+        def stop(op, **data):
+            if op == 'route' and not data['on']:
+                entered.set()
+                release.wait(3)
+                finished.set()
+            return call(op, **data)
+
+        self.board.call = stop
+        try:
+            server.protect_soundboard_mic()
+            self.assertTrue(entered.wait(1))
+            self.assertFalse(finished.is_set())
+            self.e.handle('/api/mixer', dict(micMute=True))
+            self.assertTrue(self.e.current['mute'])
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+        self.assertTrue(finished.wait(1))
+        with self.board.lock:
+            self.assertFalse(self.board.chat_active)
+            self.assertIsNone(self.board.route_input)
+            self.assertIn('Chat disconnected', self.board.notice)
 
 
 class LibraryTests(unittest.TestCase):
@@ -329,6 +519,95 @@ class LibraryTests(unittest.TestCase):
         saved = json.loads(self.board.meta.read_text('utf-8'))['clips'][0]
         self.assertTrue((self.board.root / saved['file']).is_file())
         self.assertEqual((self.board.root / saved['file']).read_bytes(), tone())
+
+    def test_recording_marker_survives_restart_until_commit(self):
+        board = self.board
+        audio = tone()
+
+        def start(op, **args):
+            if op == 'record-start':
+                self.assertEqual(json.loads(board.pending.read_bytes()), Path(args['path']).stem)
+                Path(args['path']).write_bytes(audio)
+
+        with patch.object(board, 'call', side_effect=start), patch.object(board, 'snapshot'):
+            board.handle('record-start', dict(output='private-device'))
+        ident = board.record_id
+        marker = board.pending.read_bytes()
+        self.assertNotIn(b'private-device', marker)
+        board.close()
+        recovered = soundboard.Soundboard(APP, self.tmp.name)
+        self.addCleanup(recovered.close)
+        self.assertEqual(recovered.record_id, ident)
+        self.assertIsNone(recovered.proc)
+        self.assertIsNone(recovered.capture_output)
+        self.assertTrue(recovered.snapshot()['pendingRecording'])
+        with patch.object(recovered, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            recovered.handle('record-stop', {})
+        self.assertEqual(recovered.pending.read_bytes(), marker)
+        result = recovered.handle('record-stop', {})
+        self.assertFalse(result['pendingRecording'])
+        self.assertFalse(board.pending.exists())
+        self.assertEqual([c['id'] for c in result['clips']], [ident])
+        self.assertEqual((board.root / (ident + '.wav')).read_bytes(), audio)
+        # Simulate an exit between committing the library and removing the marker.
+        board.pending.write_bytes(marker)
+        again = soundboard.Soundboard(APP, self.tmp.name)
+        self.assertIsNone(again.record_id)
+        self.assertEqual(len(again.clips), 1)
+
+    def test_interrupted_start_does_not_lose_audio_or_create_a_phantom_capture(self):
+        board = self.board
+        with patch.object(board, 'write_atomic', side_effect=OSError('locked')), \
+                patch.object(board, 'call') as native, self.assertRaises(OSError):
+            board.handle('record-start', {})
+        native.assert_not_called()
+        with patch.object(board, 'call', side_effect=ValueError('device lost')), self.assertRaises(ValueError):
+            board.handle('record-start', {})
+        self.assertIsNone(board.record_id)
+        self.assertFalse(board.pending.exists())
+
+        def interrupted(op, **args):
+            Path(args['path']).write_bytes(b'')
+            raise ValueError('lost after starting')
+
+        with patch.object(board, 'call', side_effect=interrupted), self.assertRaises(ValueError):
+            board.handle('record-start', {})
+        empty = board.root / (board.record_id + '.wav')
+        recovered = soundboard.Soundboard(APP, self.tmp.name)
+        self.addCleanup(recovered.close)
+        self.assertEqual(recovered.record_id, board.record_id)
+        with patch.object(Path, 'unlink', side_effect=OSError('locked')), self.assertRaises(OSError):
+            recovered.handle('record-discard', {})
+        self.assertIsNotNone(recovered.record_id)
+        self.assertFalse(recovered.handle('record-discard', {})['pendingRecording'])
+        self.assertTrue(empty.is_file())
+        self.assertFalse(board.pending.exists())
+        self.assertIsNone(soundboard.Soundboard(APP, self.tmp.name).record_id)
+
+    def test_bad_capture_marker_never_opens_a_device_or_follows_a_path(self):
+        (Path(self.tmp.name) / 'outside.wav').write_bytes(tone())
+        for marker in (b'{', b'"../outside"', b'{}', b'0' * 2048, b'"' + b'a' * 32 + b'"'):
+            self.board.pending.write_bytes(marker)
+            recovered = soundboard.Soundboard(APP, self.tmp.name)
+            self.assertIsNone(recovered.record_id)
+            self.assertIsNone(recovered.proc)
+
+    def test_helper_timeout_clears_only_transient_state(self):
+        board = self.board
+        board.proc = proc = Mock()
+        proc.poll.return_value = None
+        board.route_input, board.mic_fx_id = 'mic', 'clip'
+        board.chat_active = True
+        board.record_id = 'pending'
+        board.commands = soundboard.queue.Queue()
+        with patch.object(soundboard, 'COMMAND_TIMEOUT', .02), self.assertRaisesRegex(ValueError, 'timed out'):
+            board.call('status')
+        proc.kill.assert_called_once()
+        self.assertIsNone(board.proc)
+        self.assertFalse(board.chat_active)
+        self.assertIsNone(board.route_input)
+        self.assertIsNone(board.mic_fx_id)
+        self.assertEqual(board.record_id, 'pending')
 
     def test_recording_save_failure_can_be_retried(self):
         self.board.record_id = 'recording-test'

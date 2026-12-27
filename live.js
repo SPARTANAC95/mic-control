@@ -61,13 +61,25 @@ const LiveEngine = (() => {
 
   // Read the small counter snapshot only while Rust Live has a visible client.
   // A slow response must never undo Stop, a newer heartbeat or a mute request.
-  let polling=false, gameBusy=false;
+  let polling=false, gameBusy=false, healthTimer;
+  function scheduleHealth() {
+    if (document.hidden || !state?.live?.active || !state.live.pulse) {
+      clearTimeout(healthTimer);
+      healthTimer = null;
+    } else if (!healthTimer) {
+      healthTimer = setTimeout(() => {
+        healthTimer = null;
+        pollHealth();
+        scheduleHealth();
+      }, 400);
+    }
+  }
   async function pollHealth() {
     const prior=state?.live;
     if (polling || !prior?.active || !prior.pulse || document.hidden || actionBusy || pingPending || gameBusy) return;
     polling=true;
     const queue=mutationQueue;
-    const fresh=()=>prior===state?.live && queue===mutationQueue && !actionBusy && !pingPending && !gameBusy;
+    const fresh=()=>prior===state?.live && queue===mutationQueue && !document.hidden && !actionBusy && !pingPending && !gameBusy;
     try {
       const next=await api('/api/live/status',undefined,1450);
       if (!fresh()) return;
@@ -235,8 +247,7 @@ const LiveEngine = (() => {
   }
 
   function init() {
-    setInterval(pollHealth,400);
-    document.addEventListener('visibilitychange',pollHealth);
+    document.addEventListener('visibilitychange', scheduleHealth);
     $('#gameAction').onclick = gameAction;
     $('#perfSoak').onclick = () => test('soak');
     $('#perfExtended').onclick = () => test('extended');
@@ -291,12 +302,16 @@ const LiveEngine = (() => {
   function onPing(next) {
     const prior = state.live;
     state.live = next;
+    scheduleHealth();
+    if (!prior?.active && !next.active && !next.mutePending && JSON.stringify(prior) === JSON.stringify(next)) return;
     if (prior?.pulse?.link !== next.pulse?.link) renderMonitor();
     updateStrip(next);
     confirmMute();
     CablePreview.sync(state);
     if (!prior || prior.active !== next.active || prior.protected !== next.protected || prior.adaptive !== next.adaptive || prior.distance !== next.distance || prior.focus !== next.focus) syncAll();
     else if (prior.running !== next.running || prior.pending !== next.pending || prior.mutePending !== next.mutePending ||
+        prior.status?.muted !== next.status?.muted || (prior.reconnectSec == null) !== (next.reconnectSec == null) ||
+        (prior.pulse?.link === 'muted') !== (next.pulse?.link === 'muted') || (prior.pulse?.link === 'stale') !== (next.pulse?.link === 'stale') ||
         prior.error !== next.error || prior.status?.rebuffering !== next.status?.rebuffering) renderStatus();
     else {
       if (next.active) set($('#latChip'), delay());
@@ -649,6 +664,7 @@ const LiveEngine = (() => {
 
   function render() {
     const l = state.live;
+    scheduleHealth();
     const options = $('#cableOptions');
     options.hidden = $('#liveBtn').hidden = !l;
     if (l?.active) options.open = true;
@@ -657,22 +673,21 @@ const LiveEngine = (() => {
     confirmMute();
     const active = !!l.active;
     document.body.classList.toggle('live-protected', !!l.protected);
-    $('#stStopLive').hidden = !active;
-    if (!active) $('#liveBtn').classList.remove('running');
+    syncProp($('#stStopLive'), 'hidden', !active);
+    if (!active) $('#liveBtn').classList.toggle('running', false);
     $('#deviceSel').disabled = $('#stGuitar').disabled = active;
     $('#gOnTg').disabled = active || (cur.route !== 'guitar' && currentDevice()?.channels === 1);
     $('#restoreBtn').disabled = active || !!l.protected;
     $('#autoLevelBtn').disabled = active || !!l.protected;
     for (const el of $$('[data-act="hook"]')) el.disabled = active;
-    renderMonitor();
-    $('#meterBtn').title = active ? 'Measure the physical mic before Rust Live.' : 'Start or stop the live microphone meter';
-    $('#stTest').title = active ? 'Record the physical mic before Rust Live. Use Discord’s Mic Test for the cable.'
-      : 'Record 5 seconds and play them back';
+    syncProp($('#meterBtn'), 'title', active ? 'Measure the physical mic before Rust Live.' : 'Start or stop the live microphone meter');
+    syncProp($('#stTest'), 'title', active ? 'Record the physical mic before Rust Live. Use Discord’s Mic Test for the cable.'
+      : 'Record 5 seconds and play them back');
     if (!recorder && player.paused && !$('#stTest').disabled) set($('#stTest span'), active || state.apo?.detached ? 'Raw test' : 'Test');
-    $('#latChip').title = active ? 'Estimated local delay includes DSP, partial block and queued frames. Microphone hardware and Discord add delay.'
-      : 'Estimated delay reported by active plugins. Device and wireless delays are additional.';
+    syncProp($('#latChip'), 'title', active ? 'Estimated local delay includes DSP, partial block and queued frames. Microphone hardware and Discord add delay.'
+      : 'Estimated delay reported by active plugins. Device and wireless delays are additional.');
     if (active) updateStrip(l);
-    else $('#stLive').title='Open microphone settings';
+    else syncProp($('#stLive'), 'title', 'Open microphone settings');
     if (page === 'settings') renderPanel();
   }
 

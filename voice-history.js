@@ -4,8 +4,11 @@
 const VoiceHistory = (() => {
   const NS = 'http://www.w3.org/2000/svg';
   const db = v => fmtDb(Math.round(v * 10) / 10);
-  const day = (t, long) => new Date(t * 1000).toLocaleDateString('en', long ? {month:'short', day:'numeric', year:'numeric'} : {month:'short', day:'numeric'});
-  const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  const formats = {};
+  const day = (t, long) => (long ?
+    (formats.long ??= new Intl.DateTimeFormat('en', {month:'short', day:'numeric', year:'numeric'})) :
+    (formats.short ??= new Intl.DateTimeFormat('en', {month:'short', day:'numeric'}))).format(t * 1000);
+  const clock = t => (formats.time ??= new Intl.DateTimeFormat([], {hour:'2-digit', minute:'2-digit'})).format(t * 1000);
   const origin = p => p.source === 'auto' ? 'Auto level' : 'While you talked';
   const node = (tag, attrs, parent, text) => {
     const e = document.createElementNS(NS, tag);
@@ -39,9 +42,13 @@ const VoiceHistory = (() => {
       node('text', {x: X(t), y: H - 7, 'text-anchor': i === 0 ? 'start' : i === ticks - 1 ? 'end' : 'middle', class: 'vh-text'}, svg, label);
     }
     const events = data.events.filter(e => e.t >= from && e.t <= to);
+    let previousLabel = -Infinity;
     for (const e of events) {
       node('line', {x1: X(e.t), x2: X(e.t), y1: pad.t, y2: pad.t + h, class: 'vh-event'}, svg);
       const right = X(e.t) > pad.l + w / 2;
+      const left = X(e.t) - (right ? 102 : -6);
+      if (left < previousLabel + 104) continue;
+      previousLabel = left;
       node('text', {x: X(e.t) + (right ? -6 : 6), y: pad.t - 7, 'text-anchor': right ? 'end' : 'start', class: 'vh-text'}, svg, 'Format changed');
     }
     if (pts.length > 1) node('path', {d: pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)} ${Y(p.speech).toFixed(1)}`).join(''), class: 'vh-line'}, svg);
@@ -61,7 +68,9 @@ const VoiceHistory = (() => {
     let at = pts.length - 1;
     const hide = () => { tip.hidden = true; for (const e of [cross, ring]) e.setAttribute('visibility', 'hidden'); };
     const show = i => {
-      at = clamp(i, 0, pts.length - 1);
+      const next = clamp(i, 0, pts.length - 1);
+      if (next === at && !tip.hidden) return;
+      at = next;
       const p = pts[at], x = X(p.t);
       for (const e of [cross, ring]) e.setAttribute('visibility', 'visible');
       cross.setAttribute('x1', x); cross.setAttribute('x2', x);
@@ -70,7 +79,7 @@ const VoiceHistory = (() => {
       const line = (cls, text) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; tip.append(e); };
       line('value', db(p.speech) + 'FS');
       line('', `${day(p.t, true)}, ${clock(p.t)}`);
-      line('', `${origin(p)} · boost ${db(p.gain)}`);
+      line('', `${origin(p)} · input gain ${db(p.gain)}`);
       if (p.room != null) line('', `Room ${db(p.room)}FS`);
       tip.hidden = false;
       const tw = tip.offsetWidth;
@@ -78,15 +87,21 @@ const VoiceHistory = (() => {
       tip.style.top = clamp(Y(p.speech) - tip.offsetHeight - 12, 0, H - tip.offsetHeight) + 'px';
     };
     svg.addEventListener('pointermove', e => {
-      const x = (e.clientX - svg.getBoundingClientRect().left) * W / svg.getBoundingClientRect().width;
-      show(pts.reduce((best, p, i) => Math.abs(X(p.t) - x) < Math.abs(X(pts[best].t) - x) ? i : best, 0));
+      const box = svg.getBoundingClientRect();
+      const x = (e.clientX - box.left) * W / box.width;
+      let lo = 0, hi = pts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (X(pts[mid].t) < x) lo = mid + 1; else hi = mid;
+      }
+      show(lo > 0 && x - X(pts[lo-1].t) < X(pts[lo].t) - x ? lo - 1 : lo);
     });
     svg.addEventListener('pointerleave', hide);
     svg.addEventListener('blur', hide);
     svg.addEventListener('focus', () => { if (svg.matches(':focus-visible')) show(at); });
     svg.addEventListener('keydown', e => {
-      const step = {ArrowLeft: -1, ArrowRight: 1}[e.key];
-      if (step) { e.preventDefault(); e.stopPropagation(); show(at + step); }
+      const target = {ArrowLeft: at-1, ArrowRight: at+1, Home: 0, End: pts.length-1}[e.key];
+      if (Number.isFinite(target)) { e.preventDefault(); e.stopPropagation(); show(target); }
     });
   }
 
@@ -104,17 +119,26 @@ const VoiceHistory = (() => {
 
   async function open() {
     if (!state || actionBusy || $('.modal')) return;
+    const device = state.deviceId;
     let data;
     try { data = await api('/api/voice-history'); } catch (e) { toast(e.message); return; }
-    if ($('.modal')) return;
+    if ($('.modal') || actionBusy || state?.deviceId !== device) return;
+    // A damaged historical value must never expand a 10 dB SVG tick loop
+    // beyond the audio range or make a timestamp impossible to format.
+    const validTime = t => Number.isFinite(t) && Math.abs(t) < 8.63e12;
+    if (!Array.isArray(data?.points) || !Array.isArray(data.events) || !data.summary ||
+        !Number.isFinite(data.limit) || data.limit < -150 || data.limit > 20 ||
+        data.points.some(p => !validTime(p?.t) || !Number.isFinite(p.speech) || p.speech < -150 ||
+          p.speech > 20 || !Number.isFinite(p.gain) || (p.room != null && !Number.isFinite(p.room))))
+      return toast('Voice history contains an invalid reading. Try a new measurement.');
     const prior = document.activeElement, m = document.createElement('div');
     m.className = 'modal voice-history';
     m.innerHTML = `<div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="vhTitle">
       <div class="check-head"><h3 id="vhTitle">Voice level history</h3><button class="btn" data-vh="close">Close</button></div>
       <p class="vh-title"></p><p class="desc vh-why"></p>
       <div class="vh-chart"></div>
-      <details class="vh-data"><summary>Show as a table</summary><div class="vh-scroll"><table><thead><tr><th>When</th><th>Voice</th><th>Room</th><th>Boost</th><th>Source</th></tr></thead><tbody></tbody></table></div></details>
-      <p class="desc vh-foot">Your raw mic level before boost and effects. Only these numbers are stored, on this PC. No audio is recorded.</p>
+      <details class="vh-data"><summary>Show as a table</summary><div class="vh-scroll"><table><thead><tr><th>When</th><th>Voice</th><th>Room</th><th>Input gain</th><th>Source</th></tr></thead><tbody></tbody></table></div></details>
+      <p class="desc vh-foot">Your raw mic level before input gain and effects. History stores numbers on this PC and never records audio.</p>
       <div class="btn-row"><button class="btn white" data-vh="auto">Run Auto level</button></div></div>`;
     $('.vh-title', m).textContent = data.summary.title;
     $('.vh-why', m).textContent = data.summary.why;
@@ -139,7 +163,7 @@ const VoiceHistory = (() => {
     document.body.append(m);
     $('.app').inert = true;
     if (has) {
-      table($('tbody', m), data.points);
+      $('.vh-data summary', m).addEventListener('click', () => table($('tbody', m), data.points), {once:true});
       let width = 0;
       sizes = new ResizeObserver(() => { if (box.clientWidth && box.clientWidth !== width) { width = box.clientWidth; chart(box, data); } });
       sizes.observe(box);

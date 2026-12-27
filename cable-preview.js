@@ -92,14 +92,14 @@ const CablePreview = (() => {
     const why = blocked();
     const hint = why || 'Requires browser mic permission. The take stays in memory until you leave Settings.';
     if (el('Hint').textContent !== hint) el('Hint').textContent = hint;
-    el('Record').hidden = el('Use').hidden = el('Clear').hidden = el('Play').hidden = !!job;
-    el('Record').disabled = !!why;
-    el('Stop').hidden = !job;
-    el('Stop').textContent = job?.playing ? 'Stop' : 'Cancel';
-    el('Progress').hidden = !job?.recording;
-    el('Result').hidden = !take;
-    el('Output').disabled = !!job || el('Output').options.length < 2;
-    el('Play').disabled = !!job || !take || !el('Output').value || !!why;
+    for (const name of ['Record','Use','Clear','Play']) syncProp(el(name), 'hidden', !!job);
+    syncProp(el('Record'), 'disabled', !!why);
+    syncProp(el('Stop'), 'hidden', !job);
+    syncProp(el('Stop'), 'textContent', job?.playing ? 'Stop' : 'Cancel');
+    syncProp(el('Progress'), 'hidden', !job?.recording);
+    syncProp(el('Result'), 'hidden', !take);
+    syncProp(el('Output'), 'disabled', !!job || el('Output').options.length < 2);
+    syncProp(el('Play'), 'disabled', !!job || !take || !el('Output').value || !!why);
   }
 
   function stop(reason = '') {

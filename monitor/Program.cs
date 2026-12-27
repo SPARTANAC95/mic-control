@@ -12,12 +12,13 @@
 //   MicMonitor --probe <render endpoint id>|default      -> periods the output supports (JSON)
 //   MicMonitor --list                                    -> active outputs with their default roles (JSON)
 //   MicMonitor --selftest | --benchmark                  -> offline buffer checks; no audio devices
-// stdin: "v <volume>" changes the volume, "q" quits.  stdout: one JSON status line per second.
+// stdin: "v <volume>" changes the volume, "q" quits. stdout: first healthy status, then once per second.
 
 using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Threading;
 
@@ -103,11 +104,11 @@ sealed partial class Monitor
 
     // jitter buffer: aim for `margin` frames left over at the low point of each half-second window
     const int XF = 64;             // crossfade length for trims/stretches (1.3 ms)
-    int margin, targetMargin, minMargin, maxMargin;
+    int margin, targetMargin, minMargin, maxMargin, recoverySlack, phaseSlack;
     int longestLag, secondLag;     // two highest capture timing errors in the current window, in frames
     long lastUnderruns, lastResyncs, lastMicGlitches;
     long minFill = long.MaxValue, windowFrames, calmFrames, framesOut;
-    bool playing, rebuffering, priming;
+    bool playing, rebuffering, priming, rescuedFrame;
     int nudges, nudgeEvery, untilNudge;
     int fadeLeft, fadeSpan; long fadeOld; // frames fading out from the old continuation
     long pending;                  // splice decided by Adapt, done at the next pull (+ skip ahead, - replay)
@@ -146,8 +147,20 @@ sealed partial class Monitor
 
     bool Running => !Program.Quit && !stop;
 
+    const int StartupPollMs = 100, ReportPeriodMs = 1000, StallMs = 3000;
+    enum StreamProgress { Starting, Ready, Stalled }
+
+    StreamProgress Progress(long started, long now)
+    {
+        long input = Volatile.Read(ref captureAt), output = Volatile.Read(ref renderAt);
+        if (now - Math.Max(started, input) >= StallMs || now - Math.Max(started, output) >= StallMs)
+            return StreamProgress.Stalled;
+        return input == 0 || output == 0 ? StreamProgress.Starting : StreamProgress.Ready;
+    }
+
     public int Run()
     {
+        if (!Running) return 0;
         var cap = Audio.Activate(Audio.Device(capId, render: false));
         var ren = Audio.Activate(Audio.Device(renId, render: true));
         Audio.Check(cap.GetMixFormat(out var capFmtPtr), "mic format");
@@ -181,9 +194,12 @@ sealed partial class Monitor
         outCh = rf.nChannels;
         bool renFloat = Audio.IsFloat(renFmtPtr); int renBits = rf.wBitsPerSample;
         Audio.ValidateFormat(rf, renFloat);
+        int renWidth = renFloat ? renBits : Audio.PcmWidth(renFmtPtr, rf);
         Audio.Check(ren.GetBufferSize(out uint renBuf), "output buffer");
 
         Audio.Check(cap.GetBufferSize(out uint capBuf), "mic buffer size");
+        if (renPeriod <= 0 || capPacket <= 0 || renBuf == 0 || capBuf == 0)
+            throw new InvalidOperationException("An audio device returned an empty period or buffer.");
         // Reserve the entire capture capacity up front, including a backlog after a late wake.
         var tmp = new float[checked((int)Math.Max(capBuf, (uint)capPacket) * outCh)];
         InitializeBuffer();
@@ -208,7 +224,7 @@ sealed partial class Monitor
             try
             {
                 using var mm = new ProAudio();
-                var buf = new float[renBuf * outCh];
+                var buf = new float[checked((int)renBuf * outCh)];
                 long lastWake = 0, windowStart = Stopwatch.GetTimestamp(), lateInWindow = 0, windowOut = 0;
                 double tickMs = 1000.0 / Stopwatch.Frequency, periodMs = renPeriod * 1000.0 / rate;
                 Audio.Check(ren.Start(), "start output");
@@ -217,7 +233,7 @@ sealed partial class Monitor
                 {
                     if (!renEvt.WaitOne(200))
                     {
-                        if (Environment.TickCount64 - lastOutput >= 3000)
+                        if (Environment.TickCount64 - lastOutput >= StallMs)
                             throw new TimeoutException("Output stopped responding.");
                         continue;
                     }
@@ -245,7 +261,7 @@ sealed partial class Monitor
                         Audio.Check(ren.GetCurrentPadding(out pad), "output padding");
                         if (pad >= renPeriod || pad >= renBuf)
                         {
-                            if (Environment.TickCount64 - lastOutput >= 3000)
+                            if (Environment.TickCount64 - lastOutput >= StallMs)
                                 throw new TimeoutException("Output stopped accepting frames.");
                             continue;
                         }
@@ -254,7 +270,7 @@ sealed partial class Monitor
                     int got = Pull(buf, (int)want, pad);
                     PrepareOutput(buf, got, (int)want, Program.Volume);
                     Audio.Check(renSvc.GetBuffer(want, out IntPtr p), "output buffer");
-                    for (int i = 0; i < want * outCh; i++) Audio.Write(p, i, buf[i], renFloat, renBits);
+                    Audio.WritePrepared(p, buf, (int)want * outCh, renFloat, renBits, renWidth);
                     Audio.Check(renSvc.ReleaseBuffer(want, 0), "submit output");
                     framesOut += want; windowOut += want;
                     lastOutput = Environment.TickCount64;
@@ -280,11 +296,15 @@ sealed partial class Monitor
         {
             try
             {
-                while (Running && !reportDone.WaitOne(1000))
+                // Announce readiness promptly without mistaking an open device
+                // for a healthy stream. Silent capture packets are real progress.
+                int interval = StartupPollMs;
+                while (Running && !reportDone.WaitOne(interval))
                 {
-                    long now = Environment.TickCount64;
-                    if (now - Math.Max(started, Volatile.Read(ref captureAt)) >= 3000 ||
-                        now - Math.Max(started, Volatile.Read(ref renderAt)) >= 3000) break;
+                    var progress = Progress(started, Environment.TickCount64);
+                    if (progress == StreamProgress.Stalled) break;
+                    if (progress == StreamProgress.Starting) continue;
+                    interval = ReportPeriodMs;
                     double fraction = debug ? Interlocked.Exchange(ref debugFraction, -1) : -1;
                     if (fraction >= 0)
                         Console.WriteLine($"{{\"debug\":\"period {renPeriod * 1000.0 / rate:0.00} ms, took {fraction:P1} of real time, late {Volatile.Read(ref debugLate)}\"}}");
@@ -293,6 +313,7 @@ sealed partial class Monitor
             }
             catch (Exception e) { fatal = e.Message; stop = true; }
         }) { IsBackground = true, Name = "Monitor reports" };
+        if (!Running) return 0;
         Audio.Check(cap.Start(), "start mic");
         renThread.Start();
         reporter.Start();
@@ -307,7 +328,8 @@ sealed partial class Monitor
                     {
                         Audio.Check(capSvc.GetNextPacketSize(out uint packet), "mic packet");
                         if (packet == 0) break;
-                        Audio.Check(capSvc.GetBuffer(out IntPtr data, out uint n, out uint flags, out ulong pos, out ulong qpc), "mic buffer");
+                        int result = capSvc.GetBuffer(out IntPtr data, out uint n, out uint flags, out ulong pos, out ulong qpc);
+                        if (!Audio.HasPacket(result, n)) break;
                         long nowTick = Stopwatch.GetTimestamp();
                         double waitMs = lastPacket == 0 ? 0 : (nowTick - lastPacket) * 1000.0 / Stopwatch.Frequency;
                         lastPacket = nowTick;
@@ -319,13 +341,13 @@ sealed partial class Monitor
                         ReadCapture(tmp, data, (int)n, inCh, inFloat, inBits, (flags & 2) != 0);
                         Audio.Check(capSvc.ReleaseBuffer(n), "release mic");
                         QueueCapture(tmp, (int)n, flags, pos, qpc, waitMs);
-                        if (Environment.TickCount64 - Math.Max(started, captureAt) >= 3000)
+                        if (Environment.TickCount64 - Math.Max(started, captureAt) >= StallMs)
                             throw new TimeoutException("Microphone stopped delivering new samples.");
                     }
                 }
                 // Device removal can silence the event handle without delivering an HRESULT.
                 // Return an error so the existing parent watchdog can reopen the stream.
-                if (Running && Environment.TickCount64 - Math.Max(started, captureAt) >= 3000)
+                if (Running && Environment.TickCount64 - Math.Max(started, captureAt) >= StallMs)
                     throw new TimeoutException("Microphone stopped responding.");
             }
         }
@@ -341,10 +363,54 @@ sealed partial class Monitor
         return 0;
     }
 
-    void ReadCapture(float[] dst, IntPtr data, int frames, int channels, bool floating, int bits, bool silent)
+    unsafe void ReadCapture(float[] dst, IntPtr data, int frames, int channels, bool floating, int bits, bool silent)
     {
         if (silent) { Array.Clear(dst, 0, frames * outCh); return; }
+        if (data == IntPtr.Zero) throw new InvalidOperationException("The microphone returned no audio buffer.");
         int invalidCount = 0;
+        if (floating && (channels == outCh || (channels == 1 && outCh == 2)))
+        {
+            // Packed float layout or a mono mic into stereo headphones.
+            // Only a bad sample needs a division to identify its frame.
+            bool duplicate = channels != outCh;
+            var source = new ReadOnlySpan<float>((void*)data, frames * channels);
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                // Float capture is normally finite. Copy four at a time,
+                // switching to exact per-frame accounting on the first bad block.
+                var input = MemoryMarshal.Cast<float, Vector128<float>>(source);
+                var output = MemoryMarshal.Cast<float, Vector128<float>>(dst.AsSpan());
+                var limit = Vector128.Create(128f);
+                for (int j = 0; j < input.Length; j++)
+                {
+                    var values = input[j];
+                    if (!Vector128.LessThanOrEqualAll(Vector128.Abs(values), limit)) break;
+                    if (duplicate)
+                    {
+                        output[2 * j] = Vector128.Shuffle(values, Vector128.Create(0, 0, 1, 1));
+                        output[2 * j + 1] = Vector128.Shuffle(values, Vector128.Create(2, 2, 3, 3));
+                    }
+                    else output[j] = values;
+                    i += Vector128<float>.Count;
+                }
+            }
+            int lastInvalid = -1;
+            for (; i < source.Length; i++)
+            {
+                float value = source[i];
+                if (!(Math.Abs(value) <= 128f)) // also rejects NaN and infinities
+                {
+                    int frame = i / channels;
+                    if (frame != lastInvalid) { lastInvalid = frame; invalidCount++; }
+                    value = 0;
+                }
+                if (duplicate) dst[2 * i] = dst[2 * i + 1] = value;
+                else dst[i] = value;
+            }
+            if (invalidCount > 0) Interlocked.Add(ref invalidFrames, invalidCount);
+            return;
+        }
         int unique = Math.Min(channels, outCh);
         for (int f = 0; f < frames; f++)
         {
@@ -357,8 +423,11 @@ sealed partial class Monitor
                 if (!float.IsFinite(value) || Math.Abs(value) > 128f) { invalid = true; value = 0; }
                 dst[start + c] = value;
             }
-            // A mono Focusrite feed needs a single conversion, even on stereo headphones.
-            for (int c = unique; c < outCh; c++) dst[start + c] = dst[start + unique - 1];
+            // Mono belongs on both front channels. Never copy the right
+            // channel into the centre, subwoofer or surrounds on 5.1/7.1.
+            int used = unique;
+            if (used == 1 && outCh > 1) dst[start + used++] = dst[start];
+            for (int c = used; c < outCh; c++) dst[start + c] = 0;
             if (invalid) invalidCount++;
         }
         if (invalidCount > 0) Interlocked.Add(ref invalidFrames, invalidCount);
@@ -371,7 +440,15 @@ sealed partial class Monitor
         // repeated zero, a timestamp error, or a periodic waveform alone.
         bool trusted = (flags & 4) == 0;
         bool silent = (flags & 2) != 0;
+        // Position zero is valid at startup. Mid-stream some drivers omit it
+        // for one or more packets. Do not compare a later absolute position
+        // against a synthetic clock starting from that missing zero.
+        bool positioned = trusted && (pos != 0 || writePos == 0);
         bool repeated = frames == previousPacket && SameAsLastPacket(src, frames);
+        // A closed noise gate often sends blocks of exact digital zero without
+        // the WASAPI silence flag. Preserve low-level signals and signed zero.
+        bool zeros = repeated && !silent &&
+            !MemoryMarshal.Cast<float, int>(src.AsSpan(0, frames * outCh)).ContainsAnyExcept(0);
         bool duplicate = repeated && trusted && qpc != 0 && qpc == previousQpc &&
             pos != 0 && nextPos > pos && nextPos - pos == (uint)frames;
         bool gap = trusted && nextPos != 0 && pos > nextPos;
@@ -382,7 +459,7 @@ sealed partial class Monitor
         lock (captureLock)
         {
             micMaxWait = Math.Max(micMaxWait, waitMs);
-            if (repeated && !silent && HasSignal(src, frames * outCh)) repeatedPackets++;
+            if (repeated && !silent && !zeros && HasSignal(src, frames * outCh)) repeatedPackets++;
             if (duplicate)
             {
                 duplicatePackets++;
@@ -391,11 +468,11 @@ sealed partial class Monitor
             if (reset) micGlitches++;
             if (gap && pos - nextPos <= (ulong)(long.MaxValue - micMissing))
                 micMissing += (long)(pos - nextPos);
-            nextPos = trusted && pos <= ulong.MaxValue - (uint)frames ? pos + (uint)frames : 0;
+            nextPos = positioned && pos <= ulong.MaxValue - (uint)frames ? pos + (uint)frames : 0;
             previousQpc = trusted ? qpc : 0;
             previousPacket = frames;
             if (reset || silent) Array.Clear(impulseWatches);
-            if (!silent) InspectCapture(src, frames);
+            if (!silent && !(zeros && DetectorAtRest())) InspectCapture(src, frames);
             else clickCooldown = Math.Max(0, clickCooldown - frames);
             inputFrames += frames;
             jitterMs = Math.Max(jitterMs, lagMs);
@@ -424,6 +501,13 @@ sealed partial class Monitor
         return false;
     }
 
+    bool DetectorAtRest()
+    {
+        for (int c = 0; c < measuredCh; c++)
+            if (!impulseWatches[c].AtRest()) return false;
+        return true;
+    }
+
     // Evidence of a short impulse, not proof of a device failure. Look for a sharp edge
     // out of quiet local slopes, a fast opposite step, and a return to the same baseline.
     // This history survives packet splits. The detector never edits a sample.
@@ -431,6 +515,15 @@ sealed partial class Monitor
     {
         float last, step1, step2, meanStep, baseline, edge;
         int seen, state;
+
+        // Only skip when no pending edge or previous step can affect the next
+        // sample. Clear the detector's inaudible slope before it goes subnormal.
+        public bool AtRest()
+        {
+            if (state != 0 || seen < 3 || last != 0 || step1 != 0 || step2 != 0 || meanStep >= 1e-20f) return false;
+            meanStep = 0;
+            return true;
+        }
 
         public bool Observe(float value, int width, float smoothing)
         {
@@ -463,6 +556,8 @@ sealed partial class Monitor
     {
         int width = Math.Max(1, rate / 8000);  // up to 125 microseconds
         float smoothing = Math.Min(1f, 500f / rate);
+        float highest = inputPeak;
+        double energy = inputSquares;
         for (int f = 0; f < frames; f++)
         {
             bool clipped = false, click = false;
@@ -470,10 +565,11 @@ sealed partial class Monitor
             for (int c = 0; c < measuredCh; c++)
             {
                 float value = src[f * outCh + c];
-                inputPeak = Math.Max(inputPeak, Math.Abs(value));
-                inputSquares += (double)value * value;
+                float magnitude = Math.Abs(value);
+                if (magnitude > highest) highest = magnitude;
+                energy += (double)value * value;
                 // Include both rails of signed 16-bit input (+32767 / 32768 and -1).
-                if (Math.Abs(value) >= .99996f) clipped = true;
+                if (magnitude >= .99996f) clipped = true;
                 click |= impulseWatches[c].Observe(value, width, smoothing);
             }
             if (clipped) inputClippedFrames++;
@@ -484,6 +580,8 @@ sealed partial class Monitor
                 clickCooldown = Math.Max(1, rate / 100);   // one event per burst, across channels
             }
         }
+        inputPeak = highest;
+        inputSquares = energy;
     }
 
     // Process on the render side so already queued audio responds to volume changes. Keep one
@@ -509,7 +607,52 @@ sealed partial class Monitor
         double energy = 0;
         long clips = 0;
         float max = 0;
-        for (int f = 0; f < frames; f++)
+        if (got == frames && gainLeft == 0 && decayLeft == 0)
+        {
+            // Steady playback needs no per-frame ramp, tail or starvation
+            // decisions. Count a clip once per frame even for stereo and 7.1.
+            int lastClip = -1;
+            float level = gain;
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                // Clean blocks can apply the common gain once to each vector.
+                // Retain scalar summation order and stop before any clipped frame.
+                var output = MemoryMarshal.Cast<float, Vector128<float>>(dst.AsSpan(0, frames * outCh));
+                var factor = Vector128.Create(level);
+                var peaks = Vector128<float>.Zero;
+                for (int j = 0; j < output.Length; j++)
+                {
+                    var values = output[j] * factor;
+                    var magnitude = Vector128.Abs(values);
+                    if (!Vector128.LessThanOrEqualAll(magnitude, Vector128<float>.One)) break;
+                    peaks = Vector128.Max(peaks, magnitude);
+                    output[j] = values;
+                    energy += (double)values[0] * values[0];
+                    energy += (double)values[1] * values[1];
+                    energy += (double)values[2] * values[2];
+                    energy += (double)values[3] * values[3];
+                    i += Vector128<float>.Count;
+                }
+                max = Math.Max(Math.Max(peaks[0], peaks[1]), Math.Max(peaks[2], peaks[3]));
+            }
+            for (; i < frames * outCh; i++)
+            {
+                float value = dst[i] * level;
+                if (!float.IsFinite(value)) value = 0;
+                float magnitude = Math.Abs(value);
+                if (magnitude > max) max = magnitude;
+                if (magnitude > 1f)
+                {
+                    int frame = i / outCh;
+                    if (frame != lastClip) { lastClip = frame; clips++; }
+                    value = Math.Clamp(value, -1f, 1f);
+                }
+                dst[i] = value;
+                energy += (double)value * value;
+            }
+        }
+        else for (int f = 0; f < frames; f++)
         {
             if (f < got && gainLeft > 0)
             {
@@ -573,10 +716,17 @@ sealed partial class Monitor
         minMargin = Math.Max(1, (rate + 999) / 1000);
         maxMargin = Math.Max(minMargin, rate * 12 / 1000);
         margin = targetMargin = Math.Max(minMargin, rate * 2 / 1000);
+        recoverySlack = Math.Max(rate / 50, 2 * Math.Max(capPacket, renPeriod));
+        // Before the next capture event the renderer may ask for part of
+        // another packet. The biggest such shortfall is the largest possible
+        // (n * render period) % capture period. Equal periods need no extra.
+        int divisor = capPacket;
+        for (int n = renPeriod; n > 0;) (divisor, n) = (n, divisor % n);
+        phaseSlack = capPacket - divisor;
         // Keep all unread audio through the 100 ms limit, even at 192 kHz. Reserve space for
         // an active crossfade and its previous stream when skipping or replaying a short region.
-        ringFrames = Math.Max(Math.Max(16384, capPacket * 16), rate / 10 + maxMargin + XF);
-        ring = new float[ringFrames * outCh];
+        ringFrames = Math.Max(Math.Max(16384, checked(capPacket * 16)), rate / 10 + maxMargin + XF);
+        ring = new float[checked(ringFrames * outCh)];
     }
 
     void Push(float[] src, int frames, ulong qpc = 0, bool gap = false, int lag = 0)
@@ -617,7 +767,7 @@ sealed partial class Monitor
         longestLag = secondLag = 0;
         // A discontinuity can arrive as a small packet. Do not play a
         // fraction of a render period and immediately trigger an underrun.
-        playing = false;
+        playing = rescuedFrame = false;
         restartPending = true;
         resyncs++;
     }
@@ -627,11 +777,22 @@ sealed partial class Monitor
         lock (ringLock)
         {
             long avail = writePos - readPos;
+            // A blocked output can return with almost a second to go
+            // before Adapt sees a whole window at the higher fill. Once
+            // at least 20 ms AND two device periods are stale, restart at
+            // the current packet, keeping the regular cushion and ramp.
+            int keep = frames + phaseSlack + margin;
+            if (avail - keep >= recoverySlack)
+            {
+                Resync(writePos - keep);
+                avail = keep;
+            }
             if (!playing)
             {
                 // A 2 ms capture may feed a 10 ms render. Never consume a partial first block.
                 // After a dropout actually refill the adaptive cushion before restarting.
-                int required = Math.Max(capPacket / 2, frames + (rebuffering || priming ? margin : 0));
+                int reserve = rebuffering ? phaseSlack + margin : Math.Max(phaseSlack, priming ? margin : 0);
+                int required = Math.Max(capPacket / 2, frames + reserve);
                 if (avail < Math.Min(required, rate / 10))
                 {
                     if (rebuffering || restartPending) silencedFrames += frames;
@@ -646,6 +807,16 @@ sealed partial class Monitor
                 pending = direction;
                 nudges -= direction;
                 untilNudge += nudgeEvery;
+            }
+            // A 95 + 97 pair after a clock reset still contains two full
+            // 96-frame periods. Avoid a multi-ms rebuffer over one sample.
+            // Use only valid post-reset history and the normal splice path,
+            // at most once per adaptation window. Larger shortages still count.
+            if (avail == frames - 1 && !rescuedFrame && fadeLeft == 0 && pending >= 0 &&
+                avail >= Math.Min(XF, Math.Max(1, minMargin / 2)) && readPos > firstValidFrame)
+            {
+                pending = -1;
+                rescuedFrame = true;
             }
             if (pending != 0 && fadeLeft == 0)
             {
@@ -713,6 +884,7 @@ sealed partial class Monitor
     // and remove 1 ms per five quiet seconds, always within the 1–12 ms bounds.
     void Adapt()
     {
+        rescuedFrame = false;
         int step = minMargin;
         int needed = secondLag > step / 2 ? Math.Min(maxMargin, step + secondLag) : minMargin;
         if (needed >= targetMargin) { targetMargin = needed; calmFrames = 0; }
@@ -816,7 +988,13 @@ sealed class ProAudio : IDisposable
         if (h != IntPtr.Zero) { AvSetMmThreadPriority(h, 2); Interlocked.Increment(ref Granted); }
         else Interlocked.Increment(ref Refused);
     }
-    public void Dispose() { if (h != IntPtr.Zero) AvRevertMmThreadCharacteristics(h); }
+    public void Dispose()
+    {
+        // Exclusive period retries happen in the same process. Do not count
+        // retired capture and render threads in the next stream's status.
+        if (h != IntPtr.Zero) { AvRevertMmThreadCharacteristics(h); Interlocked.Decrement(ref Granted); }
+        else Interlocked.Decrement(ref Refused);
+    }
     [DllImport("avrt.dll", CharSet = CharSet.Unicode)] static extern IntPtr AvSetMmThreadCharacteristicsW(string task, ref uint index);
     [DllImport("avrt.dll")] static extern bool AvSetMmThreadPriority(IntPtr h, int priority);
     [DllImport("avrt.dll")] static extern bool AvRevertMmThreadCharacteristics(IntPtr h);
@@ -828,6 +1006,15 @@ static class Audio
     const int BUFFER_NOT_ALIGNED = unchecked((int)0x88890019);
 
     public static void Check(int hr, string what) { if (hr != 0) throw new Exception($"{what} failed (0x{hr:X8})"); }
+
+    public static bool HasPacket(int hr, uint frames)
+    {
+        // The endpoint can report a non-error buffer-empty status after a
+        // wake. There is no packet to release, and no reason to restart.
+        if (hr >= 0 && frames == 0) return false;
+        Check(hr, "mic buffer");
+        return true;
+    }
 
     public static IMMDevice Device(string id, bool render)
     {
@@ -880,11 +1067,11 @@ static class Audio
     // load can hold a thread back past a minimal buffer, and Windows then drops audio.
     public static int InitShared(IAudioClient3 c, IntPtr fmt, bool convert, long headroomHns = 0)
     {
-        if (!convert && c.GetSharedModeEnginePeriod(fmt, out uint def, out _, out uint min, out _) == 0 && min < def
+        if (!convert && c.GetSharedModeEnginePeriod(fmt, out uint def, out _, out uint min, out _) == 0 && min > 0 && min < def
             && c.InitializeSharedAudioStream(EVENT, min, fmt, IntPtr.Zero) == 0)
             return (int)min;
         Check(c.Initialize(0, EVENT | (convert ? AUTOCONVERT | SRC_DEFAULT : 0), headroomHns, 0, fmt, IntPtr.Zero), "stream");
-        c.GetDevicePeriod(out long p, out _);
+        Check(c.GetDevicePeriod(out long p, out _), "device period");
         var f = Marshal.PtrToStructure<WaveFormatEx>(fmt);
         return (int)Math.Round(p * f.nSamplesPerSec / 1e7);
     }
@@ -937,15 +1124,24 @@ static class Audio
     public static bool IsFloat(IntPtr fmt)
     {
         var f = Marshal.PtrToStructure<WaveFormatEx>(fmt);
+        if (f.wFormatTag == 1) return false;
         if (f.wFormatTag == 3) return true;
-        return f.wFormatTag == 0xFFFE && Marshal.PtrToStructure<Guid>(fmt + 24) == new Guid("00000003-0000-0010-8000-00aa00389b71");
+        // Do not read the extension of a truncated descriptor or interpret a
+        // compressed/unknown format as raw signed PCM.
+        if (f.wFormatTag == 0xFFFE && f.cbSize >= 22)
+        {
+            var type = Marshal.PtrToStructure<Guid>(fmt + 24);
+            if (type == new Guid("00000001-0000-0010-8000-00aa00389b71")) return false;
+            if (type == new Guid("00000003-0000-0010-8000-00aa00389b71")) return true;
+        }
+        throw new NotSupportedException("Use an uncompressed PCM or float audio format.");
     }
 
     public static void ValidateFormat(WaveFormatEx format, bool isFloat)
     {
         // Reject unsupported layouts before unsafe reads/writes assume packed PCM.
         int bits = format.wBitsPerSample;
-        if (format.nChannels == 0 || format.nSamplesPerSec == 0 ||
+        if (format.nChannels == 0 || format.nSamplesPerSec == 0 || format.nSamplesPerSec > int.MaxValue / 12 ||
             (isFloat ? bits != 32 : bits is not (16 or 24 or 32)) ||
             format.nBlockAlign != format.nChannels * bits / 8)
             throw new NotSupportedException("Use packed 16/24/32-bit PCM or 32-bit float audio.");
@@ -959,14 +1155,43 @@ static class Audio
         byte* b = (byte*)p + i * 3; return ((b[0] << 8 | b[1] << 16 | b[2] << 24) >> 8) / 8388608f;
     }
 
-    public static unsafe void Write(IntPtr p, int i, float s, bool isFloat, int bits)
+    public static int PcmWidth(IntPtr format, WaveFormatEx f)
+    {
+        // For extensible formats valid PCM bits occupy the high end of
+        // the container. Our exclusive format often negotiates 24 in 32.
+        int bits = f.wBitsPerSample;
+        if (f.wFormatTag != 0xFFFE || f.cbSize < 22) return bits;
+        int width = Marshal.PtrToStructure<WaveFormatExtensible>(format).wValidBitsPerSample;
+        if (width > bits) throw new NotSupportedException("Invalid PCM sample width.");
+        return width == 0 ? bits : width;
+    }
+
+    public static unsafe void Write(IntPtr p, int i, float s, bool isFloat, int bits, int validBits = 0)
     {
         if (!float.IsFinite(s)) s = 0f;
         else if (s > 1f) s = 1f; else if (s < -1f) s = -1f;
-        if (isFloat) ((float*)p)[i] = s;
-        else if (bits == 16) ((short*)p)[i] = (short)(s * 32767);
-        else if (bits == 32) ((int*)p)[i] = (int)(s * 2147483647.0);
-        else { int v = (int)(s * 8388607); byte* b = (byte*)p + i * 3; b[0] = (byte)v; b[1] = (byte)(v >> 8); b[2] = (byte)(v >> 16); }
+        if (isFloat) { ((float*)p)[i] = s; return; }
+        if (validBits == 0) validBits = bits;
+        // The same power-of-two scale as Read keeps quiet samples intact.
+        // +1 is one code beyond a signed PCM rail. Clamp before narrowing.
+        double scale = 1L << (validBits - 1);
+        int v = (int)Math.Min(scale - 1, Math.Round(s * scale)) << (bits - validBits);
+        if (bits == 16) ((short*)p)[i] = (short)v;
+        else if (bits == 32) ((int*)p)[i] = v;
+        else { byte* b = (byte*)p + i * 3; b[0] = (byte)v; b[1] = (byte)(v >> 8); b[2] = (byte)(v >> 16); }
+    }
+
+    // PrepareOutput has already removed non-finite samples and limited the
+    // signal. The shared float path is an exact contiguous transfer.
+    public static unsafe void WritePrepared(IntPtr p, float[] samples, int count, bool isFloat, int bits, int validBits = 0)
+    {
+        if (p == IntPtr.Zero) throw new InvalidOperationException("The output returned no audio buffer.");
+        if (isFloat)
+        {
+            samples.AsSpan(0, count).CopyTo(new Span<float>((void*)p, count));
+            return;
+        }
+        for (int i = 0; i < count; i++) Write(p, i, samples[i], false, bits, validBits);
     }
 }
 

@@ -6,7 +6,7 @@
   "compilationOptions": {},
   "targets": {
     ".NETCoreApp,Version=v9.0": {
-      "MicMonitor/1.0.0": {
+      "MicMonitor/2026.12.27": {
         "runtime": {
           "MicMonitor.dll": {}
         }
@@ -14,7 +14,7 @@
     }
   },
   "libraries": {
-    "MicMonitor/1.0.0": {
+    "MicMonitor/2026.12.27": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

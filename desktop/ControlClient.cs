@@ -59,45 +59,64 @@ internal sealed class ControlClient : IDisposable
 {
     private readonly HttpClient client;
     private readonly bool testing;
+    private readonly CancellationTokenSource lifetime = new();
     internal Uri Origin => client.BaseAddress!;
-    internal ControlClient(bool testing)
+    internal ControlClient(bool testing, HttpMessageHandler? fixture=null)
     {
         this.testing = testing;
-        client = new HttpClient(new HttpClientHandler {UseProxy=false,AllowAutoRedirect=false,UseCookies=false})
+        if(!testing && fixture!=null) throw new ArgumentException(nameof(fixture));
+        client = new HttpClient(fixture ?? new HttpClientHandler {UseProxy=false,AllowAutoRedirect=false,UseCookies=false})
         {
-            BaseAddress = new Uri(testing ? "http://127.0.0.1:47827/" : "http://127.0.0.1:47820/"),
-            Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize=4*1024*1024
+            BaseAddress = new Uri(testing ? "http://127.0.0.1:47828/" : "http://127.0.0.1:47820/"),
+            Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize=4*1024*1024
         };
         client.DefaultRequestHeaders.Add("X-Mic-Control", "1");
     }
 
-    internal async Task<JsonElement> Request(string route, object? payload=null)
+    internal async Task<JsonElement> Request(string route, object? payload=null, CancellationToken token=default)
     {
         // The local service reads Content-Length bytes. PostAsJsonAsync may
         // use chunked encoding, which would silently turn controls into {}.
         using var content = payload == null ? null :
             new StringContent(JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json");
-        using var response = content == null ? await client.GetAsync("api/"+route)
-            : await client.PostAsync("api/"+route, content);
-        var data = await response.Content.ReadFromJsonAsync<JsonElement>();
-        if(!response.IsSuccessStatusCode) throw new InvalidOperationException(data.Str("error","The engine declined that action."));
-        if(data.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("Could not read the local engine response.");
-        return data;
+        // Reconnecting Windows audio verifies every installed plug-in. A cold
+        // disk can take longer than the regular status timeout. Never retry a write.
+        using var timeout=token.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(token) :
+            new CancellationTokenSource();
+        timeout.CancelAfter(TimeSpan.FromSeconds(route=="hook" ? 20 : 4));
+        try
+        {
+            using var response = content == null ? await client.GetAsync("api/"+route,timeout.Token).ConfigureAwait(false)
+                : await client.PostAsync("api/"+route, content,timeout.Token).ConfigureAwait(false);
+            var data = await response.Content.ReadFromJsonAsync<JsonElement>(timeout.Token).ConfigureAwait(false);
+            if(!response.IsSuccessStatusCode) throw new InvalidOperationException(data.Str("error","The engine declined that action."));
+            if(data.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Could not read the local engine response.");
+            return data;
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException(content==null ? "The engine took too long to respond." :
+                "The engine has not confirmed this change. Check the current status before trying again.");
+        }
     }
 
-    internal async Task<JsonElement> Ping()
+    internal async Task<JsonElement> Ping(bool window=true,CancellationToken token=default)
     {
-        var p = await Request("ping?window=1");
-        if(!p.Flag("ok") || !p.Has("revision") || !p.Has("live") || !p.Has("engine"))
+        var p = await Request(window ? "ping?window=1&client=desktop" : "ping?client=desktop",token:token)
+            .ConfigureAwait(false);
+        if(!p.Flag("ok") || p.Get("revision").ValueKind!=JsonValueKind.String ||
+            p.Get("live").ValueKind!=JsonValueKind.Object || !p.Has("engine"))
             throw new InvalidDataException("Another service is using the Mic Control port.");
         return p;
     }
 
-    internal async Task Connect(bool allowLaunch)
+    internal async Task<JsonElement> Connect(bool allowLaunch)
     {
-        try { await Ping(); return; }
+        var token=lifetime.Token;
+        try { return await Ping(token:token); }
         catch(HttpRequestException) { }
+        token.ThrowIfCancellationRequested();
         Process? server = null;
         if (allowLaunch && !testing)
         {
@@ -115,18 +134,28 @@ internal sealed class ControlClient : IDisposable
         }
         // A prior window may already be starting the backend. Only attempt to
         // launch on an explicit app open or Reconnect, never on a poll failure.
+        // A refused localhost connection can take seconds on Windows. Count
+        // wall time as well as attempts so a failed startup cannot strand Retry.
+        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(14));
         try
         {
             for (int attempt=0;attempt<45;attempt++)
             {
-                await Task.Delay(280);
-                try { await Ping(); return; }
+                await Task.Delay(280,budget.Token);
+                try { return await Ping(token:budget.Token); }
                 catch(HttpRequestException) { }
                 if (server is {HasExited:true,ExitCode:not 0}) break;
             }
         }
+        catch(OperationCanceledException) when(budget.IsCancellationRequested && !token.IsCancellationRequested) { }
         finally { server?.Dispose(); }
         throw new InvalidOperationException("Could not start Mic Control. Check Python and mic-control.log, then reconnect.");
     }
-    public void Dispose() => client.Dispose();
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        client.Dispose();
+        lifetime.Dispose();
+    }
 }

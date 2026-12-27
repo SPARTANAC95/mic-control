@@ -31,6 +31,7 @@ fn physical(index: usize, value: f32) -> f32 {
 
 pub(super) struct Detector {
     values: [u32; N],
+    configured: bool,
     pub(super) inner: SmartGate,
 }
 
@@ -44,15 +45,23 @@ impl Detector {
         let values = Controls::default().0.map(|v| v.into_inner());
         Self {
             values,
+            configured: false,
             inner: Self::new_gate(values),
         }
     }
     pub(super) fn configure(&mut self, controls: &Controls) {
         let values = std::array::from_fn(|i| controls.0[i].load(Relaxed));
         if self.values != values {
-            self.inner = Self::new_gate(values);
+            let settings = Self::new_gate(values);
+            if self.configured {
+                self.inner.update_controls(settings);
+            } else {
+                // Honor the selected floor from the first sample.
+                self.inner = settings;
+            }
             self.values = values;
         }
+        self.configured = true;
     }
 }
 
@@ -109,6 +118,39 @@ pub(super) unsafe fn describe(e: *mut Effect, op: i32, i: i32, ptr: Ptr) -> isiz
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parameter_edits_do_not_restart_a_speaking_gate() {
+        let mut detector = Detector::new();
+        let controls = Controls::default();
+        detector.configure(&controls);
+        for _ in 0..30 {
+            detector.inner.process(&mut [0.1; 480], Some(8.));
+        }
+
+        // Two normalized values representing the same 100.00 ms hold,
+        // followed by a real edit to the attack time mid-word.
+        for (index, value) in [(3, 0.200001_f32), (3, 0.2), (2, 0.85)] {
+            controls.0[index].store(value.to_bits(), Relaxed);
+            detector.configure(&controls);
+            let mut voice = [0.1; 480];
+            detector.inner.process(&mut voice, Some(8.));
+            assert!(voice.iter().all(|sample| *sample == 0.1));
+        }
+
+        // A shorter hold takes effect on a running timer without starting
+        // another full hold or dropping immediately to the floor.
+        for _ in 0..4 {
+            detector.inner.process(&mut [0.; 480], Some(-15.));
+        }
+        controls.0[3].store(0.1_f32.to_bits(), Relaxed); // 50 ms, 40 already elapsed
+        detector.configure(&controls);
+        let mut quiet = [1e-6; 480];
+        detector.inner.process(&mut quiet, Some(-15.));
+        assert_eq!(quiet[479], 1e-6);
+        detector.inner.process(&mut quiet, Some(-15.));
+        assert!(quiet[0] < 1e-6 && quiet[0] > quiet[479]);
+    }
+
     #[test]
     fn controls_survive_suspend_and_bad_values() {
         let e = super::super::VSTPluginMain(None);

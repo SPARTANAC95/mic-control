@@ -11,7 +11,8 @@ async page=>{
   await page.addInitScript(()=>{
     const test=window.labTest={streams:[],contexts:[],requests:0};
     const media=new EventTarget();
-    media.enumerateDevices=async()=>[{kind:'audioinput',deviceId:'mock',label:'Analogue 1 + 2 (Focusrite USB Audio)'}];
+    media.enumerateDevices=async()=>[{kind:'audioinput',deviceId:'mock',label:'Analogue 1 + 2 (Focusrite USB Audio)'},
+      {kind:'audiooutput',deviceId:'default',label:'Default - Headphones (Mock)'}];
     media.getUserMedia=async()=>{
       ++test.requests;
       if(test.delay)await new Promise(res=>test.resolve=res);
@@ -106,7 +107,9 @@ async page=>{
   await open();await page.click('#vlRecord');await page.waitForFunction(()=>VoiceLab.measuring);
   await page.waitForFunction(()=>document.querySelector('#vlPrompt').textContent==='Speak normally');
   await page.evaluate(()=>labTest.gain.gain.value=.06);
-  await page.waitForSelector('#vlFinish:enabled');await page.click('#vlFinish');
+  await page.waitForSelector('#vlFinish:enabled');
+  check((await page.textContent('#vlInputPeak')).includes('dBFS'),'Missing live peak feedback');
+  await page.click('#vlFinish');
   await page.waitForSelector('#vlStats b');
   check(!(await status()).bypass && await page.evaluate(()=>labTest.streams.every(s=>!s.active)),'Take did not restore mic');
   await exit();

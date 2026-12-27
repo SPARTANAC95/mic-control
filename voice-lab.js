@@ -4,8 +4,21 @@ const VoiceLab=(()=>{
   'use strict';
   const rate=48000, maxSeconds=20;
   let active=null;
-  const waitText='Stay quiet for three seconds. Then speak at your usual distance, ending with a louder phrase.';
-  const passage='Brate, je l’ me čuješ kako treba? Evo, pričam kao i svako veče kad smo na Discordu. Sad ću malo tiše, čisto da vidiš čuje li se svaka riječ. Čekaj, stani! S lijeve strane su, iza zida!';
+  const waitText='Stay quiet for three seconds. Then follow the cues below or use your own words.';
+  // Boundaries are in captured seconds, after the recorder's settling period.
+  // These are reading prompts only. Calibration still analyzes the whole take.
+  const cues=[
+    {end:3,label:'Room',title:'Stay quiet',hint:'Measuring the room. Wait for the first line.'},
+    {end:10,label:'Normal',title:'Speak normally',hint:'Use your everyday voice at your usual distance.',
+      original:'Brate, je l’ me čuješ kako treba? Evo, pričam kao i svako veče kad smo na Discordu.',
+      en:'Hey, can you hear me clearly? This is how I usually sound when we play together.'},
+    {end:16,label:'Soft',title:'Speak softly',hint:'Keep the same distance and lower your voice.',
+      original:'Sad ću malo tiše, čisto da vidiš čuje li se svaka riječ.',
+      en:'I’m speaking quietly now. Can you still hear every word?'},
+    {end:maxSeconds,label:'Louder',title:'A little louder',hint:'Finish with a louder phrase. No need to shout.',
+      original:'Čekaj, stani! S lijeve strane su, iza zida!',
+      en:'Wait, stop! On the left, behind the wall!'}
+  ];
   const labels={original:'Original',reference:'Saved sound',current:'Current',variant:'Adaptive',focus:'Neural Focus',classic:'Classic',opus:'Voice chat',custom:'Preset',tuned:'Calibrated'};
   const names=Object.keys(labels);
   const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
@@ -38,12 +51,18 @@ const VoiceLab=(()=>{
           <div class="vl-stage">
             <div class="vl-line"><b id="vlCaption">One take, multiple sounds</b><span id="vlClock">0:00 / 0:20</span></div>
             <div class="vl-wave"><canvas id="vlWave" aria-hidden="true"></canvas><i id="vlPlayhead"></i>
-              <div id="vlChapters"><span>Room</span><span>Voice</span></div></div>
+              <div id="vlChapters" aria-hidden="true">${cues.map((c,i)=>
+                `<span data-length="${c.end-(cues[i-1]?.end||0)} s"`+
+                ` style="width:${100*(c.end-(cues[i-1]?.end||0))/maxSeconds}%">${c.label}</span>`).join('')}</div></div>
             <input id="vlSeek" type="range" aria-label="Position in take" min="0" step=".01" max="20" value="0" disabled>
             <div id="vlTransport" hidden><button id="vlPlay" class="btn white">Play</button>
               <button id="vlHome" class="btn" title="Return to the start of speech">Restart</button>
               <label><input type="checkbox" id="vlLoop">Loop</label>
               <label><input type="checkbox" id="vlMatch" checked>Match levels</label></div>
+            <div id="vlCueRow" hidden><span>Jump to</span>
+              <button class="btn" id="vlQuietSpot" hidden>Quiet words</button>
+              <button class="btn" id="vlPeakSpot" hidden>Peak</button>
+            </div>
             <div id="vlReview" hidden>
               <div class="vl-review-controls">
                 <select class="sel" id="vlSection" aria-label="Playback section"></select>
@@ -56,17 +75,24 @@ const VoiceLab=(()=>{
             </div>
           </div>
           <section id="vlPrep">
-            <h4 id="vlPrompt">20-second microphone check</h4>
+            <div class="vl-line">
+              <h4 id="vlPrompt" aria-live="polite" aria-atomic="true">20-second microphone check</h4>
+              <select id="vlLanguage" class="sel" aria-label="Reading passage" title="Choose a reading passage">
+                <option value="original">Original</option><option value="en">English</option>
+              </select>
+              <span id="vlNext" aria-hidden="true" hidden></span>
+            </div>
             <p id="vlGuide">${waitText}</p>
-            <blockquote lang="sr-Latn">${passage}</blockquote>
+            <div id="vlScript">${cues.slice(1).map(c=>`<div><b>${c.label}</b><span></span></div>`).join('')}</div>
             <div id="vlPrepare">
               <p id="vlNotice" class="vl-warn"></p>
-              <button id="vlRecord" class="btn white">Record 20 seconds</button>
+              <button id="vlRecord" class="btn white" aria-describedby="vlGuide vlNotice vlBlocked">Record 20 seconds</button>
               <p id="vlBlocked" hidden></p>
             </div>
             <div id="vlRecording" hidden>
               <button id="vlFinish" class="btn white" disabled>Finish early</button>
               <button id="vlCancel" class="btn">Cancel</button>
+              <span id="vlInputPeak"></span>
             </div>
           </section>
           <section id="vlCompare" hidden>
@@ -74,11 +100,17 @@ const VoiceLab=(()=>{
             <div id="vlBlindSetup" hidden><div class="vl-pair"><select class="sel" id="vlA" aria-label="First sound"></select><select class="sel" id="vlB" aria-label="Second sound"></select></div>
               <button class="btn white" id="vlShuffle">Shuffle and hide names</button></div>
             <div id="vlHidden" hidden><div class="vl-pair"><button data-blind="0">A</button><button data-blind="1">B</button></div>
+              <p id="vlBlindPeak" class="vl-warn" hidden>At least one sound reached 0 dBFS before playback trim. Listen for clipping.</p>
               <button class="btn white" id="vlReveal">Reveal sounds</button></div>
             <div id="vlNormal">
               <div id="vlTracks">${names.map(key=>`<button data-track="${key}" aria-pressed="false" disabled><b>${labels[key]}</b><small>Waiting</small></button>`).join('')}</div>
               <label class="vl-label" for="vlPreset">Compare a preset</label><select class="sel" id="vlPreset"></select>
               <p id="vlDetail"></p>
+              <div id="vlPeaks" hidden>
+                <div class="vl-line"><h4>Sample peaks</h4><span>Before playback trim</span></div>
+                <div id="vlDryPeak"><span>Original</span><i><b></b></i><strong></strong></div>
+                <div id="vlMixPeak"><span></span><i><b></b></i><strong></strong></div>
+              </div>
               <button class="btn" id="vlRetry" hidden>Retry rendering</button>
             </div>
             <p id="vlRevealText" role="status"></p>
@@ -109,7 +141,7 @@ const VoiceLab=(()=>{
             <div id="vlWarnings"></div>
             <div id="vlOptions"></div>
             <div id="vlActions" hidden>
-              <button class="btn white" id="vlAudition">Listen to suggestions</button>
+              <button class="btn white" id="vlAudition">Compare checked changes</button>
               <button class="btn" id="vlPreview">Preview on live mic</button>
               <p id="vlPreviewHelp">Preview sends the checked changes to other apps. Use Apply in the mixer to keep them or Revert to undo.</p>
               <div class="vl-profile"><input id="vlName" maxlength="40" aria-label="New calibrated preset" placeholder="Profile name"><button class="btn" id="vlSave">Save preset</button></div>
@@ -138,6 +170,45 @@ const VoiceLab=(()=>{
     modal.className='modal voice-lab';modal.innerHTML=markup();
     document.body.append(modal);$('.app').inert=true;
     const el=id=>$('#vl'+id,modal), hide=(id,yes=true)=>{el(id).hidden=yes;};
+    const script=$$('#vlScript>div',modal), chapters=$$('#vlChapters span',modal);
+    function passage(){
+      const english=el('Language').value==='en';
+      script.forEach((line,i)=>{
+        const words=$('span',line);
+        words.lang=english?'en':'sr-Latn';
+        words.textContent=cues[i+1][english?'en':'original'];
+      });
+    }
+    if(store.get('voicePassage','original')==='en')el('Language').value='en';
+    el('Language').onchange=()=>{
+      if(capture)return;
+      passage();
+      store.set('voicePassage',el('Language').value);
+    };
+    passage();
+    function resetCues(recording){
+      modal.classList.toggle('vl-reading',recording);
+      hide('Language',recording);
+      hide('Next');
+      for(const row of [...script,...chapters])row.removeAttribute('aria-current');
+    }
+    function readCue(run,t){
+      if(t<run.nextTick)return;
+      const stage=cues.findIndex(c=>t<c.end);
+      if(stage<0)return;
+      const cue=cues[stage];
+      if(run.stage!==stage){
+        run.stage=stage;
+        el('Prompt').textContent=cue.title;
+        el('Guide').textContent=cue.hint;
+        el('Caption').textContent=stage?'Recording voice':'Room tone';
+        chapters.forEach((item,i)=>i===stage?item.setAttribute('aria-current','step'):item.removeAttribute('aria-current'));
+        script.forEach((item,i)=>i===stage-1?item.setAttribute('aria-current','step'):item.removeAttribute('aria-current'));
+      }
+      run.nextTick=Math.floor(t)+1;
+      syncProp(el('Next'),'hidden',false);
+      el('Next').textContent=(stage===cues.length-1?'Ends in ':'Next in ')+Math.ceil(cue.end-t)+' s';
+    }
     const say=text=>{el('Status').textContent=text;};
     const alert=text=>{el('Alert').textContent=text;hide('Alert',!text);if(text) $('.vl',modal).scrollTop=0;};
     const settings=clone(appliedOnly?state.applied:cur), dev=currentDevice(), device=state.deviceId;
@@ -169,7 +240,7 @@ const VoiceLab=(()=>{
       el('Preview').textContent='Stage changes';
       el('PreviewHelp').textContent='Protected mode keeps your applied sound live until you choose Apply.';
     }
-    const input=detached && dev?.channels!==1 ? ['guitar','in1'].includes(settings.route)?1:settings.route==='in2'?2:0 : 0;
+    const input=detached ? ['guitar','in1'].includes(settings.route)?1:settings.route==='in2'?2:0 : 0;
     el('Notice').textContent=state.live?.active?
       'This records the physical microphone. Rust Live keeps sending audio to the cable. Mute your call and use headphones first.':detached?
       'Mic Control is disconnected. Recording uses the Windows input'+(input?' (Input '+input+')':'')+' and keeps processing disconnected. Use headphones and mute yourself in calls first.':
@@ -182,7 +253,7 @@ const VoiceLab=(()=>{
     el('Preset').value=String(Math.max(0,config.findIndex(p=>p.fixedLevel&&!p.settings.denoise.on)));
     el('Device').textContent=[dev?.adapter,dev?.name,currentName].filter(Boolean).join('  ·  ');
     let closed=false, capture=null, take=null, room=true, analysis=null, context=null, worker=null, workId=0;
-    let version=0, matchId=0, duration=20, selected='original', blind=null, controller=new AbortController();
+    let version=0, duration=20, selected='original', blind=null, controller=new AbortController();
     let review=null, excerpt=null;
     let loading=false, saving=false, quality=[], peakBars=[], timer=0;
     const tracks=new Map(), jobs=new Map(), calls=new Map(), errors=new Map();
@@ -194,6 +265,7 @@ const VoiceLab=(()=>{
     };
     const issue=()=>{
       if(!dev || device!==state.deviceId || (!detached && !micConnected())) return 'Connect your selected mic in Settings before recording.';
+      if (settings.route==='in2' && dev.channels===1) return 'Input 2 is unavailable. Choose a stereo device or switch to Input 1.';
       if(!detached && state.live?.protected) return 'Protected mode keeps processing on. Import a dry recording or turn off protection to record.';
       if(!detached && cur.mute) return 'Unmute the microphone before recording.';
       if(!detached && cur.route==='guitar' && !cur.guitar.mute) return 'Mute Guitar in the bottom bar to isolate your voice.';
@@ -203,12 +275,10 @@ const VoiceLab=(()=>{
     };
     const ready=()=>{
       const reason=issue();
-      el('Record').disabled=!!reason||loading;
-      hide('Blocked',!reason);el('Blocked').textContent=reason;
-      el('Import').disabled=loading;
-      el('Reference').disabled=loading;
-      el('Native').disabled=loading;
-      el('Room').disabled=loading;
+      syncProp(el('Record'),'disabled',!!reason||loading);
+      syncProp(el('Blocked'),'hidden',!reason);
+      syncProp(el('Blocked'),'textContent',reason);
+      for(const id of ['Import','Reference','Native','Room','Language'])syncProp(el(id),'disabled',loading);
     };
     function rpc(action, data) {
       if (closed) return Promise.reject(Error('Closed.'));
@@ -222,7 +292,9 @@ const VoiceLab=(()=>{
       }
       return new Promise((resolve,reject)=>{
         const id=++workId;
-        calls.set(id,{resolve,reject});worker.postMessage({id,action,room,...data});
+        calls.set(id,{resolve,reject});
+        try { worker.postMessage({id,action,room,...data}); }
+        catch(e) { calls.delete(id);reject(e); }
       });
     }
     function stopWorker(message='Cancelled.') {
@@ -247,13 +319,18 @@ const VoiceLab=(()=>{
       }
       return context;
     }
-    const clock=t=>{el('Clock').textContent=hh(t)+' / '+hh(duration);el('Playhead').style.left=clamp(t/duration*100,0,100)+'%';el('Seek').value=t;};
+    const clock=t=>{
+      syncProp(el('Clock'),'textContent',hh(t)+' / '+hh(duration));
+      el('Playhead').style.left=clamp(t/duration*100,0,100)+'%';
+      if(!el('Seek').disabled)el('Seek').value=t;
+    };
     function draw() {
       const c=el('Wave'), box=c.getBoundingClientRect(), dpr=Math.min(devicePixelRatio,2);
       if(!box.width)return;
       const w=box.width,h=box.height;
-      c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);
-      const g=c.getContext('2d');g.scale(dpr,dpr);
+      // Keep one bitmap across recorder ticks. Reset the transform after a resize.
+      syncProp(c,'width',Math.round(w*dpr));syncProp(c,'height',Math.round(h*dpr));
+      const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
       if(room) {g.fillStyle='#62deca0b';g.fillRect(0,0,w*3/duration,h);}
       if(excerpt) {
         g.fillStyle='#848ffb2e';
@@ -308,26 +385,42 @@ const VoiceLab=(()=>{
       if(loading || take || capture || closed) return;
       if(issue()){alert(issue());ready();return;}
       Studio.stopTuner();alert('');
-      const run=capture={keep:!!stream?.active};
+      const run=capture={keep:!!(stream?.active || micOpening)};
+      retainAudio('lab',true);
+      const setup=async (pending, bounded=false)=>{
+        let timeout;
+        try{
+          return await Promise.race([pending,new Promise((resolve,reject)=>{
+            run.cancelOpen=()=>resolve(false);
+            if(bounded)timeout=setTimeout(()=>reject(Error('Audio setup took too long. Check the microphone and retry.')),6000);
+          })]);
+        }finally{clearTimeout(timeout);run.cancelOpen=null;}
+      };
       room=true;loading=true;ready();
-      hide('Start');hide('Prepare');hide('Recording',false);
+      hide('Start');hide('Prepare');hide('Recording',false);resetCues(true);
       el('Finish').disabled=true;el('Prompt').textContent='Preparing microphone…';
+      el('Guide').textContent='Stay quiet while the microphone opens.';
+      el('InputPeak').textContent='';el('InputPeak').classList.remove('vl-warn');
       el('Caption').textContent='Opening input';say('Waiting for microphone access.');
-      el('Cancel').focus();
+      $('.vl',modal).scrollTop=0;
+      el('Cancel').focus({preventScroll:true});
       let result, failure='';
       try {
         await flushPreview();
         if(run.cancelled)return;
         const opening=ensureMic();run.request=micRequest;
-        const access=await Promise.race([opening,new Promise(resolve=>run.cancelOpen=()=>resolve(false))]);
-        run.cancelOpen=null;
+        const access=await setup(opening);
         if(run.cancelled)return;
         if(!access)throw Error('Check microphone permission and input in Settings.');
         if(run.cancelled)return;
         run.lost=cancelRecording=()=>cancel('Microphone disconnected.');
-        const ac=audio();await ac.resume();
+        const ac=audio();await setup(ac.resume(),true);
+        if(run.cancelled)return;
         if(!ac.audioWorklet)throw Error('Recording requires AudioWorklet support. Try opening Studio in Edge or Chrome.');
-        if(!ac.labLoaded){await ac.audioWorklet.addModule('/voice-capture.js');ac.labLoaded=true;}
+        if(!ac.labLoaded){
+          await setup(ac.audioWorklet.addModule('/voice-capture.js'),true);
+          if(!run.cancelled)ac.labLoaded=true;
+        }
         if(run.cancelled)return;
         run.source=ac.createMediaStreamSource(stream);
         run.node=new AudioWorkletNode(ac,'voice-capture',{numberOfInputs:1,numberOfOutputs:0});
@@ -344,23 +437,28 @@ const VoiceLab=(()=>{
         }
         if(run.cancelled)return;
         run.recording=true;
+        // The recorder discards its settling period. Wait for the first audio
+        // timestamp before counting down the three seconds of room noise.
         el('Prompt').textContent='Stay quiet';
-        el('Guide').textContent='Measuring the room. Wait for the speech cue.';
-        el('Caption').textContent='Room tone';say(state.live?.active?'Recording the raw mic. Rust Live is still active.':detached?'Mic Control stays disconnected.':'Original input is active for other apps.');
+        el('Caption').textContent='Room tone';
+        say(state.live?.active?'Recording the raw mic. Rust Live is still active.':detached?'Mic Control stays disconnected.':'Original input is active for other apps.');
         result=await new Promise((resolve,reject)=>{
           run.reject=reject;
           run.limit=setTimeout(()=>reject(Error('Audio clock stalled. Check the device and retry.')),25500);
           run.node.onprocessorerror=()=>reject(Error('The recorder stopped. Try again.'));
           run.node.port.onmessage=({data})=>{
             if(run.cancelled)return;
+            if(data.error){reject(Error(data.error));return;}
             if(data.samples){resolve(data.samples);return;}
             const t=data.time;
-            if(t>=3 && !run.speaking){
-              run.speaking=true;el('Prompt').textContent='Speak normally';
-              el('Guide').textContent='Use the passage below or your own words. Include a quiet sentence and one louder line.';
-              el('Caption').textContent='Voice';
+            readCue(run,t);
+            if(t>=3 && data.peak>(run.highest || 0)){
+              run.highest=data.peak;
+              const peak=el('InputPeak');
+              peak.classList.toggle('vl-warn',data.peak>=.944);
+              peak.textContent=data.peak>=.99996?'Full scale · lower mic gain':'Input peak '+db(data.peak);
             }
-            if(t>=6) el('Finish').disabled=false;
+            if(t>=6 && !run.finishAllowed){run.finishAllowed=true;el('Finish').disabled=false;}
             clock(t);peakBars.push([t,data.peak]);draw();
           };
           run.node.port.postMessage({arm:true,input});
@@ -385,11 +483,15 @@ const VoiceLab=(()=>{
             toast(failure,9000);
           }
         }
-        capture=null;loading=false;syncAll();
+        capture=null;loading=false;resetCues(false);syncAll();
         if(!closed){
           if(result && !run.cancelled && !failure) startTake(result,input?'Input '+input:'Microphone');
-          else {reset();alert(run.reason||failure||'');}
+          else {
+            reset();alert(run.reason||failure||'');
+            (el('Record').disabled?el('Close'):el('Record')).focus({preventScroll:!!(run.reason||failure)});
+          }
         }
+        retainAudio('lab',!!take && !closed);
         run.done?.();
       }
     }
@@ -671,15 +773,16 @@ const VoiceLab=(()=>{
         if(quick){
           const list=(await devices()).filter(namedHeadphones);
           if(id!==playRequest || closed)return;
-          if(!ac.setSinkId || !list.some(d=>d.deviceId===sink && d.label===el('Output').selectedOptions[0]?.text))
-            throw Error('Check your headphones and refresh the list.');
+          const target=list.find(d=>d.deviceId===sink && d.label===el('Output').selectedOptions[0]?.text);
+          if(!ac.setSinkId || !target)throw Error('Check your headphones and refresh the list.');
+          if(relayPlayback(target,latest.monitor.outputs))throw Error(relayNotice);
           await ac.setSinkId(sink);
           if(id!==playRequest || closed)return;
           if(ac.sinkId!==sink || el('Output').value!==sink || state.monitor.on)
             throw Error('Headphones unavailable. Check the selected output.');
         }else{
           if(latest.monitor.output!==sink)throw Error('The selected output changed. Check Settings.');
-          await routePlayer(ac);
+          await routePlayer(ac,latest.monitor);
           if(id!==playRequest || closed)return;
           if(sink!==state.monitor.output || state.monitor.on)throw Error('The output changed. Check Settings.');
         }
@@ -787,6 +890,41 @@ const VoiceLab=(()=>{
       });
     }
 
+    // Always show the untouched renders here. Playback matching and the
+    // estimated input peak in the boost suggestion answer different questions.
+    function showPeaks() {
+      const original=tracks.get('original');
+      const key=selected==='original'?'current':selected, other=tracks.get(key);
+      hide('Peaks',!other || !original);
+      if(!other || !original)return;
+      const row=(id,item,label)=>{
+        const holder=el(id);
+        const value=item.peak ? 20*Math.log10(item.peak) : -120;
+        syncProp($('span',holder),'textContent',label);
+        syncProp($('strong',holder),'textContent',db(item.peak));
+        syncProp($('b',holder).style,'width',clamp((value+60)*100/60,0,100).toFixed(2)+'%');
+        holder.classList.toggle('near',value>=-.5);
+      };
+      row('DryPeak',original,'Original');
+      row('MixPeak',other,soundLabel(key));
+    }
+    function showCues() {
+      const show=analysis?.valid && !tracks.has('reference') && !blind;
+      const quiet=show && analysis.quietAt!=null;
+      const peak=show && analysis.peakCue;
+      hide('CueRow',!quiet && !peak);
+      for(const [id,label,time,visible] of [['QuietSpot','Quiet words',analysis?.quietAt,quiet],['PeakSpot','Peak',analysis?.peakAt,peak]]){
+        hide(id,!visible);
+        if(visible)syncProp(el(id),'textContent',label+' · '+time.toFixed(1)+' s');
+      }
+    }
+    const jumpTo=time=>{
+      if(!Number.isFinite(time) || !take || blind)return;
+      seek(Math.max(begin(), time-.45));
+      el('Play').focus({preventScroll:true});
+    };
+    el('QuietSpot').onclick=()=>jumpTo(analysis?.quietAt);
+    el('PeakSpot').onclick=()=>jumpTo(analysis?.peakAt);
     function display() {
       if(!take || closed)return;
       const track=tracks.get(selected);
@@ -795,6 +933,7 @@ const VoiceLab=(()=>{
         el('Caption').textContent=selected==='reference'?'A  /  Saved sound':'B  /  Current mix';
         quickStatus();return;
       }
+      showPeaks();showCues();
       const visibleList=names.filter(id=>tracks.has(id));
       for (const id of names) {
         const btn=trackBtn(id), item=tracks.get(id);
@@ -813,9 +952,13 @@ const VoiceLab=(()=>{
       el('MixExport').title='Export '+soundLabel(selected)+' as a full 24-bit WAV at the rendered level';
       hide('Normal',!!blind);hide('Hidden',!blind);
       hide('Results',!!blind);hide('BlindHelp',!blind);
-      el('Blind').disabled=visibleList.length<2 || !!jobs.size;
+      // An encoder may have returned its samples a few milliseconds before the
+      // worker finishes the matching trim. Blind trials need the complete set.
+      el('Blind').disabled=visibleList.length<2 || !!jobs.size || visibleList.some(id=>!tracks.get(id).metric);
       el('Blind').textContent=blind?'Exit blind test':el('BlindSetup').hidden?'Blind test':'Cancel';
       if(blind) {
+        // The same notice for A and B preserves the blind comparison.
+        hide('BlindPeak',!blind.some(id=>tracks.get(id)?.peak>=1));
         for(const b of $$('[data-blind]',modal)) b.setAttribute('aria-pressed',String(blind[+b.dataset.blind]===selected));
       }
       if(!el('BlindSetup').hidden) {
@@ -864,15 +1007,12 @@ const VoiceLab=(()=>{
       el('RevealText').textContent=blind.map((id,i)=>(i?'B':'A')+' — '+soundLabel(id)+' · '+tracks.get(id).name).join('     ');
       blind=null;display();el('Blind').focus({preventScroll:true});
     };
-    async function rematch() {
-      if(closed || !take)return;
-      const seq=++matchId, set=[...tracks.values()];
-      try {
-        const gains=await rpc('match',{versions:set.map(t=>t.data),room});
-        if(seq!==matchId || closed)return;
-        set.forEach((t,i)=>{t.gain=Math.min(t.safeGain*4,Math.max(.0001,gains[i]||t.safeGain),t.limit);});
-        updateGain();display();
-      }catch(e){if(!closed && seq===matchId) say(e.message);}
+    function rematch() {
+      if(closed || !take || quick)return;
+      const set=[...tracks.values()].filter(t=>t.metric);
+      const gains=VoiceAnalysis.playbackGains(set.map(t=>t.metric));
+      set.forEach((t,i)=>{t.gain=Math.min(t.safeGain*4,Math.max(.0001,gains[i]||t.safeGain),t.limit);});
+      updateGain();display();
     }
     function putTrack(id,data,name,warnings=[]) {
       if(!(data instanceof Float32Array) || data.length!==take.length) throw Error('Incomplete comparison track.');
@@ -881,8 +1021,13 @@ const VoiceLab=(()=>{
       if(!Number.isFinite(peak)||peak>32)throw Error('This track has invalid levels. Check the input gain.');
       const limit=peak?Math.min(4,.89125/peak):1;
       const safeGain=Math.min(1,limit);
-      tracks.set(id,{name,data,warnings,limit,safeGain,gain:safeGain});
-      errors.delete(id);if(!quick)rematch();
+      const track={name,data,warnings,limit,safeGain,gain:safeGain,peak};
+      tracks.set(id,track);
+      errors.delete(id);
+      if(!quick)rpc('track',{samples:data,first:id==='original'}).then(metric=>{
+        if(closed || tracks.get(id)!==track)return;
+        track.metric=metric;rematch();
+      }).catch(e=>{if(!closed && tracks.get(id)===track)say(e.message);});
     }
     const b64=obj=>btoa(Array.from(new TextEncoder().encode(JSON.stringify(obj)),c=>String.fromCharCode(c)).join(''));
     function backoff(delay,signal) {
@@ -929,12 +1074,20 @@ const VoiceLab=(()=>{
         task().then(resolve,reject).finally(()=>{busy--;pump();});
       }
     }
-    function schedule(task,signal){
-      return new Promise((resolve,reject)=>{pending.push({task,resolve,reject,signal});pump();});
+    function schedule(task,signal,item){
+      return new Promise((resolve,reject)=>{pending.push({task,resolve,reject,signal,item});pump();});
     }
     function forget(id){
       if(selected===id)pick('original');
-      jobs.delete(id);errors.delete(id);tracks.delete(id);
+      // A rapid preset selection can supersede work still waiting for a slot.
+      // Keep running renders bounded by pump(), and never start a stale one.
+      const item=jobs.get(id);
+      if(item){
+        const i=pending.findIndex(job=>job.item===item);
+        if(i>=0)pending.splice(i,1)[0].reject(Error('Superseded.'));
+      }
+      jobs.delete(id);errors.delete(id);
+      if(tracks.delete(id))rematch();
     }
     async function build(id,profile,name,listen=false) {
       if(!take || closed)return;
@@ -943,7 +1096,7 @@ const VoiceLab=(()=>{
       jobs.set(id,item);display();
       try{
         const result=id==='opus' ? {data:await rpc('opus',{samples:tracks.get('current').data})} :
-          await schedule(()=>render(profile,signal,id),signal);
+          await schedule(()=>render(profile,signal,id),signal,item);
         if(closed || jobs.get(id)!==item)return;
         putTrack(id,result.data,name,result.warnings);
         if(id==='current'){
@@ -971,9 +1124,20 @@ const VoiceLab=(()=>{
       }
     };
     function warn(){
-      const warnings=[...new Set([...(analysis?.warnings||[]),...quality])];
-      el('Warnings').replaceChildren();
-      for(const text of warnings){const p=document.createElement('p');p.className='vl-warn';p.textContent=text;el('Warnings').append(p);}
+      const box=el('Warnings');
+      const warnings=[...new Set([...(analysis?.warnings||[]),...quality])].filter(w=>w!==analysis?.guidance);
+      const expanded=$('details',box)?.open;
+      box.replaceChildren();
+      const tips=warnings.filter(w=>!quality.includes(w));
+      for(const text of new Set(quality)){
+        const p=document.createElement('p');p.className='vl-warn';p.textContent=text;box.append(p);
+      }
+      if(tips.length){
+        const details=document.createElement('details'), toggle=document.createElement('summary');
+        toggle.textContent='Listening tips ('+tips.length+')';details.append(toggle);details.open=!!expanded;
+        for(const text of tips){const p=document.createElement('p');p.textContent=text;details.append(p);}
+        box.append(details);
+      }
     }
     function suggestions() {
       const s=clone(settings);
@@ -981,10 +1145,14 @@ const VoiceLab=(()=>{
         const rec=analysis.recommendations[+check.dataset.choice];
         setPath(s,rec.path,rec.value);
       }
-      if(s.gate.thresh!==settings.gate.thresh && !settings.gate.on) s.gate.on=true;
-      if(s.denoise.on && !settings.denoise.on) s.denoise.strength='light';
+      if(s.denoise.on && !settings.denoise.on && s.denoise.model!=='df3') s.denoise.strength='light';
       const useGate=analysis.recommendations.some((rec,i)=>rec.path==='gate.thresh' && $('[data-choice="'+i+'"]',modal)?.checked);
-      if(useGate && Number.isFinite(analysis.gain)) s.gate.thresh=clamp(Math.round(s.gate.thresh+s.gain-analysis.gain),-80,-10);
+      if(useGate){
+        const threshold=Math.round(analysis.gate+s.gain-analysis.gain);
+        if(threshold>=-80 && threshold<=-10){
+          s.gate.on=true;s.gate.thresh=threshold;
+        }else s.gate.thresh=settings.gate.thresh;
+      }
       return s;
     }
     function optionsChanged() {
@@ -994,20 +1162,28 @@ const VoiceLab=(()=>{
       el('Preview').disabled ||= detached && !state.live?.active;
       for(const [i,rec] of analysis.recommendations.entries()) {
         const check=$('[data-choice="'+i+'"]',modal);
-        const val=check.checked?getPath(next,rec.path):rec.value;
-        $('[data-value="'+i+'"]',modal).textContent=describe(getPath(settings,rec.path))+' → '+describe(val);
+        const gate=rec.path==='gate.thresh';
+        const val=gate?Math.round(rec.value+next.gain-analysis.gain):rec.value;
+        const unavailable=gate && (val < -80 || val > -10);
+        if(unavailable)check.checked=false;
+        check.disabled=unavailable;
+        $('[data-value="'+i+'"]',modal).textContent=unavailable ? 'Select the suggested input gain first' :
+          describe(getPath(settings,rec.path))+' → '+describe(val);
       }
       display();
     }
     function calibration(a) {
       analysis=a;
       el('Stats').innerHTML=a.valid?[
-        ['Room',fmt(a.noise)+' dBFS'],['Speech',fmt(a.speech)+' dBFS'],['Peak',fmt(a.peak)+' dBFS'],['Voice above room',fmt(a.snr)+' dB']
+        ['Raw speech',fmt(a.speech)+' dBFS'],['Room',fmt(a.noise)+' dBFS'],['Voice above room',fmt(a.snr)+' dB'],
+        ['Voice detected',fmt(a.voicedSeconds)+' s']
       ].map(([k,v])=>`<span>${k}</span><b>${v}</b>`).join(''):'';
-      el('Advice').textContent=!a.valid?a.reason:!settings.enabled?'Turn on All effects in the mixer to calibrate.':
-        a.recommendations.length?'Check the changes you want. Listen before sending anything to the live mic.':'No change suggested for this take.';
-      warn();
-      if(!a.valid || !a.recommendations.length || !settings.enabled)return;
+      el('Advice').classList.toggle('vl-warn',!a.trusted);
+      el('Advice').textContent=!a.valid?a.reason:!a.trusted?a.guidance:!settings.enabled?'Turn on All effects in the mixer to calibrate.':
+        a.optionalTrim?'Your loudest peak limits the suggested input gain. Compare the processed sound before trimming.':
+        a.recommendations.length?'Choose what to compare. Your live microphone stays unchanged.':'No change suggested for this take.';
+      warn();showCues();
+      if(!a.trusted || !a.recommendations.length || !settings.enabled)return;
       el('Options').innerHTML=a.recommendations.map((r,i)=>`<label><input type="checkbox" data-choice="${i}" ${r.selected?'checked':''}><span><strong>${esc(r.title)}</strong><b data-value="${i}"></b><small>${esc(r.reason)}</small></span></label>`).join('');
       if(detached && !state.live?.active){
         hide('Preview');
@@ -1019,7 +1195,7 @@ const VoiceLab=(()=>{
     function audition(){build('tuned',suggestions(),'Checked changes',true);}
     el('Audition').onclick=audition;
     el('Preview').onclick=async()=>{
-      if(saving || !analysis?.valid || closed)return;
+      if(saving || !analysis?.trusted || closed)return;
       const proposed=suggestions();
       saving=true;el('Preview').disabled=true;
       try {
@@ -1027,7 +1203,8 @@ const VoiceLab=(()=>{
         if(closed)return;
         if((!latest.apo.micConnected && !latest.live?.active) || latest.deviceId!==device || latest.voiceMeasuring || latest.bypass || latest.monitor.on)
           throw Error('Check your selected mic. End A/B and monitoring before previewing live.');
-        if(toneKey(cur)!==toneKey(settings)||toneKey(latest.current)!==toneKey(settings)||!latest.current.enabled)
+        if(toneKey(cur)!==toneKey(settings)||toneKey(latest.current)!==toneKey(settings)||!latest.current.enabled ||
+            latest.current.route!==settings.route || latest.current.mute!==cur.mute || soundKey(suggestions())!==soundKey(proposed))
           throw Error('Your active sound changed during this comparison. Reopen Voice Lab to use the new settings.');
         const before=clone(cur);
         await close();
@@ -1037,7 +1214,7 @@ const VoiceLab=(()=>{
       finally {saving=false;el('Preview').disabled=false;}
     };
     el('Save').onclick=async()=>{
-      if(saving||!analysis?.valid||closed)return;
+      if(saving||!analysis?.trusted||closed)return;
       const name=el('Name').value.trim();
       if(!name){el('Name').focus();return;}
       if(Studio.voicePresets(state.presets).some(p=>p.name===name)){alert('That name is in use. Pick another name.');return;}
@@ -1099,7 +1276,8 @@ const VoiceLab=(()=>{
       custom();display();el('Play').focus({preventScroll:true});
     }
     function reset() {
-      ++version;++matchId;controller.abort();controller=new AbortController();
+      retainAudio('lab',false);
+      ++version;controller.abort();controller=new AbortController();
       pause();stopWorker();jobs.clear();errors.clear();tracks.clear();
       review=null;excerpt=null;hide('Review');el('Section').replaceChildren();el('Difference').textContent='';
       el('Home').title='Return to the start of speech';
@@ -1108,7 +1286,8 @@ const VoiceLab=(()=>{
       el('Prompt').textContent='20-second microphone check';el('Guide').textContent=waitText;
       el('Caption').textContent='One take, multiple sounds';
       for(const id of ['Options','Warnings','Stats','Advice','RevealText'])el(id).replaceChildren();
-      for(const id of ['Recording','Transport','Compare','Results','Actions','Reset','Export','MixExport','BlindSetup','Hidden','BlindHelp'])hide(id);
+      for(const id of ['Recording','Transport','Compare','Results','Actions','Reset','Export','MixExport','BlindSetup','Hidden','BlindHelp','CueRow','Peaks'])hide(id);
+      el('Advice').classList.remove('vl-warn');
       for(const id of ['Start','Prepare','Prep','Chapters','Normal'])hide(id,false);
       say('New takes stay in memory until you close Voice Lab or save a WAV.');
       alert('');clock(0);draw();ready();
@@ -1137,7 +1316,7 @@ const VoiceLab=(()=>{
     }
     async function close(){
       if(closed)return;
-      closed=true;version++;matchId++;pause();controller.abort();stopWorker();resize.disconnect();
+      closed=true;version++;pause();controller.abort();stopWorker();resize.disconnect();
       navigator.mediaDevices?.removeEventListener?.('devicechange',deviceChange);
       document.removeEventListener('visibilitychange',hidden);window.removeEventListener('pagehide',pagehide);
       if(capture){
@@ -1148,6 +1327,7 @@ const VoiceLab=(()=>{
       for(const item of nodes){item.node.onended=null;item.node.disconnect();item.gain.disconnect();}
       nodes.clear();context?.close().catch(()=>{});context=null;
       jobs.clear();tracks.clear();take=null;active=null;
+      retainAudio('lab',false);
       document.removeEventListener('keydown',key,true);
       modal.remove();$('.app').inert=actionBusy;prior?.focus({preventScroll:true});
       ping();

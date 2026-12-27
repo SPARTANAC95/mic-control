@@ -7,5 +7,6 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>MicTray</AssemblyName>
     <RootNamespace>MicTray</RootNamespace>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
 </Project>

@@ -85,6 +85,21 @@ button:focus-visible, [tabindex="0"]:focus-visible, input:focus-visible { outlin
 #deviceQuick svg { flex:none }
 #saveState { white-space:nowrap }
 #latChip { background:var(--card); border-color:var(--line); color:var(--muted) }
+#latChip:is(:hover,:focus-visible) { background:var(--well); color:var(--accent) }
+dialog.modal.delaySheet { width:min(422px,94vw) }
+#delayRows { overflow:auto; margin-top:6px; padding-inline:2px; font-variant-numeric:tabular-nums }
+#delayRows h3 { display:flex; justify-content:space-between; margin:17px 0 8px; color:var(--text); font:500 15px var(--title) }
+#delayRows h3 span { color:var(--accent) }
+button.delayRow { width:100%; display:flex; position:relative; justify-content:space-between; gap:12px;
+  background:var(--well); color:var(--text); border-radius:7px; margin:6px 0; padding:9px 11px 12px; overflow:hidden;
+  text-align:left; line-height:1.4 }
+button.delayRow:is(:hover,:focus-visible) { color:var(--accent); background:var(--line) }
+button.delayRow span:first-child { min-width:0; overflow-wrap:anywhere }
+button.delayRow span:nth-child(2) { text-align:right; white-space:nowrap }
+button.delayRow b { font-weight:500 }
+button.delayRow small { display:block; color:var(--muted); font-size:12px }
+button.delayRow i { position:absolute; bottom:0; left:0; height:2px; background:var(--accent) }
+#delayRows .delayNote { margin:15px 0 0; font-size:12px }
 .head .icon-btn { color:var(--muted); background:var(--card) }
 .head .btn { font-size:12.5px }
 .scroll { padding:4px 24px 24px }
@@ -143,12 +158,76 @@ body.guitar-inactive :is(#gBuiltins,#gCustom) .pitem[aria-pressed=true]::before 
 .eq-foot { margin-top:12px; gap:12px; justify-content:space-between; color:var(--dim); font-size:11.5px }
 #expandEq { flex:none }
 #expandEq[aria-pressed=true] { color:var(--accent) }
-.dial svg .track,.dial svg .arc { stroke-width:7 }
-.dial svg circle[fill=none] { stroke:#1c212d; stroke-width:2 }
-.dial .val { font-size:22px; font-weight:500; letter-spacing:-.65px }
-#boostDial { padding:3px 0 6px; flex:1; align-content:center; gap:0 }
-#boostDial .dial { width:clamp(158px,20vh,218px); height:auto; aspect-ratio:1 }
+.dial { container-type:inline-size; --needle:var(--accent); color:var(--needle) }
+.dial.cut { --needle:var(--blue) }
+.dial svg { display:block }
+.dial svg .track { stroke:var(--track); stroke-width:6 }
+.dial svg .arc { stroke:currentColor; stroke-width:6 }
+.dial .scale-numbers { fill:var(--muted); font:530 14px/1 var(--font); font-variant-numeric:tabular-nums }
+.dial .hub,.dial .knob,.dial .saved-mark { transform-origin:110px 110px }
+.dial .hub { transition:transform .1s ease-out }
+.dial.dragging .hub { transform:translateY(1.5px) scale(.982) }
+.dial:not(:focus):not(.dragging) .knob { transition:transform .13s ease-out }
+.dial:not(:focus):not(.dragging) .arc { transition:stroke-dasharray .13s ease-out,stroke-dashoffset .13s ease-out }
+.dial .val {
+  color:var(--text); font:560 clamp(15px,15.3cqw,30px)/1 var(--font);
+  letter-spacing:-.05em; gap:5px; font-variant-numeric:tabular-nums;
+  text-shadow:0 1px 2px #0007;
+}
+.dial .val.long-value { font-size:clamp(14px,13.5cqw,29px) }
+.dial .val small { font:510 clamp(10px,7.4cqw,14px)/1 var(--font); color:var(--muted); letter-spacing:.02em }
+.dial.dragging .val { cursor:ns-resize }
+.dial .val:hover,.dial.dragging .val { color:var(--needle) }
+.dial.fine-step .val small::after { content:" · fine" }
+.dial-ends {
+  position:relative; align-items:center; line-height:14px; color:var(--muted);
+  font-variant-numeric:tabular-nums; pointer-events:none; font-weight:500;
+}
+.dial-saved {
+  position:absolute; left:50%; transform:translate(-50%,2px); height:24px;
+  display:flex; gap:4px; align-items:center; justify-content:center;
+  background:color-mix(in srgb,var(--yellow) 7%,var(--card)); color:var(--yellow);
+  border:1px solid color-mix(in srgb,var(--yellow) 25%,transparent); border-radius:7px;
+  padding:0 7px; font:530 11px/1 var(--font); font-variant-numeric:tabular-nums;
+  pointer-events:auto; cursor:pointer;
+}
+.dial-saved svg { width:13px; height:13px }
+.dial-saved:hover:enabled { background:color-mix(in srgb,var(--yellow) 16%,var(--card)) }
+.dial-saved:disabled { opacity:.6; cursor:default }
+.dial-saved[hidden] { display:none }
+.dial-tip { display:none; position:absolute; left:50%; transform:translateX(-50%); white-space:nowrap }
+@media(hover:hover) {
+  .dial:is(:hover,:focus-visible) + .dial-ends .dial-saved[hidden] + .dial-tip { display:block }
+  .dial-tip::before { content:"Shift · fine" }
+  .dial:not(.fine-step):has(.val:hover) + .dial-ends .dial-tip::before { content:"Type gain" }
+  .dial.fine-step + .dial-ends .dial-tip::before { content:"0.1 dB" }
+}
+#boostDial { padding:3px 0 6px; flex:1; min-width:0; grid-template-columns:minmax(0,max-content); align-content:center; gap:0 }
+#boostDial .dial { width:clamp(158px,20vh,218px); max-width:100%; height:auto; aspect-ratio:1 }
 #boostDial .dial-ends { width:100%; margin-top:-20px; font-size:11px }
+/* Put the focus indicator on the rim, clear of the scale labels. */
+.dial[tabindex]:focus-visible { outline:none }
+.dial:focus-visible .hub>circle:first-child { stroke:var(--needle); stroke-width:4 }
+@container (width < 145px) {
+  .dial .val { gap:3px }
+  .dial .scale-numbers { font-size:17px }
+  .dial .subticks { stroke-width:1.6 }
+}
+@media(min-width:880px) and (max-height:730px) {
+  .dial-saved { font-size:10.5px; padding:0 4px; gap:2px; height:21px }
+  .dial-saved svg { width:11px; height:11px }
+}
+@media(forced-colors:active) {
+  .dial .hub circle { fill:Canvas; stroke:CanvasText }
+  .dial :is(.grip,.polish,.dial-shadow) { display:none }
+  .dial .scale-numbers { fill:CanvasText }
+  .dial svg g[fill=none] path:not(.arc) { stroke:GrayText }
+  .dial svg .arc,.dial:focus-visible .hub>circle:first-child { stroke:Highlight }
+  .dial .knob rect:first-of-type { fill:CanvasText }
+  .dial .knob rect:last-child { fill:Highlight }
+  .dial .saved-mark { fill:Highlight; stroke:CanvasText }
+  .dial-saved { border:1px solid ButtonText }
+}
 #inputMeter { margin:8px 0 12px }
 #clearPeak { width:100%; justify-content:space-between; font-size:11.5px; margin-bottom:8px; text-align:left }
 #peakDb { color:var(--green); font-weight:500; white-space:nowrap }
@@ -272,8 +351,7 @@ body.guitar-inactive :is(#gBuiltins,#gCustom) .pitem[aria-pressed=true]::before 
 @media(max-width:520px) {
   .head {grid-template-columns:minmax(0,1fr) auto auto auto}
   #saveState {font-size:0}
-  #saveState::after {content:"Saved";font-size:11px}
-  #saveState.dirty::after {content:"Preview";font-size:11px}
+  #saveState::after {content:attr(data-short);font-size:11px}
   .head h1 {white-space:nowrap}
 }
 @media(max-width:345px) {
@@ -281,6 +359,57 @@ body.guitar-inactive :is(#gBuiltins,#gCustom) .pitem[aria-pressed=true]::before 
   .head .icon-btn {width:28px}
 }
 #eqPanel .btn.ghost:hover { background:none; color:var(--text) }
+/* Typed control values and review share the same non-destructive editor. */
+.exactValue,.dial .val span { text-decoration:underline dotted color-mix(in srgb,currentColor 45%,transparent); text-underline-offset:3px }
+.exactValue,.dial .val { cursor:text }
+.exactValue:hover,.dial .val:hover span { text-decoration-style:solid; text-decoration-color:currentColor }
+.dial .val span { text-decoration-thickness:1px }
+.dial .val { inset:calc(50% + 1px) auto auto 50%; transform:translate(-50%,-50%); width:max-content; max-width:80%; min-height:29px; pointer-events:auto }
+dialog.modal.studioSheet {
+  width:min(380px,94vw); max-width:none; max-height:90dvh; display:flex; flex-direction:column; align-items:stretch;
+  box-sizing:border-box; padding:22px; margin:auto; color:var(--text); background:var(--card);
+  border:1px solid var(--line-2); border-radius:15px; box-shadow:0 24px 72px #0009; backdrop-filter:none;
+  font:13px/1.5 var(--font); animation:none;
+}
+dialog.studioSheet::backdrop { background:#030708aa }
+dialog.studioSheet h2 { margin:0; font:500 19px var(--title); letter-spacing:-.5px }
+dialog.studioSheet p { color:var(--dim); margin:6px 0 16px }
+dialog.studioSheet .sheetActions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px }
+dialog.studioSheet .sheetActions .btn { min-width:82px; padding-inline:13px; height:36px }
+dialog.studioSheet.inputSheet { overflow-wrap:anywhere; overflow:auto }
+dialog.studioSheet.inputSheet strong { color:var(--text) }
+dialog.studioSheet.inputSheet .sheetActions { flex-wrap:wrap; margin-top:8px }
+.exactField,.exactField label,.valueOptions { display:flex; align-items:center; gap:8px }
+.exactField label { min-width:0; flex:1; border:1px solid var(--line-2); padding:0 12px; background:var(--well); border-radius:9px; color:var(--muted); font-size:15px }
+.exactField label:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px #71e4ba21 }
+.exactField label:has([aria-invalid=true]) { border-color:var(--red); box-shadow:none }
+#exactInput { border:none; height:51px; width:100%; outline:none; padding:0; background:none; color:var(--text); text-align:center; font:500 23px var(--title); font-variant-numeric:tabular-nums }
+.exactField button,.valueOptions button { border:0; background:var(--card-2); color:var(--text-2); border-radius:8px }
+.exactField button { width:42px; height:46px; font-size:22px }
+.exactField button:hover,.valueOptions button:hover { background:var(--line-2); color:var(--text) }
+.valueOptions { margin-top:10px; flex-wrap:wrap; justify-content:center }
+.valueOptions button { min-height:30px; padding:4px 9px; font-size:12px }
+#valueError { color:var(--red); margin:10px 0 0 }
+dialog.modal.reviewSheet { width:min(640px,94vw) }
+.reviewList { max-height:52dvh; overflow:auto }
+.reviewSheet table { border-spacing:0; width:100%; text-align:left; table-layout:fixed; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.reviewSheet td,.reviewSheet th { text-align:left; border-bottom:1px solid var(--line); padding:9px 7px; font-weight:460 }
+.reviewSheet th:first-child { width:35% }
+.reviewSheet th:last-child { width:86px }
+.reviewSheet thead th { color:var(--dim); font-size:12px; background:var(--rail); position:sticky; top:0 }
+.reviewSheet td { color:var(--muted) }
+.reviewSheet td:nth-child(3) { color:var(--accent) }
+.reviewSheet td .btn { height:30px; font-size:12px; padding:0 10px }
+@media(max-width:515px) {
+  dialog.modal.studioSheet { padding:15px }
+  .reviewSheet thead { display:none }
+  .reviewSheet tr { display:grid; grid-template-columns:1fr 1fr auto; padding:7px 0; border-bottom:1px solid var(--line); gap:3px 8px; align-items:center }
+  .reviewSheet th:first-child { grid-column:1/3; width:auto }
+  .reviewSheet td,.reviewSheet th { border:0; padding:0; font-size:12px }
+  .reviewSheet td:last-child { grid-column:3; grid-row:1/3 }
+  .reviewSheet td:nth-child(2)::before { content:"Saved "; color:var(--dim) }
+  dialog.studioSheet .sheetActions .btn { min-width:0; padding-inline:9px; font-size:12px }
+}
 body.fine #eqFine { grid-template-columns:1fr; gap:0 }
 #eqFine [data-band] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 26px; padding:14px 4px 4px; border-top:1px solid var(--line) }
 #eqFine .sec { color:var(--band); font-size:11px; grid-column:1/-1; margin:0 }
@@ -364,3 +493,47 @@ body.fine #eqFine { grid-template-columns:1fr; gap:0 }
 .vh-data th { text-align:left; color:var(--dim); font-weight:500 }
 .vh-data th,.vh-data td { padding:6px 10px 6px 0; border-bottom:1px solid var(--line) }
 .vh-foot { font-size:12px; margin:14px 0 }
+
+/* Local command finder. Keep selection and its action visible at laptop height. */
+.modal.action-finder { padding-top:clamp(12px,10dvh,120px); background:#04080c9c; backdrop-filter:none; animation:none }
+.modal.action-finder .modal-panel { width:min(592px,94vw); max-height:80dvh; border:1px solid var(--line-2);
+  border-radius:16px; background:var(--card); box-shadow:0 26px 72px #000a; overflow:hidden; animation:none }
+.action-finder .search-row { gap:12px; color:var(--accent); padding:15px 17px; border-color:var(--line) }
+.action-finder .search-row input { font:400 16px/1.5 var(--font); letter-spacing:-.25px; caret-color:var(--accent); padding:2px 0 }
+.action-finder .search-row input:focus { outline:none; box-shadow:none }
+.action-finder .search-row input::placeholder { color:var(--dim) }
+.action-finder .search-row button { font:500 11px var(--font); color:var(--muted); border:1px solid var(--line-2);
+  background:var(--card-2); border-radius:6px; padding:5px 7px }
+.action-finder .search-row button:hover { color:var(--text); border-color:var(--muted) }
+.action-finder #results { padding:7px; max-height:min(54dvh,454px); overscroll-behavior:contain; scroll-padding-block:7px }
+.action-finder #results .empty { text-align:center; margin:0; line-height:1.5; padding:25px 12px 27px }
+.action-finder #results .command { min-height:44px; padding:8px 12px; font-size:13px; line-height:1.4; gap:10px;
+  border-radius:8px; font-weight:500; color:var(--text-2); justify-content:flex-start }
+.action-finder #results .command[aria-selected=true] { color:var(--text); background:var(--selected);
+  box-shadow:inset 3px 0 var(--accent) }
+.action-finder #results .command small { font-size:12px; font-weight:430; color:var(--dim); text-align:right; max-width:40% }
+.action-finder #results .command[aria-selected=true] small { color:var(--accent) }
+.action-finder #results .command em { color:var(--muted); font-size:10.5px; font-style:normal; white-space:nowrap;
+  background:var(--well); padding:2px 6px; border-radius:5px }
+.action-finder #results .command kbd { margin:0; font-size:11px; white-space:nowrap }
+.action-finder .deskCommandFoot { color:var(--muted); background:var(--rail); border-color:var(--line);
+  padding:10px 17px; gap:5px; font-size:12px }
+.action-finder .deskCommandFoot [role=status] { display:inline; font-variant-numeric:tabular-nums; color:var(--dim) }
+.action-finder.noResults .deskCommandFoot [role=status] ~ * { display:none }
+.action-finder .deskCommandFoot kbd { margin:0; min-width:20px; text-align:center; color:var(--text-2) }
+@media (max-width:480px) {
+  .action-finder .search-row { padding:11px; gap:8px }
+  .action-finder .search-row input { font-size:13px }
+  .action-finder #results .command { gap:8px; padding-inline:10px; font-size:12.5px }
+  .action-finder #results .command small { max-width:33%; font-size:11px }
+  .action-finder #results .command kbd { display:none }
+  .action-finder #results .command em { font-size:10px; padding-inline:4px }
+  .action-finder .deskCommandFoot { font-size:11px; padding-inline:12px }
+}
+@media (max-width:360px) {
+  .action-finder .deskCommandFoot [role=status]+span { display:none }
+}
+@media (forced-colors:active) {
+  .action-finder #results .command[aria-selected=true] { outline:2px solid Highlight; outline-offset:-3px }
+  .action-finder .search-row:focus-within { outline:1px solid Highlight; outline-offset:-3px }
+}

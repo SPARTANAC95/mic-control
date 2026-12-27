@@ -7,9 +7,9 @@ namespace MicMonitor;
 
 sealed partial class Monitor
 {
-    static Monitor Synthetic(int sampleRate, int channels, int packet)
+    static Monitor Synthetic(int sampleRate, int channels, int packet, int renderPeriod = 0)
     {
-        var m = new Monitor(null, null, false, 1) { rate = sampleRate, outCh = channels, capPacket = packet };
+        var m = new Monitor(null, null, false, 1) { rate = sampleRate, outCh = channels, capPacket = packet, renPeriod = renderPeriod };
         m.InitializeBuffer();
         return m;
     }
@@ -106,6 +106,334 @@ sealed partial class Monitor
     }
 
 #if !ORIGINAL_MONITOR
+    static void CheckRenderPause()
+    {
+        foreach (int hz in new[] { 44100, 48000, 96000, 192000 })
+        foreach (int capture in new[] { hz / 500, hz / 100 })
+        foreach (int render in new[] { hz / 500, hz / 100 })
+        {
+            var m = Synthetic(hz, 2, capture, render);
+            var dst = new float[2 * render];
+            m.gain = m.gainGoal = 1;
+            int keep = render + m.phaseSlack + m.margin;
+            var stale = new float[2 * (hz * 80 / 1000 + render)];
+            var fresh = new float[2 * keep];
+            Array.Fill(stale, .375f);
+            Array.Fill(fresh, -.25f);
+            m.Push(stale, keep);
+            m.PrepareOutput(dst, m.Pull(dst, render, 0), render, 1);
+            Require(m.playing && dst[^1] == .375f, "missing initial stream");
+            m.Push(stale, hz * 80 / 1000 - (keep - render));
+            m.Push(fresh, keep);
+            Require(m.resyncs == 0, "render pause test crossed the hard limit");
+            int got = m.Pull(dst, render, 0);
+            Require(got == render && m.resyncs == 1 && m.restartGain &&
+                m.writePos - m.readPos == keep - render, "carried extra latency after a render pause");
+            foreach (float sample in dst) Require(sample == -.25f, "replayed stale audio on resume");
+            m.PrepareOutput(dst, got, render, 1);
+            Require(dst[0] > .36f && dst[0] < .375f, "hard cut on resume");
+            int arrived = 0;
+            for (int i = 0; i < hz / 4; i += render)
+            {
+                arrived += render;
+                while (arrived >= capture) { m.Push(fresh, capture); arrived -= capture; }
+                int n = m.Pull(dst, render, 0);
+                m.PrepareOutput(dst, n, render, 1);
+                Require(n == render, "insufficient cushion for mixed periods");
+            }
+            Require(dst[^1] == -.25f && m.underruns == 0 && m.resyncs == 1,
+                "unsteady recovery or interrupted envelope");
+            using var doc = System.Text.Json.JsonDocument.Parse(m.Status(0, 0));
+            Require(doc.RootElement.GetProperty("pressure").GetString() == "recovering",
+                "render pause not reported");
+            var normal = Synthetic(hz, 2, capture, render);
+            normal.Push(stale, keep + hz / 100);
+            Require(normal.Pull(dst, render, 0) == render && normal.resyncs == 0 && normal.trimmed == 0,
+                "discarded a short burst of valid mic packets");
+        }
+        Console.WriteLine("PASS: 80 ms output pauses, immediate bounded recovery and mixed periods at 44.1-192 kHz");
+    }
+
+    static void CheckMixedCadence()
+    {
+        // Unrelated packet sizes do not nest evenly. Until their boundaries
+        // coincide, every start phase must still feed a complete output block.
+        foreach (var (hz, capture, render) in new[] { (44100, 441, 128), (48000, 240, 256),
+                 (48000, 480, 128), (48000, 160, 96), (96000, 128, 96), (192000, 960, 256) })
+        for (int phase = 0; phase < 4; phase++)
+        {
+            var m = Synthetic(hz, 2, capture, render);
+            m.priming = capture <= m.margin;
+            var src = new float[2 * capture];
+            var dst = new float[2 * render];
+            Array.Fill(src, .125f);
+            int nextPacket = 0;
+            bool paused = false;
+            for (int time = phase * capture / 4; time < 2 * hz; time += render)
+            {
+                if (!paused && time >= hz) { time += hz * 80 / 1000; paused = true; }
+                while (nextPacket <= time) { m.Push(src, capture); nextPacket += capture; }
+                int got = m.Pull(dst, render, 0);
+                if (time > hz / 20)
+                    Require(got == render && m.writePos - m.readPos < hz / 40, "lag or missing packet");
+            }
+            Require(m.underruns == 0 && m.resyncs == 1, "mixed cadence caused a false dropout");
+        }
+        Console.WriteLine("PASS: independent input/output periods at four phase offsets, startup and midstream pause");
+    }
+
+    static unsafe void CheckPcm()
+    {
+        // Every possible PCM16 level is exactly representable in all three
+        // supported output widths. A loopback through unity must be lossless.
+        int word = 0;
+        IntPtr ptr = (IntPtr)(&word);
+        foreach (int bits in new[] { 16, 24, 32 })
+        {
+            for (int code = short.MinValue; code <= short.MaxValue; code++)
+            {
+                float sample = code / 32768f;
+                Audio.Write(ptr, 0, sample, false, bits);
+                Require(Audio.Read(ptr, 0, false, bits) == sample, "PCM round-trip changed a sample");
+            }
+            Audio.Write(ptr, 0, 2f, false, bits);
+            Require(Audio.Read(ptr, 0, false, bits) > .9999f, "PCM positive saturation wrapped");
+            Audio.Write(ptr, 0, float.NaN, false, bits);
+            Require(Audio.Read(ptr, 0, false, bits) == 0, "non-finite PCM write");
+        }
+        Audio.Write(ptr, 0, -.75f / 32768, false, 16);
+        Require(Audio.Read(ptr, 0, false, 16) == -1f / 32768, "biased PCM rounding");
+        var descriptor = new WaveFormatExtensible {
+            wFormatTag = 0xFFFE, cbSize = 22, wBitsPerSample = 32, wValidBitsPerSample = 24
+        };
+        var format = new WaveFormatEx { wFormatTag = 0xFFFE, cbSize = 22, wBitsPerSample = 32 };
+        int width = Audio.PcmWidth((IntPtr)(&descriptor), format);
+        Require(width == 24, "lost exclusive PCM width");
+        var samples = new[] { -1f, 1f, 1f / 8388608, -.5f, .1f, -.1f };
+        var output = new int[samples.Length];
+        fixed (int* p = output) Audio.WritePrepared((IntPtr)p, samples, samples.Length, false, 32, width);
+        Require(output[0] == int.MinValue && output[1] == 0x7fffff00 && output[2] == 256 &&
+            output[3] == -1073741824 && output[4] == -output[5], "misaligned or asymmetric PCM rails");
+        foreach (int value in output) Require((value & 255) == 0, "nonzero PCM padding");
+        Console.WriteLine("PASS: all 65536 PCM16 levels on 16/24/32-bit output, signed rails and 24-in-32 packing");
+    }
+
+    static void CheckIntermittentClock()
+    {
+        var m = Synthetic(48000, 2, 96);
+        var dst = new float[8 * 96 * 2];
+        for (int k = 0; k < 8; k++)
+        {
+            ulong pos = k is 2 or 3 or 5 ? 0 : (ulong)(1000000 + k * 96);
+            m.QueueCapture(Input(k * 96, 96, 2), 96, 0, pos, (ulong)(20000 * (k + 1)));
+        }
+        Require(m.micGlitches == 0 && m.micMissing == 0 && m.resyncs == 0 && m.trimmed == 0 &&
+            m.Pull(dst, 768, 0) == 768 && dst.AsSpan().SequenceEqual(Input(0, 768, 2)),
+            "intermittent zero positions discarded continuous audio");
+        m.QueueCapture(Input(864, 96, 2), 96, 0, 1000864, 200000);
+        Require(m.micGlitches == 1 && m.micMissing == 96 && m.resyncs == 1, "lost gap detection after recovery");
+        Console.WriteLine("PASS: intermittent missing clock positions preserve audio, real gaps still detected");
+    }
+
+    static void CheckShortPacket()
+    {
+        foreach (int hz in new[] { 44100, 48000, 96000, 192000 })
+        {
+            var m = Synthetic(hz, 2, 96);
+            var dst = new float[192];
+            var src = new float[194];
+            Array.Fill(src, .875f);
+            m.QueueCapture(src, 96, 0, 500, 0);
+            m.Pull(dst, 96, 0);
+            Array.Fill(src, -.25f);
+            m.QueueCapture(src, 96, 1, 596, 0);
+            Require(m.Pull(dst, 96, 0) == 96, "clock restart");
+            m.QueueCapture(src, 95, 0, 692, 0);
+            Require(m.Pull(dst, 96, 0) == 96 && m.stretched == 1 && m.underruns == 0 &&
+                m.silencedFrames == 0 && m.readPos == m.writePos, "single-frame deficit caused a dropout");
+            foreach (float value in dst) Require(value == -.25f, "splice replayed pre-reset audio");
+            m.QueueCapture(src, 97, 0, 787, 0);
+            Require(m.Pull(dst, 96, 0) == 96 && m.writePos - m.readPos == 1, "lost the returning frame");
+            m.QueueCapture(src, 94, 0, 884, 0);
+            Require(m.Pull(dst, 96, 0) == 95 && m.stretched == 1 && m.underruns == 1 &&
+                m.rebuffering && m.silencedFrames == 1, "repeated shortage was hidden");
+            var shortBlock = Synthetic(hz, 2, 96);
+            shortBlock.Push(src, 96);
+            shortBlock.Pull(dst, 96, 0);
+            shortBlock.Push(src, 94);
+            Require(shortBlock.Pull(dst, 96, 0) == 94 && shortBlock.underruns == 1 && shortBlock.stretched == 0,
+                "multi-frame shortage was hidden");
+        }
+        Console.WriteLine("PASS: isolated one-frame skew, no pre-reset replay, repeated and larger shortages still reported");
+    }
+
+    static unsafe void CheckStartup()
+    {
+        var m = Synthetic(48000, 2, 96);
+        const long start = 10000;
+        Require(m.Progress(start, start + StartupPollMs) == StreamProgress.Starting, "reported before startup");
+        m.renderAt = start + 10;
+        Require(m.Progress(start, start + StartupPollMs) == StreamProgress.Starting, "reported before input");
+        m.captureAt = start + 20;
+        Require(m.Progress(start, start + StartupPollMs) == StreamProgress.Ready, "missing first healthy status");
+        m.captureAt = start + StallMs;
+        Require(m.Progress(start, start + StallMs + 10) == StreamProgress.Stalled, "silent render stall");
+        m.renderAt = start + 2 * StallMs;
+        Require(m.Progress(start, start + 2 * StallMs) == StreamProgress.Stalled, "silent capture stall");
+        Require(Audio.HasPacket(0, 96) && !Audio.HasPacket(1, 0) && !Audio.HasPacket(0, 0), "empty wake treated as failure");
+        bool failed = false;
+        try { Audio.HasPacket(-1, 0); }
+        catch (Exception ex) { failed = ex.Message.Contains("mic buffer"); }
+        Require(failed, "ignored capture failure");
+
+        static bool Rejected(IntPtr pointer)
+        {
+            try { Audio.IsFloat(pointer); return false; }
+            catch (NotSupportedException) { return true; }
+        }
+        var f = new WaveFormatExtensible { wFormatTag = 0xFFFE, cbSize = 22,
+            SubFormat = new Guid("00000003-0000-0010-8000-00aa00389b71") };
+        IntPtr fmt = (IntPtr)(&f);
+        Require(Audio.IsFloat(fmt), "float descriptor");
+        f.SubFormat = new Guid("00000001-0000-0010-8000-00aa00389b71");
+        Require(!Audio.IsFloat(fmt), "PCM descriptor");
+        f.cbSize = 21;
+        Require(Rejected(fmt), "read truncated extension");
+        f.cbSize = 22; f.SubFormat = Guid.Empty;
+        Require(Rejected(fmt), "accepted unknown subformat as PCM");
+        f.wFormatTag = 0x55;
+        Require(Rejected(fmt), "accepted a compressed format as PCM");
+        Console.WriteLine("PASS: startup progress, stalled endpoints, empty wakes, error propagation and format validation");
+    }
+
+    static void CheckGatedSilence()
+    {
+        var m = Synthetic(48000, 2, 96);
+        var input = new float[192]; var output = new float[192];
+        m.QueueCapture(Input(0, 96, 2), 96, 0, 0, 0);
+        m.Pull(output, 96, 0);
+        for (int i = 0; i < 300; i++)
+        {
+            m.QueueCapture(input, 96, 0, (ulong)m.writePos, 0);
+            Require(m.Pull(output, 96, 0) == 96, "gate lost a capture block");
+        }
+        Require(m.DetectorAtRest() && m.suspectedClicks == 0 && m.repeatedPackets == 0, "gate did not settle");
+        m.Status(0, 0);
+        m.QueueCapture(input, 96, 0, (ulong)m.writePos, 0);
+        Require(m.inputPeak == 0 && m.inputSquares == 0 && m.inputFrames == 96, "silent block did not advance meter");
+        input[0] = .7f;
+        m.QueueCapture(input, 96, 0, (ulong)m.writePos, 0);
+        Require(m.suspectedClicks == 1, "lost leading impulse after the gate opened");
+        Array.Fill(input, .00004f);
+        m.QueueCapture(input, 96, 0, (ulong)m.writePos, 0);
+        m.Status(0, 0);
+        m.QueueCapture(input, 96, 0, (ulong)m.writePos, 0);
+        Require(m.inputPeak == .00004f && m.inputSquares > 0, "treated a quiet periodic signal as zero");
+        Console.WriteLine("PASS: digital silence, first impulse after gate and quiet nonzero metering");
+    }
+
+    static unsafe void CheckTransfer()
+    {
+        const int frames = 97;
+        foreach (var (from, to) in new[] { (1, 1), (1, 2), (2, 2), (6, 6), (8, 8), (2, 1), (2, 6), (2, 8), (1, 6), (1, 8) })
+        {
+            var m = Synthetic(48000, to, frames);
+            var raw = Input(0, frames, from);
+            raw[0] = float.NaN; raw[1] = float.PositiveInfinity;
+            raw[8 * from] = -129f; raw[9 * from] = 128f;
+            raw[10 * from] = -0f; raw[11 * from] = float.Epsilon;
+            var actual = new float[frames * to];
+            Array.Fill(actual, .5f);  // unused surround channels must be cleared, even on a reused buffer
+            fixed (float* p = raw) m.ReadCapture(actual, (IntPtr)p, frames, from, true, 32, false);
+            m.gain = m.gainGoal = 1.25f;
+            m.PrepareOutput(actual, frames, frames, 1.25f);
+            int bad = 0, clips = 0;
+            double energy = 0;
+            for (int frame = 0; frame < frames; frame++)
+            {
+                bool invalid = false, clipped = false;
+                for (int c = 0; c < to; c++)
+                {
+                    float v = c < from ? raw[frame * from + c] : from == 1 && c == 1 ? raw[frame] : 0;
+                    if (!float.IsFinite(v) || Math.Abs(v) > 128f) { v = 0; invalid = true; }
+                    v *= 1.25f;
+                    if (Math.Abs(v) > 1) { v = Math.Clamp(v, -1, 1); clipped = true; }
+                    Require(BitConverter.SingleToInt32Bits(v) == BitConverter.SingleToInt32Bits(actual[frame * to + c]),
+                        "steady signal diverged from scalar reference");
+                    energy += (double)v * v;
+                }
+                if (invalid) bad++;
+                if (clipped) clips++;
+            }
+            Require(m.invalidFrames == bad && m.clippedFrames == clips && m.squareSum == energy &&
+                m.sampleCount == actual.Length && m.peak == 160f, "invalid input, clip or energy count");
+            foreach (var (floating, bits) in new[] { (true, 32), (false, 16), (false, 24), (false, 32) })
+            {
+                var bytes = new byte[actual.Length * bits / 8 + 16];
+                var expected = new byte[bytes.Length];
+                Array.Fill(bytes, (byte)179); Array.Fill(expected, (byte)179);
+                fixed (byte* p = bytes, q = expected)
+                {
+                    Audio.WritePrepared((IntPtr)p, actual, actual.Length, floating, bits);
+                    for (int i = 0; i < actual.Length; i++) Audio.Write((IntPtr)q, i, actual[i], floating, bits);
+                }
+                Require(bytes.AsSpan().SequenceEqual(expected), "output bytes or end sentinel changed");
+            }
+        }
+        Console.WriteLine("PASS: exact float and 16/24/32-bit PCM writes, mono/stereo/surround channels, clipping and meters");
+    }
+
+    static unsafe void CheckVectorEdges()
+    {
+        // Validate every tail length and switch mid-block to scalar paths
+        // for corrupt or clipped frames. Six-channel frames span two vectors.
+        foreach (var (from, to) in new[] { (1, 1), (1, 2), (2, 2), (3, 3), (6, 6), (8, 8) })
+        for (int frames = 32; frames < 36; frames++)
+        foreach (bool extremes in new[] { false, true })
+        {
+            var m = Synthetic(48000, to, frames);
+            var raw = Input(0, frames, from);
+            raw[1] = -0f;
+            raw[5] = float.Epsilon;
+            if (extremes)
+            {
+                raw[11] = float.NaN; raw[12] = float.NegativeInfinity;
+                raw[19] = -129f; raw[^1] = float.PositiveInfinity;
+                raw[23] = 2; raw[24] = -2;
+            }
+            const float level = .84f;
+            var dst = new float[frames * to + 4];
+            Array.Fill(dst, .375f);
+            fixed (float* p = raw) m.ReadCapture(dst, (IntPtr)p, frames, from, true, 32, false);
+            m.gain = m.gainGoal = level;
+            m.PrepareOutput(dst, frames, frames, level);
+            long clips = 0, invalid = 0;
+            double energy = 0;
+            float highest = 0;
+            for (int f = 0; f < frames; f++)
+            {
+                bool clipped = false, bad = false;
+                for (int c = 0; c < to; c++)
+                {
+                    float sample = raw[f * from + c % from];
+                    if (!float.IsFinite(sample) || Math.Abs(sample) > 128) { sample = 0; bad = true; }
+                    float value = sample * level;
+                    highest = Math.Max(highest, Math.Abs(value));
+                    if (Math.Abs(value) > 1) { clipped = true; value = Math.Clamp(value, -1, 1); }
+                    Require(BitConverter.SingleToInt32Bits(value) == BitConverter.SingleToInt32Bits(dst[f * to + c]),
+                        "vector transfer differs from sample reference");
+                    energy += (double)value * value;
+                }
+                if (clipped) clips++;
+                if (bad) invalid++;
+            }
+            Require(m.clippedFrames == clips && m.invalidFrames == invalid && m.peak == highest && m.squareSum == energy,
+                "vector peak, energy or frame accounting");
+            for (int i = frames * to; i < dst.Length; i++) Require(dst[i] == .375f, "wrote past output span");
+        }
+        Console.WriteLine("PASS: exact clean and corrupted transfer including scalar tails, split frames and level statistics");
+    }
+
     static void CheckAdaptive()
     {
         var m = Synthetic(48000, 2, 96);
@@ -452,6 +780,15 @@ sealed partial class Monitor
     internal static int CheckBuffer()
     {
 #if !ORIGINAL_MONITOR
+        CheckStartup();
+        CheckRenderPause();
+        CheckMixedCadence();
+        CheckPcm();
+        CheckIntermittentClock();
+        CheckShortPacket();
+        CheckTransfer();
+        CheckVectorEdges();
+        CheckGatedSilence();
         CheckSignal();
         CheckAdaptive();
         CheckDetection();
@@ -535,6 +872,59 @@ sealed partial class Monitor
                 "48000 Hz stereo, {0} frames: {1:F1} ns/push+pull median, {2} B allocated across 9 x {3} pairs",
                 packet, runs[runs.Length / 2], bytes, iterations));
         }
+#if !ORIGINAL_MONITOR
+        BenchmarkCallback(2, false);
+        BenchmarkCallback(1, false);
+        BenchmarkCallback(2, true);
+#endif
         return 0;
     }
+
+#if !ORIGINAL_MONITOR
+    // Exercise real float conversion, detector, FIFO, gain, meters and submission
+    // copy. This excludes all device, scheduling and pipe work.
+    static unsafe void BenchmarkCallback(int channels, bool gated)
+    {
+        const int frames = 96, iterations = 2500;
+        var m = Synthetic(48000, 2, frames);
+        m.measuredCh = channels;
+        m.margin = m.targetMargin = m.minMargin;
+        m.Push(Input(0, m.margin, 2), m.margin);
+        var raw = Input(0, frames, channels);
+        var input = new float[frames * 2]; var dst = new float[input.Length]; var output = new float[input.Length];
+        var runs = new double[9];
+        long bytes = 0;
+        fixed (float* source = raw, target = output)
+        {
+            if (gated)
+            {
+                m.ReadCapture(input, (IntPtr)source, frames, channels, true, 32, false);
+                m.InspectCapture(input, frames);
+                Array.Clear(raw);
+            }
+            for (int r = -2; r < runs.Length; r++)
+            {
+                long allocated = GC.GetAllocatedBytesForCurrentThread(), start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < iterations; i++)
+                {
+                    if (!gated) raw[0] = (i & 1) == 0 ? .04f : .06f;
+                    m.ReadCapture(input, (IntPtr)source, frames, channels, true, 32, false);
+                    m.QueueCapture(input, frames, 0, (ulong)m.writePos, 0);
+                    m.PrepareOutput(dst, m.Pull(dst, frames, 0), frames, .84f);
+                    Audio.WritePrepared((IntPtr)target, dst, dst.Length, true, 32);
+                    m.framesOut += frames;
+                }
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                if (r < 0) continue;
+                bytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                runs[r] = elapsed * 1e9 / Stopwatch.Frequency / iterations;
+            }
+        }
+        Array.Sort(runs);
+        Require(m.underruns == 0 && m.resyncs == 0 && m.trimmed == 0 && m.stretched == 0 && bytes == 0,
+            "callback benchmark left steady state or allocated");
+        Console.WriteLine($"48000 Hz float, {channels} to 2 channels, {frames} frames, {(gated ? "gated" : "signal")}: " +
+            $"{runs[runs.Length / 2]:F1} ns/callback median, {bytes} B allocated across 9 x {iterations} callbacks");
+    }
+#endif
 }

@@ -199,7 +199,10 @@ def _insert(samples, lib, pid, values, warnings):
         raise RenderError("Invalid local voice effect.")
     from vsthost import Plugin
     try:
-        plugin = Plugin(str(path), block=480 if pid == "rnnoise" else 512)
+        # SlickEQ Live latches its output stage at mains-on. Starting with
+        # factory defaults can leave saturation bypassed even after selecting Deep.
+        defer_start = pid == "slickeq"
+        plugin = Plugin(str(path), block=480 if pid == "rnnoise" else 512, defer_start=defer_start)
         try:
             if fixed:
                 params = ((plugin.index(key), value) for key, value in values.items())
@@ -209,11 +212,11 @@ def _insert(samples, lib, pid, values, warnings):
                 if not 0 <= index < plugin.n or not 0 <= value <= 1:
                     raise ValueError
                 plugin.set(index, float(value))
+            if defer_start:
+                plugin.start()
             return _process(plugin, samples, pid)
         finally:
-            plugin.call(72)  # effStopProcess
-            plugin.call(12, value=0)
-            plugin.call(1)
+            plugin.close()
     except Exception:
         raise RenderError(f"Could not render {name}. Disable this effect and try again.") from None
 
@@ -233,7 +236,7 @@ def _render_pcm(raw, settings, disabled, rate, direct_smart=False):
     warnings = []
     if lib.load_error:
         warnings.append("The effects catalog is unavailable.")
-    gain = 10 ** (round(s["gain"], 1) / 20)
+    gain = 10 ** (s["gain"] / 20)
     samples = _apply_gain(samples, gain)
     if s["lowcut"]["on"]:
         for q in (0.54, 1.31):
@@ -256,7 +259,7 @@ def _render_pcm(raw, settings, disabled, rate, direct_smart=False):
         samples = _insert(samples, lib, "reagate", chain.gate_params(s["gate"]), warnings)
     for name, kind in chain.BAND_FILTERS:
         band = s[name]
-        db = round(band["gain"], 1)
+        db = band["gain"]
         if db:
             _biquad(samples, kind, band["freq"], band["q"], db)
     if s["hicut"]["on"]:

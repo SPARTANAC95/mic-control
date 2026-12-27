@@ -11,6 +11,9 @@
   <SolidColorBrush x:Key="Mint" Color="#71E4BA"/>
   <SolidColorBrush x:Key="Dim" Color="#A5AAB2"/>
   <SolidColorBrush x:Key="Line" Color="#2C2F33"/>
+  <SolidColorBrush x:Key="Blue" Color="#7BBEFF"/>
+  <SolidColorBrush x:Key="Lilac" Color="#B8A4FF"/>
+  <SolidColorBrush x:Key="Amber" Color="#FFC478"/>
   <Style TargetType="TextBlock">
    <Setter Property="VerticalAlignment" Value="Center"/>
    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
@@ -18,6 +21,27 @@
   <Style x:Key="muted" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
    <Setter Property="Foreground" Value="{StaticResource Dim}"/>
    <Setter Property="FontSize" Value="12.5"/>
+  </Style>
+  <Style x:Key="shortcutKey" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+   <Setter Property="Foreground" Value="{StaticResource Mint}"/>
+   <Setter Property="Margin" Value="0,6,0,6"/>
+   <Setter Property="HorizontalAlignment" Value="Right"/>
+  </Style>
+  <Style x:Key="keycap" TargetType="Border">
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Background" Value="#1A1D21"/>
+   <Setter Property="BorderBrush" Value="#42474F"/>
+   <Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="CornerRadius" Value="4"/>
+   <Setter Property="Padding" Value="6,2"/>
+   <Setter Property="TextElement.FontSize" Value="11.5"/>
+   <Setter Property="TextElement.Foreground" Value="#C0C7CE"/>
+  </Style>
+  <Style x:Key="statusBadge" TargetType="Border">
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Background" Value="#24282D"/>
+   <Setter Property="CornerRadius" Value="6"/>
+   <Setter Property="Padding" Value="9,4"/>
   </Style>
   <Style x:Key="heading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
    <Setter Property="FontSize" Value="17"/>
@@ -31,6 +55,8 @@
    <Setter Property="Padding" Value="22,19"/>
   </Style>
   <Style TargetType="Button">
+   <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+   <Setter Property="ToolTipService.InitialShowDelay" Value="460"/>
    <Setter Property="Foreground" Value="#E5E9ED"/>
    <Setter Property="Background" Value="#292D33"/>
    <Setter Property="BorderBrush" Value="Transparent"/>
@@ -51,7 +77,7 @@
        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Highlight" Property="Background" Value="#16FFFFFF"/></Trigger>
        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Highlight" Property="Background" Value="#30000000"/></Trigger>
        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="#9FCFFF"/></Trigger>
-       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.57"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
     </Setter.Value>
@@ -65,7 +91,129 @@
    <Setter Property="Width" Value="45"/><Setter Property="Height" Value="36"/><Setter Property="Padding" Value="0"/>
   </Style>
   <Style x:Key="tab" TargetType="Button" BasedOn="{StaticResource ghost}">
-   <Style.Triggers><Trigger Property="Tag" Value="on"><Setter Property="Background" Value="#292D32"/><Setter Property="Foreground" Value="White"/></Trigger></Style.Triggers>
+   <Style.Triggers><Trigger Property="Tag" Value="on"><Setter Property="Background" Value="#213931"/><Setter Property="Foreground" Value="{StaticResource Mint}"/></Trigger></Style.Triggers>
+  </Style>
+  <Style x:Key="readoutTab" TargetType="Button" BasedOn="{StaticResource tab}">
+   <Setter Property="Padding" Value="11,3"/>
+   <Setter Property="MinHeight" Value="27"/>
+   <Setter Property="FontWeight" Value="Medium"/>
+  </Style>
+  <Style x:Key="smallAction" TargetType="Button" BasedOn="{StaticResource ghost}">
+   <Setter Property="Foreground" Value="{StaticResource Mint}"/>
+   <Setter Property="Padding" Value="6,2"/>
+   <Setter Property="MinHeight" Value="26"/>
+   <Setter Property="FontSize" Value="12.5"/>
+  </Style>
+  <Style x:Key="gainStep" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="#2C3037"/>
+   <Setter Property="Width" Value="30"/>
+   <Setter Property="MinHeight" Value="30"/>
+   <Setter Property="Padding" Value="0"/>
+  </Style>
+  <Style x:Key="bandEdit" TargetType="Button" BasedOn="{StaticResource ghost}">
+   <Setter Property="Margin" Value="-8,-5,10,-5"/>
+   <Setter Property="Padding" Value="8,5"/>
+   <Setter Property="Foreground" Value="#F3F5F5"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Back" CornerRadius="7" Padding="{TemplateBinding Padding}" Background="Transparent" BorderThickness="1">
+      <DockPanel>
+       <Path x:Name="EditIcon" DockPanel.Dock="Right" Data="M1,9 L9,1 M2,1 H9 V8" Stroke="{StaticResource Mint}" StrokeThickness="1.5" Margin="6,0,3,0" VerticalAlignment="Center" Visibility="Hidden"/>
+       <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+      </DockPanel>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Back" Property="Background" Value="#252A30"/><Setter TargetName="EditIcon" Property="Visibility" Value="Visible"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Back" Property="Background" Value="#101418"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Back" Property="BorderBrush" Value="{StaticResource Blue}"/><Setter TargetName="EditIcon" Property="Visibility" Value="Visible"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow"/><Setter TargetName="EditIcon" Property="Visibility" Value="Hidden"/><Setter TargetName="Back" Property="Background" Value="Transparent"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="gainRail" TargetType="RepeatButton">
+   <Setter Property="Focusable" Value="False"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="RepeatButton">
+     <Grid Background="Transparent"/>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="quickGain" TargetType="Slider">
+   <Setter Property="Height" Value="32"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Foreground" Value="{StaticResource Mint}"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Slider">
+     <Grid Background="Transparent">
+      <Border x:Name="FocusRing" CornerRadius="6" BorderThickness="1"/>
+      <Track x:Name="PART_Track" VerticalAlignment="Stretch">
+       <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource gainRail}" Command="{x:Static Slider.DecreaseLarge}"/></Track.DecreaseRepeatButton>
+       <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource gainRail}" Command="{x:Static Slider.IncreaseLarge}"/></Track.IncreaseRepeatButton>
+       <Track.Thumb>
+        <Thumb Width="16" Background="{TemplateBinding Foreground}">
+         <Thumb.Template><ControlTemplate TargetType="Thumb">
+          <Grid Background="Transparent">
+           <Ellipse Width="16" Height="16" Margin="0,0,0,12" Fill="{TemplateBinding Background}" Stroke="#101418" StrokeThickness="1.5"/>
+           <Ellipse Width="5" Height="5" Margin="0,0,0,12" Fill="#0C2820"/>
+          </Grid>
+         </ControlTemplate></Thumb.Template>
+        </Thumb>
+       </Track.Thumb>
+      </Track>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="{StaticResource Blue}"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".52"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="field" TargetType="TextBox">
+   <Setter Property="Foreground" Value="#F2F6F6"/><Setter Property="Background" Value="#101418"/>
+   <Setter Property="CaretBrush" Value="{StaticResource Mint}"/>
+   <Setter Property="Padding" Value="6,4"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="SelectionBrush" Value="#4B8C87"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="TextBox">
+     <Border x:Name="Shell" Background="{TemplateBinding Background}" CornerRadius="6" BorderBrush="#3C4249" BorderThickness="1">
+      <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Hidden"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="#606970"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{StaticResource Mint}"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".7"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <!-- Keep infrequent overflow usable on small displays and long labels. -->
+  <Style x:Key="scrollPage" TargetType="RepeatButton">
+   <Setter Property="Focusable" Value="False"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="verticalRail" TargetType="ScrollBar">
+   <Setter Property="Width" Value="12"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="ScrollBar">
+     <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical" Margin="1,3">
+      <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource scrollPage}" Command="{x:Static ScrollBar.PageUpCommand}"/></Track.DecreaseRepeatButton>
+      <Track.Thumb>
+       <Thumb x:Name="Grip" Background="#444B53" MinHeight="24">
+        <Thumb.Template><ControlTemplate TargetType="Thumb">
+         <Border Background="{TemplateBinding Background}" Margin="1" CornerRadius="4"/>
+        </ControlTemplate></Thumb.Template>
+       </Thumb>
+      </Track.Thumb>
+      <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource scrollPage}" Command="{x:Static ScrollBar.PageDownCommand}"/></Track.IncreaseRepeatButton>
+     </Track>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#77828B"/></Trigger>
+      <Trigger Property="IsDragging" SourceName="Grip" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource Mint}"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
   </Style>
   <Style x:Key="option" TargetType="Button" BasedOn="{StaticResource tab}">
    <Setter Property="FontSize" Value="12.5"/><Setter Property="MinHeight" Value="29"/>
@@ -78,8 +226,26 @@
   </Style>
   <Style x:Key="presetMenu" TargetType="ContextMenu">
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
-    <Border Background="#1F2227" BorderBrush="#3A3F46" BorderThickness="1" CornerRadius="9" Padding="5" MinWidth="230">
-     <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="520"><ItemsPresenter/></ScrollViewer>
+    <Border Background="#1F2227" BorderBrush="#3A3F46" BorderThickness="1" CornerRadius="10" Padding="6" Width="346">
+     <StackPanel>
+      <Grid Margin="4,4,4,7">
+       <TextBox x:Name="PresetSearch" Style="{StaticResource field}" Height="34" Padding="30,4,7,4" FontSize="13"
+                AutomationProperties.Name="Find a voice preset" MaxLength="96"/>
+       <Path Stroke="{StaticResource Dim}" StrokeThickness="1.5" Margin="10,0,0,0" IsHitTestVisible="False"
+             Data="M1,6 A5,5 0 1 1 11,6 A5,5 0 1 1 1,6 M10,10 L14,14" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+       <TextBlock Margin="31,0,0,0" Foreground="{StaticResource Dim}" Text="Find a voice preset" FontSize="13" IsHitTestVisible="False">
+        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+         <Setter Property="Visibility" Value="Collapsed"/>
+         <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=PresetSearch}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+        </Style></TextBlock.Style>
+       </TextBlock>
+      </Grid>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="380">
+       <ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource verticalRail}"/></ScrollViewer.Resources>
+       <ItemsPresenter/>
+      </ScrollViewer>
+      <TextBlock x:Name="FilterHint" Style="{StaticResource muted}" Margin="10,9,10,5" FontSize="12" Text="Selecting a preset applies and saves it."/>
+     </StackPanel>
     </Border>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -90,14 +256,14 @@
    <Setter Property="Foreground" Value="#E5E9ED"/><Setter Property="FontSize" Value="14"/><Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
     <Border x:Name="Row" Background="Transparent" CornerRadius="6" Padding="9,7,16,7">
-     <StackPanel Orientation="Horizontal">
-      <Grid Width="22"><Path x:Name="Tick" Data="M0,4 L4,8 L11,0" Stroke="{StaticResource Mint}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Hidden"/></Grid>
+     <DockPanel>
+      <Grid Width="22" DockPanel.Dock="Left"><Path x:Name="Tick" Data="M0,4 L4,8 L11,0" Stroke="{StaticResource Mint}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Hidden"/></Grid>
       <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
-     </StackPanel>
+     </DockPanel>
     </Border>
     <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/><Setter TargetName="Row" Property="Background" Value="#213931"/></Trigger>
      <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="#30353C"/></Trigger>
-     <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -105,11 +271,18 @@
  <Border x:Name="FrameBorder" BorderBrush="#33373A" BorderThickness="1">
   <Grid>
    <Grid.RowDefinitions><RowDefinition Height="56"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-   <Border Background="#16181B" BorderBrush="#2B2D31" BorderThickness="0,0,0,1" Padding="23,0,7,0">
+   <Border x:Name="TopBar" Background="#16181B" BorderBrush="#2B2D31" BorderThickness="0,0,0,1" Padding="23,0,7,0">
     <DockPanel LastChildFill="False">
      <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-      <Path Data="M1,10 L1,14 M7,5 L7,19 M13,1 L13,23 M19,6 L19,18 M25,10 L25,14" Stroke="{StaticResource Mint}" StrokeThickness="3.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
-      <TextBlock Text="Mic Control" FontWeight="SemiBold" FontSize="17" Margin="12,0,23,0"/>
+      <Button x:Name="TrayMenu" WindowChrome.IsHitTestVisibleInChrome="True" Style="{StaticResource ghost}"
+              Margin="-8,0,7,0" Padding="7,0" Click="OpenTrayMenu_Click" MouseRightButtonUp="TrayMenu_RightClick"
+              AutomationProperties.Name="Open tray menu" ToolTip="Open the tray menu here">
+       <StackPanel Orientation="Horizontal">
+        <Path Data="M1,10 L1,14 M7,5 L7,19 M13,1 L13,23 M19,6 L19,18 M25,10 L25,14" Stroke="{StaticResource Mint}" StrokeThickness="3.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
+        <TextBlock Text="Mic Control" Foreground="#F2F4F7" FontWeight="SemiBold" FontSize="17" Margin="12,0,9,0"/>
+        <Path Data="M0,0 L4,4 L8,0" Stroke="#A8B0BA" StrokeThickness="1.4" VerticalAlignment="Center"/>
+       </StackPanel>
+      </Button>
       <Border Width="1" Margin="0,16,19,16" Background="#35383E"/>
      </StackPanel>
      <StackPanel Orientation="Horizontal" WindowChrome.IsHitTestVisibleInChrome="True">
@@ -118,6 +291,12 @@
       <Button x:Name="LabTab" Style="{StaticResource tab}" Click="Lab_Click" Content="Voice Lab" ToolTip="Compare and calibrate (Ctrl+3)"/>
      </StackPanel>
      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" WindowChrome.IsHitTestVisibleInChrome="True">
+      <Button x:Name="MiniButton" Click="Mini_Click" Style="{StaticResource ghost}" ToolTip="Mini controls (Ctrl+Shift+M)" AutomationProperties.Name="Show Mini controls" AutomationProperties.AcceleratorKey="Ctrl+Shift+M">
+       <StackPanel Orientation="Horizontal">
+        <Path Style="{StaticResource draw}" StrokeThickness="1.4" Data="M1,2 H18 V15 H1 Z M9,8 H15 V12 H9 Z"/>
+        <TextBlock Text="Mini" FontSize="12.5" Margin="7,0,0,0"/>
+       </StackPanel>
+      </Button>
       <Button x:Name="SettingsButton" Click="Settings_Click" ToolTip="Settings" AutomationProperties.Name="Settings" Style="{StaticResource ghost}">
        <Path Style="{StaticResource draw}" Data="M0,4 H5 M11,4 H18 M0,14 H9 M15,14 H18 M5,4 A3,3 0 1 0 11,4 A3,3 0 1 0 5,4 M9,14 A3,3 0 1 0 15,14 A3,3 0 1 0 9,14"/>
       </Button>
@@ -130,35 +309,43 @@
    </Border>
    <Grid Grid.Row="1" x:Name="Overview">
     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="39"/></Grid.RowDefinitions>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0">
+    <ScrollViewer x:Name="OverviewScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0">
+     <ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource verticalRail}"/></ScrollViewer.Resources>
      <Grid x:Name="Dashboard" Margin="30,23,30,21">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition x:Name="UpperGap" Height="20"/><RowDefinition Height="*" MinHeight="300"/><RowDefinition x:Name="LowerGap" Height="16"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Grid>
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <StackPanel Margin="1,0,10,0">
-        <Button x:Name="PresetButton" Style="{StaticResource ghost}" Click="Preset_Click" IsEnabled="False" HorizontalAlignment="Left" Padding="7,0,9,2" Margin="-8,-3,0,-2" ToolTip="Switch your voice preset" AutomationProperties.Name="Voice preset">
-         <StackPanel Orientation="Horizontal">
-          <TextBlock x:Name="MixName" FontSize="32" FontWeight="SemiBold" Text="Mic Control" Foreground="White"/>
-          <Path x:Name="PresetArrow" Style="{StaticResource draw}" Data="M0,0 L6,6 L12,0" Margin="13,6,0,0" Visibility="Collapsed"/>
-         </StackPanel>
+        <Button x:Name="PresetButton" Style="{StaticResource ghost}" Click="Preset_Click" IsEnabled="False" HorizontalAlignment="Left" Padding="7,0,9,2" Margin="-8,-3,0,-2" ToolTip="Switch your voice preset" AutomationProperties.Name="Voice preset" AutomationProperties.AcceleratorKey="Ctrl+P" Opacity="1">
+         <DockPanel>
+          <Border x:Name="PresetKey" DockPanel.Dock="Right" Style="{StaticResource keycap}" Margin="13,5,0,0" Visibility="Collapsed"><TextBlock Text="Ctrl+P"/></Border>
+          <Path x:Name="PresetArrow" DockPanel.Dock="Right" Style="{StaticResource draw}" Data="M0,0 L6,6 L12,0" Margin="13,6,0,0" Visibility="Collapsed"/>
+          <TextBlock x:Name="MixName" FontSize="31" FontWeight="SemiBold" Text="Mic Control" Foreground="White"/>
+         </DockPanel>
         </Button>
-        <TextBlock x:Name="InputName" Style="{StaticResource muted}" Margin="0,4,0,0" FontSize="13.5" Text="Connecting to the local engine…"/>
+        <Grid Margin="0,4,0,0" HorizontalAlignment="Left">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBlock x:Name="InputAdapter" Style="{StaticResource muted}" FontSize="13.5"/>
+         <TextBlock x:Name="InputName" Grid.Column="1" Style="{StaticResource muted}" FontSize="13.5" Text="Connecting to the local engine…"/>
+        </Grid>
        </StackPanel>
        <StackPanel Orientation="Horizontal" Grid.Column="1">
-        <Button x:Name="Listen" Click="Listen_Click" IsEnabled="False" MinHeight="41" Margin="0,0,10,0" AutomationProperties.Name="Headphone monitor">
+        <Button x:Name="Listen" Click="Listen_Click" IsEnabled="False" MinHeight="41" Width="153" Padding="7,8" Margin="0,0,10,0" AutomationProperties.Name="Headphone monitor">
          <StackPanel Orientation="Horizontal">
           <Path Style="{StaticResource draw}" Data="M1,12 V9 A8,8 0 0 1 17,9 V12 M1,10 H5 V17 H2 Q1,17 1,16 Z M17,10 H13 V17 H16 Q17,17 17,16 Z" Margin="0,0,9,0"/>
           <TextBlock x:Name="ListenText" Text="Monitor"/>
          </StackPanel>
         </Button>
-        <Button x:Name="MuteButton" Click="Mute_Click" IsEnabled="False" MinHeight="41" AutomationProperties.Name="Mute or unmute">
+        <Button x:Name="MuteButton" Click="Mute_Click" IsEnabled="False" MinHeight="41" Width="153" Padding="5,8" AutomationProperties.Name="Mute or unmute" AutomationProperties.AcceleratorKey="Ctrl+M">
          <StackPanel Orientation="Horizontal">
           <Path x:Name="MicIcon" Style="{StaticResource draw}" Data="M5,10 V4 A3,3 0 0 1 11,4 V10 A3,3 0 0 1 5,10 Z M2,9 V10 A6,6 0 0 0 14,10 V9 M8,16 V19" Margin="0,0,9,0"/>
           <TextBlock x:Name="MuteText" Text="Mute mic"/>
+          <Border x:Name="MuteKey" Style="{StaticResource keycap}" Margin="12,0,0,0" Visibility="Collapsed"><TextBlock Text="Ctrl+M"/></Border>
          </StackPanel>
         </Button>
         <Button x:Name="LiveButton" Click="Live_Click" IsEnabled="False" Background="{StaticResource Mint}" Foreground="#092A20" Margin="10,0,0,0" MinWidth="153" MinHeight="41" FontWeight="SemiBold" AutomationProperties.Name="Microphone action">
          <StackPanel Orientation="Horizontal">
+          <Path x:Name="VoiceIcon" Style="{StaticResource draw}" Data="M1,1 V10 M1,14 V17 M7,1 V4 M7,8 V17 M13,1 V8 M13,12 V17 M-1,12 H3 M5,6 H9 M11,10 H15" Margin="0,0,10,0"/>
           <Path x:Name="RunIcon" Visibility="Collapsed" Data="M1,1 H12 V12 H1 Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,10,0"/>
           <TextBlock x:Name="LiveText" Text="Edit voice"/>
          </StackPanel>
@@ -171,61 +358,133 @@
         <Grid>
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <DockPanel>
-          <Button x:Name="CompareTake" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Compare A/B" Click="Compare_Click" Foreground="{StaticResource Mint}" Margin="0,-6,-8,-6" ToolTip="Your saved recording with the approved sound and the current mic effects at matched volume"/>
+          <Button x:Name="CompareTake" DockPanel.Dock="Right" Style="{StaticResource ghost}" Click="Compare_Click" Foreground="{StaticResource Mint}" Margin="0,-6,-8,-6" AutomationProperties.Name="Compare saved A/B" ToolTip="Compare your saved recording with the approved sound and current mic effects at matched volume">
+           <StackPanel Orientation="Horizontal">
+            <Path Style="{StaticResource draw}" Data="M1,4 H15 L11,0 M15,10 H1 L5,14" Margin="0,0,8,0"/>
+            <TextBlock Text="Saved A/B"/>
+           </StackPanel>
+          </Button>
           <Button x:Name="EqEdit" Style="{StaticResource ghost}" DockPanel.Dock="Right" Content="Edit in Studio  ↗" HorizontalAlignment="Right" Click="Edit_Click" Foreground="{StaticResource Mint}" Margin="0,0,-10,0"/>
+          <Path Stroke="{StaticResource Mint}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                Data="M1,15 C5,15 4,1 8,1 S13,15 16,9 L19,5" Margin="0,0,9,0" VerticalAlignment="Center"/>
           <TextBlock x:Name="EqTitle" Style="{StaticResource heading}" Text="Voice EQ"/>
          </DockPanel>
-         <local:ResponsePlot x:Name="Response" Grid.Row="1" MinHeight="186" Margin="0,9,0,13" AutomationProperties.Name="Frequency response of configured EQ"/>
+         <local:ResponsePlot x:Name="Response" Grid.Row="1" MinHeight="186" Margin="0,9,0,13" Focusable="True" Cursor="Cross"
+           AutomationProperties.Name="Frequency response of configured EQ" AutomationProperties.HelpText="Select a dot or label to edit. Use the left and right arrows to inspect bands and Enter to open Studio."/>
          <UniformGrid Grid.Row="2" Columns="3" Margin="0,2,0,0">
-          <StackPanel>
-           <TextBlock Text="Noise suppression" Style="{StaticResource muted}"/>
-           <TextBlock x:Name="Denoise" Margin="0,5,0,0" Text="—" FontSize="14"/>
-          </StackPanel>
-          <StackPanel>
-           <TextBlock x:Name="GateLabel" Text="Gate" Style="{StaticResource muted}"/>
-           <TextBlock x:Name="Gate" Margin="0,5,0,0" Text="—" FontSize="14"/>
-          </StackPanel>
-          <StackPanel>
-           <TextBlock Text="Peak limiter" Style="{StaticResource muted}"/>
-           <TextBlock x:Name="Ceiling" Margin="0,5,0,0" Text="—" FontSize="14"/>
-          </StackPanel>
+          <Button x:Name="DenoiseEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="fx-denoise">
+           <StackPanel>
+            <TextBlock Text="Noise suppression" Style="{StaticResource muted}"/>
+            <TextBlock x:Name="Denoise" Margin="0,5,0,0" Text="—" FontSize="15"/>
+           </StackPanel>
+          </Button>
+          <Button x:Name="GateEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="fx-gate">
+           <StackPanel>
+            <TextBlock x:Name="GateLabel" Text="Gate" Style="{StaticResource muted}"/>
+            <TextBlock x:Name="Gate" Margin="0,5,0,0" Text="—" FontSize="15"/>
+           </StackPanel>
+          </Button>
+          <Button x:Name="CeilingEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="fx-limiter">
+           <StackPanel>
+            <TextBlock Text="Peak limiter" Style="{StaticResource muted}"/>
+            <TextBlock x:Name="Ceiling" Margin="0,5,0,0" Text="—" FontSize="15"/>
+           </StackPanel>
+          </Button>
          </UniformGrid>
         </Grid>
        </Border>
        <Border x:Name="MicCard" Grid.Column="2" Style="{StaticResource tile}">
         <Grid>
-         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-         <DockPanel Margin="0,3,0,6">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-           <Ellipse x:Name="MicDot" Width="7" Height="7" Fill="#939AA3" Margin="0,0,7,0"/>
-           <TextBlock x:Name="MicStatus" FontSize="12.5" Text="Checking"/>
-          </StackPanel>
+         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+         <DockPanel Margin="0,1,0,0">
+          <Border x:Name="MicIndicator" Style="{StaticResource statusBadge}" DockPanel.Dock="Right">
+           <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="MicDot" Width="7" Height="7" Fill="#939AA3" Margin="0,0,7,0"/>
+            <TextBlock x:Name="MicStatus" FontSize="12.5" Text="Checking" AutomationProperties.LiveSetting="Polite"/>
+           </StackPanel>
+          </Border>
+          <Path Stroke="{Binding ElementName=MicStatus,Path=Foreground}" Data="{Binding ElementName=MicIcon,Path=Data}"
+                StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="1.65" VerticalAlignment="Center" Margin="0,0,9,0"/>
           <TextBlock Style="{StaticResource heading}" Text="Microphone"/>
          </DockPanel>
-         <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,8,0,9">
+         <StackPanel x:Name="InputSummary" Grid.Row="1" VerticalAlignment="Center" Margin="0,9,0,10">
           <TextBlock x:Name="WindowsInput" FontSize="21" FontWeight="SemiBold" Text="Select input"/>
-          <TextBlock x:Name="Adapter" Style="{StaticResource muted}" Margin="0,3,0,0"/>
-           <StackPanel x:Name="VoiceInfo" Margin="0,13,0,0">
-            <TextBlock Text="Your voice" Style="{StaticResource muted}"/>
-            <TextBlock x:Name="VoiceText" Margin="0,4,0,0" FontSize="14" TextWrapping="Wrap" Text="Waiting"/>
-            <StackPanel x:Name="VoiceFix" Orientation="Horizontal" Margin="-12,3,0,0" Visibility="Collapsed">
-             <Button x:Name="BoostButton" Style="{StaticResource ghost}" Foreground="{StaticResource Mint}" Click="Boost_Click"/>
-             <Button x:Name="QuietOk" Style="{StaticResource ghost}" Content="It’s fine" Click="QuietOk_Click" ToolTip="Hide this unless your voice gets clearly quieter"/>
+          <TextBlock x:Name="Adapter" Style="{StaticResource muted}" Margin="0,2,0,0"/>
+           <StackPanel x:Name="VoiceInfo" Margin="0,9,0,0">
+            <DockPanel>
+             <TextBlock x:Name="InputReading" DockPanel.Dock="Right" FontSize="13" FontWeight="SemiBold" Visibility="Collapsed"
+                        ToolTip="Peak of the Windows microphone before headphone volume."/>
+             <TextBlock x:Name="VoiceText" FontSize="13" TextWrapping="Wrap" Text="Waiting" AutomationProperties.LiveSetting="Polite"/>
+            </DockPanel>
+            <local:LevelBar x:Name="MicLevel" Height="7" Margin="0,10,0,0" Visibility="Collapsed" AutomationProperties.Name="Microphone peak before monitor volume">
+             <local:LevelBar.Style>
+              <Style TargetType="local:LevelBar">
+               <Style.Triggers>
+                <DataTrigger Binding="{Binding ElementName=VoiceFix,Path=Visibility}" Value="Visible">
+                 <Setter Property="MaxHeight" Value="7"/>
+                </DataTrigger>
+               </Style.Triggers>
+              </Style>
+             </local:LevelBar.Style>
+            </local:LevelBar>
+            <StackPanel x:Name="VoiceFix" Orientation="Horizontal" Margin="-6,1,0,0" Visibility="Collapsed">
+             <Button x:Name="BoostButton" Style="{StaticResource smallAction}" Click="Boost_Click"/>
+             <Button x:Name="QuietOk" Style="{StaticResource smallAction}" Foreground="{StaticResource Dim}" Content="It’s fine" Click="QuietOk_Click" ToolTip="Hide this unless your voice gets clearly quieter"/>
             </StackPanel>
            </StackPanel>
-           <local:LevelBar x:Name="MicLevel" Height="7" Margin="0,10,0,0" Visibility="Collapsed" AutomationProperties.Name="Microphone peak before monitor volume"/>
          </StackPanel>
-         <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="#303338" Padding="0,9,0,8">
-          <StackPanel VerticalAlignment="Center">
-           <TextBlock Style="{StaticResource muted}" Text="Headphone monitor"/>
-           <TextBlock x:Name="Phones" Margin="0,5,0,0" FontSize="14" Text="Off"/>
-           <TextBlock x:Name="MonitorInfo" Style="{StaticResource muted}" Margin="0,4,0,0"/>
+         <Border x:Name="GainPanel" Grid.Row="2" BorderThickness="0,1,0,1" BorderBrush="#33383E" Padding="0,10,0,12">
+          <StackPanel>
+           <DockPanel>
+            <Button x:Name="AutoLevel" DockPanel.Dock="Right" Style="{StaticResource smallAction}" Content="Auto level  ↗" Click="AutoLevel_Click" Margin="0,0,-6,0"/>
+            <TextBlock DockPanel.Dock="Left" Text="Input gain" FontSize="14" FontWeight="SemiBold"/>
+            <Button x:Name="UndoGain" Style="{StaticResource smallAction}" Foreground="{StaticResource Blue}" HorizontalAlignment="Left" Margin="5,0,0,0"
+                    Content="Undo" Click="UndoGain_Click" AutomationProperties.AcceleratorKey="Ctrl+Z" Visibility="Collapsed"/>
+           </DockPanel>
+           <Grid Margin="0,5,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="LessGain" Style="{StaticResource gainStep}" Click="LessGain_Click" AutomationProperties.Name="Decrease input gain by 0.5 dB" ToolTip="Lower gain by 0.5 dB (Ctrl+Down). Hold Shift for 0.1 dB.">
+             <Path Style="{StaticResource draw}" Data="M0,5 H10"/>
+            </Button>
+            <local:GainScale x:Name="GainRuler" Grid.Column="1" Height="32" Margin="6,0" IsHitTestVisible="False"/>
+            <Slider x:Name="GainSlider" Grid.Column="1" Style="{StaticResource quickGain}" Margin="6,0" IsMoveToPointEnabled="True" IsSnapToTickEnabled="True"
+                    Minimum="-12" Maximum="24" SmallChange="0.5" LargeChange="2" TickFrequency="0.5" AutomationProperties.Name="Input gain in dB"
+                    AutomationProperties.HelpText="Use arrows for 0.5 dB steps or Shift and arrows for 0.1 dB. Saves when you pause or release. Escape cancels."/>
+            <Button x:Name="MoreGain" Grid.Column="2" Style="{StaticResource gainStep}" Click="MoreGain_Click" AutomationProperties.Name="Increase input gain by 0.5 dB" ToolTip="Raise gain by 0.5 dB (Ctrl+Up). Hold Shift for 0.1 dB.">
+             <Path Style="{StaticResource draw}" Data="M0,5 H10 M5,0 V10"/>
+            </Button>
+            <Grid Grid.Column="3" Margin="10,0,0,0" Width="87" Height="32">
+             <TextBox x:Name="GainEntry" Style="{StaticResource field}" TextAlignment="Right" Padding="3,3,27,3" MaxLength="8" Text="—"
+               AutomationProperties.Name="Exact input gain in dB" AutomationProperties.AcceleratorKey="Ctrl+G" FontWeight="SemiBold"
+               ToolTip="Enter a value from -12 to +24 dB. Press Enter to save or Esc to cancel."/>
+             <TextBlock IsHitTestVisible="False" Text="dB" FontSize="12" Foreground="{StaticResource Dim}" HorizontalAlignment="Right" Margin="0,0,7,0"/>
+            </Grid>
+           </Grid>
+           <TextBlock x:Name="GainNote" Margin="0,5,0,0" Style="{StaticResource muted}" FontSize="12" Text="Saves when you release the slider." AutomationProperties.LiveSetting="Polite"/>
           </StackPanel>
          </Border>
-         <Grid Grid.Row="3" Margin="0,5,0,0">
+         <DockPanel Grid.Row="3" x:Name="PhonesRow" Margin="0,14,0,14">
+          <Path x:Name="PhoneIcon" Data="M1,12 V9 A8,8 0 0 1 17,9 V12 M1,10 H5 V17 H2 Q1,17 1,16 Z M17,10 H13 V17 H16 Q17,17 17,16 Z"
+                Stroke="{StaticResource Dim}" StrokeThickness="1.6" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="0,0,12,0"/>
+          <StackPanel>
+           <TextBlock x:Name="MonitorInfo" Style="{StaticResource muted}" Text="Headphone monitor off"/>
+           <TextBlock x:Name="Phones" Margin="0,3,0,0" FontSize="13.5" Text="Off"/>
+          </StackPanel>
+         </DockPanel>
+         <Grid Grid.Row="4">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="9"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <Button x:Name="CheckMic" Click="CheckMic_Click" Content="Check mic" Padding="5,8" ToolTip="Review your Windows input. Recording only starts when you press Record."/>
-          <Button Grid.Column="2" Click="Settings_Click" Content="Device settings" Padding="5,8"/>
+          <Button x:Name="CheckMic" Click="CheckMic_Click" Padding="4,7" AutomationProperties.Name="Voice check" ToolTip="Compare your input with voice chat. Recording starts only when you press Record.">
+           <StackPanel Orientation="Horizontal">
+            <Path Style="{StaticResource draw}" Data="M1,6 V10 M5,3 V13 M9,0 V16 M13,4 V12 M17,6 V10" Margin="0,0,9,0"/>
+            <TextBlock Text="Voice check"/>
+           </StackPanel>
+          </Button>
+          <Button x:Name="DeviceSettings" Grid.Column="2" Click="Settings_Click" Padding="4,7" AutomationProperties.Name="Device settings" ToolTip="Choose your microphone and headphone output">
+           <StackPanel Orientation="Horizontal">
+            <Path Style="{StaticResource draw}" Data="M0,4 H5 M10,4 H16 M0,13 H8 M13,13 H16 M5,4 A2.5,2.5 0 1 0 10,4 A2.5,2.5 0 1 0 5,4 M8,13 A2.5,2.5 0 1 0 13,13 A2.5,2.5 0 1 0 8,13" Margin="0,0,9,0"/>
+            <TextBlock x:Name="DeviceText" Text="Device settings"/>
+           </StackPanel>
+          </Button>
          </Grid>
         </Grid>
        </Border>
@@ -233,10 +492,12 @@
         <Grid>
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <DockPanel Margin="0,3,0,12">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-           <Ellipse x:Name="Dot" Width="7" Height="7" Fill="#939AA3" Margin="0,0,7,0"/>
-           <TextBlock x:Name="Status" FontSize="12.5" Text="Waiting"/>
-          </StackPanel>
+          <Border x:Name="CableIndicator" Style="{StaticResource statusBadge}" DockPanel.Dock="Right">
+           <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="Dot" Width="7" Height="7" Fill="#939AA3" Margin="0,0,7,0"/>
+            <TextBlock x:Name="Status" FontSize="12.5" Text="Waiting"/>
+           </StackPanel>
+          </Border>
           <TextBlock Text="Rust Live" Style="{StaticResource heading}"/>
          </DockPanel>
          <Border Grid.Row="1" CornerRadius="8" Background="#101215" Padding="3" Margin="0,0,0,12">
@@ -267,19 +528,25 @@
        <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel>
-         <Button x:Name="DirectStatsButton" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Signal health" Click="Signal_Click" Foreground="{StaticResource Mint}" Margin="0,-6,-10,-6"/>
+         <Border x:Name="OverviewTabs" DockPanel.Dock="Left" Background="#101215" CornerRadius="8" Padding="3" Margin="-3,-4,12,-3">
+          <StackPanel Orientation="Horizontal">
+           <Button x:Name="ToneTab" Style="{StaticResource readoutTab}" Tag="on" Content="Voice settings" Click="Signal_Click" ToolTip="Review your voice EQ and compression"/>
+           <Button x:Name="DirectStatsButton" Style="{StaticResource readoutTab}" Content="Signal health" Click="Signal_Click" ToolTip="Check microphone levels and interruptions"/>
+          </StackPanel>
+         </Border>
+         <TextBlock x:Name="EditHint" DockPanel.Dock="Right" Style="{StaticResource muted}" Text="Select a band or value to edit in Studio"/>
          <Button x:Name="DiagnosticsLink" DockPanel.Dock="Right" Style="{StaticResource ghost}" Content="Diagnostics  ↗" Click="Diagnostics_Click" Foreground="{StaticResource Mint}" Margin="0,-4,-10,-4"/>
-         <TextBlock x:Name="SessionTitle" Style="{StaticResource heading}" Text="Voice settings"/>
+         <TextBlock x:Name="SessionTitle" Visibility="Collapsed" Style="{StaticResource heading}" Text="Session health"/>
         </DockPanel>
         <UniformGrid x:Name="ToneRow" Grid.Row="1" Columns="5" Margin="0,14,0,13">
-         <StackPanel><TextBlock Text="Low cut" Style="{StaticResource muted}"/><TextBlock x:Name="LowCut" FontSize="19" Margin="0,4,0,0"/></StackPanel>
-         <StackPanel><TextBlock Text="Bass" Style="{StaticResource muted}"/><TextBlock x:Name="Bass" FontSize="19" Margin="0,4,0,0"/></StackPanel>
-         <StackPanel><TextBlock Text="Low mids" Style="{StaticResource muted}"/><TextBlock x:Name="Mids" FontSize="19" Margin="0,4,0,0"/></StackPanel>
-         <StackPanel><TextBlock Text="Presence" Style="{StaticResource muted}"/><TextBlock x:Name="Presence" FontSize="19" Margin="0,4,0,0"/></StackPanel>
-         <StackPanel><TextBlock Text="Compression" Style="{StaticResource muted}"/><TextBlock x:Name="Ratio" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <Button x:Name="LowCutEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="eq-lowcut"><StackPanel x:Name="LowCutTone"><StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Margin="0,0,7,0" Fill="#C6D1DC"/><TextBlock Text="Low cut" Style="{StaticResource muted}"/></StackPanel><TextBlock x:Name="LowCut" FontSize="19" Margin="0,4,0,0"/></StackPanel></Button>
+         <Button x:Name="BassEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="eq-bass"><StackPanel x:Name="BassTone"><StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Margin="0,0,7,0" Fill="{StaticResource Mint}"/><TextBlock Text="Bass" Style="{StaticResource muted}"/></StackPanel><TextBlock x:Name="Bass" FontSize="19" Margin="0,4,0,0"/></StackPanel></Button>
+         <Button x:Name="MidsEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="eq-mud"><StackPanel x:Name="MidsTone"><StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Margin="0,0,7,0" Fill="{StaticResource Blue}"/><TextBlock Text="Low mids" Style="{StaticResource muted}"/></StackPanel><TextBlock x:Name="Mids" FontSize="19" Margin="0,4,0,0"/></StackPanel></Button>
+         <Button x:Name="PresenceEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="eq-presence"><StackPanel x:Name="PresenceTone"><StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Margin="0,0,7,0" Fill="{StaticResource Lilac}"/><TextBlock Text="Presence" Style="{StaticResource muted}"/></StackPanel><TextBlock x:Name="Presence" FontSize="19" Margin="0,4,0,0"/></StackPanel></Button>
+         <Button x:Name="RatioEdit" Style="{StaticResource bandEdit}" Click="Band_Click" Tag="fx-comp"><StackPanel><TextBlock Text="Compression" Style="{StaticResource muted}"/><TextBlock x:Name="Ratio" FontSize="19" Margin="0,4,0,0"/></StackPanel></Button>
         </UniformGrid>
         <UniformGrid x:Name="DirectStats" Visibility="Collapsed" Grid.Row="1" Columns="5" Margin="0,14,0,13">
-         <StackPanel ToolTip="Reported latency of the selected voice effects, excluding hardware, headphones and Discord"><TextBlock Text="Effects delay" Style="{StaticResource muted}"/><TextBlock x:Name="DirectDelay" FontSize="19" Margin="0,4,0,0"/></StackPanel>
+         <StackPanel ToolTip="Longest reported delay across active mic and guitar effects. Excludes hardware, headphones and Discord."><TextBlock Text="Effects delay" Style="{StaticResource muted}"/><TextBlock x:Name="DirectDelay" FontSize="19" Margin="0,4,0,0"/></StackPanel>
          <StackPanel ToolTip="Peak of the Windows input before headphone volume, per monitor report"><TextBlock Text="Mic peak" Style="{StaticResource muted}"/><TextBlock x:Name="DirectPeak" FontSize="19" Margin="0,4,0,0"/></StackPanel>
          <StackPanel ToolTip="Clipped input frames since this monitoring session started"><TextBlock Text="Clipped frames" Style="{StaticResource muted}"/><TextBlock x:Name="DirectClips" FontSize="19" Margin="0,4,0,0"/></StackPanel>
          <StackPanel ToolTip="Capture discontinuities reported by Windows since monitoring started"><TextBlock Text="Mic gaps" Style="{StaticResource muted}"/><TextBlock x:Name="DirectGaps" FontSize="19" Margin="0,4,0,0"/></StackPanel>
@@ -302,8 +569,12 @@
           <TextBlock Text="Slow blocks" Style="{StaticResource muted}"/><TextBlock x:Name="OverBudget" FontSize="20" Margin="0,2,0,0" Text="—"/>
          </StackPanel>
         </UniformGrid>
-        <Border Grid.Row="2" BorderBrush="#303338" BorderThickness="0,1,0,0" Padding="0,11,0,0">
-         <TextBlock x:Name="Hint" TextWrapping="Wrap" Style="{StaticResource muted}" Text="Reading local status…"/>
+        <Border Grid.Row="2" x:Name="RouteHint" BorderBrush="#303338" BorderThickness="0,1,0,0" Padding="0,11,0,0">
+         <DockPanel>
+          <Path x:Name="HintIcon" Stroke="{Binding Foreground, ElementName=Hint}" StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                VerticalAlignment="Top" Margin="0,0,9,0" Data="M1,8 A7,7 0 1 1 15,8 A7,7 0 1 1 1,8 M8,7 V12 M8,4 V5"/>
+          <TextBlock x:Name="Hint" TextWrapping="Wrap" Style="{StaticResource muted}" Text="Reading local status…"/>
+         </DockPanel>
         </Border>
        </Grid>
       </Border>
@@ -312,17 +583,156 @@
     <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#2C3035" Background="#15171A" Padding="30,0">
      <DockPanel>
       <Button x:Name="Quit" Click="Quit_Click" Style="{StaticResource ghost}" DockPanel.Dock="Right" Content="Quit" ToolTip="Stop Rust Live and exit Mic Control" MinHeight="27" Padding="9,2" Margin="12,0,-10,0"/>
+      <Button x:Name="ShortcutsButton" Click="Shortcuts_Click" Style="{StaticResource ghost}" DockPanel.Dock="Right" ToolTip="Keyboard shortcuts (F1)" AutomationProperties.Name="Keyboard shortcuts" AutomationProperties.AcceleratorKey="F1" MinHeight="27" Padding="9,2" Margin="10,0,0,0">
+       <StackPanel Orientation="Horizontal">
+        <Path Style="{StaticResource draw}" StrokeThickness="1.2" Data="M1,1 H18 V12 H1 Z M4,4 H5 M8,4 H10 M13,4 H15 M5,7 H6 M9,7 H10 M13,7 H14 M7,9.5 H12" Margin="0,0,7,0"/>
+        <TextBlock Text="Shortcuts" FontSize="12.5"/>
+       </StackPanel>
+      </Button>
       <Button x:Name="Retry" Visibility="Collapsed" Content="Reconnect" Click="Retry_Click" Style="{StaticResource ghost}" DockPanel.Dock="Right" Foreground="{StaticResource Mint}"/>
       <TextBlock x:Name="FooterRight" DockPanel.Dock="Right" Margin="14,0,0,0" Style="{StaticResource muted}"/>
       <TextBlock x:Name="FooterText" Style="{StaticResource muted}" Text="Local engine"/>
      </DockPanel>
     </Border>
+    <Grid x:Name="Shortcuts" Grid.RowSpan="2" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+     <Button HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="#AA080A0C" BorderThickness="0" Focusable="False" Click="Shortcuts_Click">
+      <Button.Template><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}"/></ControlTemplate></Button.Template>
+     </Button>
+     <Border x:Name="ShortcutSheet" Style="{StaticResource tile}" VerticalAlignment="Center" Width="464" BorderBrush="#414953" Padding="25,17,25,19">
+      <StackPanel>
+       <DockPanel Margin="0,0,0,9">
+        <Button x:Name="ShortcutsClose" Content="Close" Style="{StaticResource ghost}" DockPanel.Dock="Right" Click="Shortcuts_Click" Padding="9,3" Margin="0,0,-7,0" AutomationProperties.Name="Close shortcut guide"/>
+        <TextBlock Text="Overview shortcuts" Style="{StaticResource heading}"/>
+       </DockPanel>
+       <UniformGrid Columns="2">
+        <TextBlock Text="Mute or unmute"/><TextBlock Style="{StaticResource shortcutKey}" Text="Ctrl + M"/>
+        <TextBlock Text="Toggle Mini controls"/><TextBlock x:Name="MiniShortcut" Style="{StaticResource shortcutKey}" Text="Ctrl + Shift + M"/>
+        <TextBlock Text="Find a voice preset"/><TextBlock x:Name="PresetShortcut" Style="{StaticResource shortcutKey}" Text="Ctrl + P"/>
+        <TextBlock Text="Adjust gain by 0.5 dB"/><TextBlock Style="{StaticResource shortcutKey}" Text="Ctrl + ↑ / ↓"/>
+        <TextBlock Text="Adjust gain by 0.1 dB"/><TextBlock Style="{StaticResource shortcutKey}" Text="Ctrl + Shift + ↑ / ↓"/>
+        <TextBlock Text="Enter exact gain"/><TextBlock x:Name="GainShortcut" Style="{StaticResource shortcutKey}" Text="Ctrl + G"/>
+        <TextBlock Text="Undo last saved gain"/><TextBlock x:Name="UndoShortcut" Style="{StaticResource shortcutKey}" Text="Ctrl + Z"/>
+        <TextBlock Text="Inspect EQ bands"/><TextBlock Style="{StaticResource shortcutKey}" Text="Focus EQ, then ← / →"/>
+        <TextBlock Text="Overview, Studio, Voice Lab"/><TextBlock x:Name="PageShortcuts" Style="{StaticResource shortcutKey}" Text="Ctrl + 1 / 2 / 3"/>
+        <TextBlock Text="Show shortcuts"/><TextBlock Style="{StaticResource shortcutKey}" Text="F1"/>
+        <TextBlock x:Name="GlobalMuteLabel" Text="Global mic mute" Visibility="Collapsed"/>
+        <TextBlock x:Name="GlobalMuteShortcut" Visibility="Collapsed" Style="{StaticResource shortcutKey}" Foreground="{StaticResource Amber}"/>
+       </UniformGrid>
+       <TextBlock Style="{StaticResource muted}" Margin="0,8,0,0" TextWrapping="Wrap" Text="Press Enter to save a typed gain or open a selected EQ band. Esc cancels an edit or returns from Mini."/>
+       <Border Margin="0,15,0,0" BorderBrush="#343B40" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+        <DockPanel>
+         <Button x:Name="TrayCheckButton" DockPanel.Dock="Right" Content="Check tray" Click="TrayCheck_Click"
+                 Margin="14,0,0,0" Width="113" Padding="6,8" FontWeight="SemiBold" Foreground="{StaticResource Mint}"
+                 AutomationProperties.HelpText="{Binding ElementName=TrayCheckHint,Path=Text}"
+                 ToolTip="Measure how long Windows takes to open the menu after Mic Control receives a right-click on its tray icon."/>
+         <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="TrayCheckTitle" Text="Tray menu" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="TrayCheckHint" Style="{StaticResource muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+         </StackPanel>
+        </DockPanel>
+       </Border>
+      </StackPanel>
+     </Border>
+    </Grid>
    </Grid>
    <Grid Grid.Row="1" x:Name="Editor" Background="#101113" Visibility="Collapsed">
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="490">
      <TextBlock x:Name="EditorHint" FontSize="16" Text="Opening Studio…" TextAlignment="Center" TextWrapping="Wrap"/>
      <Button x:Name="OpenBrowser" Click="Browser_Click" Visibility="Collapsed" Content="Open Studio in browser" Margin="0,20,0,0" HorizontalAlignment="Center"/>
     </StackPanel>
+   </Grid>
+   <!-- Mini shares all actions and enabled states with the native Overview.
+        Only the title area is a drag target. The controls work at every DPI. -->
+   <Grid x:Name="MiniView" Grid.RowSpan="2" Visibility="Collapsed" Background="#16181B"
+         KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+    <Grid.RowDefinitions><RowDefinition Height="62"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid Margin="15,4,7,0">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <StackPanel VerticalAlignment="Center">
+      <DockPanel>
+       <Button x:Name="MiniTrayMenu" WindowChrome.IsHitTestVisibleInChrome="True" Style="{StaticResource ghost}"
+               Margin="-6,-3,3,-3" Width="30" MinHeight="0" Height="26" Padding="0"
+               Click="OpenTrayMenu_Click" MouseRightButtonUp="TrayMenu_RightClick"
+               AutomationProperties.Name="Open tray menu" ToolTip="Open the tray menu here">
+        <Path Data="M1,7 V10 M5,4 V13 M9,1 V16 M13,4 V13 M17,7 V10" Stroke="{Binding ElementName=MiniStatus,Path=Foreground}"
+              StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
+       </Button>
+       <TextBlock x:Name="MiniStatus" Text="Connecting…" Foreground="{StaticResource Dim}" FontSize="16" FontWeight="SemiBold"
+                  AutomationProperties.LiveSetting="Polite" Margin="0,0,5,0"/>
+      </DockPanel>
+      <TextBlock x:Name="MiniDevice" Style="{StaticResource muted}" Margin="0,3,4,0" Text="Mic Control"/>
+     </StackPanel>
+     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
+      <Button x:Name="MiniPin" Click="PinMini_Click" Style="{StaticResource tab}" Width="33" Padding="0"
+              ToolTip="Keep Mini above other windows" AutomationProperties.Name="Pin above other windows">
+       <Path Style="{StaticResource draw}" StrokeThickness="1.5" Data="M8,1 L16,9 M10,3 L5,7 L2,7 L10,15 L10,12 L14,7 M6,11 L1,16"/>
+      </Button>
+      <Button x:Name="MiniExpand" Click="RestoreMini_Click" Style="{StaticResource captionButton}" Width="34"
+              ToolTip="Return to Overview (Esc)" AutomationProperties.Name="Return to Overview" AutomationProperties.AcceleratorKey="Esc">
+       <Path Style="{StaticResource draw}" StrokeThickness="1.5" Data="M1,7 V1 H7 M10,15 H16 V9 M1,1 L7,7 M16,15 L10,9"/>
+      </Button>
+      <Button x:Name="MiniClose" Click="CloseMini_Click" Style="{StaticResource captionButton}" Width="33"
+              ToolTip="Close window" AutomationProperties.Name="Close window">
+       <Path Style="{StaticResource draw}" Data="M0,0 L11,11 M11,0 L0,11" StrokeThickness="1.3"/>
+      </Button>
+     </StackPanel>
+    </Grid>
+    <local:LevelBar x:Name="MiniLevel" Margin="14,0,14,2" Height="5" Visibility="Collapsed" VerticalAlignment="Bottom"
+                    AutomationProperties.Name="Signal peak" IsHitTestVisible="False"/>
+    <Grid x:Name="MiniControls" Grid.Row="1" Margin="12,3,12,12" WindowChrome.IsHitTestVisibleInChrome="True">
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="45"/>
+      <ColumnDefinition Width="8"/><ColumnDefinition Width="148"/>
+     </Grid.ColumnDefinitions>
+     <Button x:Name="MiniMute" Click="Mute_Click" IsEnabled="{Binding ElementName=MuteButton,Path=IsEnabled}"
+             ToolTip="{Binding ElementName=MuteButton,Path=ToolTip}" Padding="4,4" Height="45" FontWeight="SemiBold"
+             KeyboardNavigation.TabIndex="0" AutomationProperties.AcceleratorKey="Ctrl+M"
+             AutomationProperties.Name="{Binding ElementName=MuteButton,Path=(AutomationProperties.Name)}">
+      <StackPanel Orientation="Horizontal">
+       <Path Style="{StaticResource draw}" Data="{Binding ElementName=MicIcon,Path=Data}" StrokeThickness="1.8" Margin="0,0,9,0"/>
+       <TextBlock x:Name="MiniAction" Text="{Binding ElementName=MuteText,Path=Text}" FontSize="14" MaxWidth="90"/>
+      </StackPanel>
+     </Button>
+     <Button x:Name="MiniRetry" Content="Reconnect" Visibility="{Binding ElementName=Retry,Path=Visibility}"
+             Click="Retry_Click" Background="{StaticResource Mint}" Foreground="#092A20" FontWeight="SemiBold"
+             Height="45" Padding="4" KeyboardNavigation.TabIndex="0"/>
+     <Button x:Name="MiniListen" Click="Listen_Click" IsEnabled="{Binding ElementName=Listen,Path=IsEnabled}"
+             Foreground="{Binding ElementName=Listen,Path=Foreground}" ToolTip="{Binding ElementName=Listen,Path=ToolTip}"
+             Background="{Binding ElementName=Listen,Path=Background}"
+             Height="45" Padding="0" KeyboardNavigation.TabIndex="1"
+             AutomationProperties.HelpText="{Binding ElementName=Listen,Path=ToolTip}" Grid.Column="2">
+      <Grid>
+       <Path Style="{StaticResource draw}" Data="M1,12 V9 A8,8 0 0 1 17,9 V12 M1,10 H5 V17 H2 Q1,17 1,16 Z M17,10 H13 V17 H16 Q17,17 17,16 Z"/>
+       <Border x:Name="MiniListenMark" Height="3" Width="16" Background="{Binding ElementName=Listen,Path=Foreground}"
+               CornerRadius="1.5" Margin="0,25,0,0" Visibility="Collapsed"/>
+      </Grid>
+     </Button>
+     <Border Grid.Column="4" CornerRadius="7" BorderBrush="#363A40" BorderThickness="1" Background="#101215" Height="45" Padding="3,0">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+       <Button x:Name="MiniLess" Style="{StaticResource gainStep}" Click="LessGain_Click" KeyboardNavigation.TabIndex="2"
+               IsEnabled="{Binding ElementName=LessGain,Path=IsEnabled}" ToolTip="{Binding ElementName=LessGain,Path=ToolTip}"
+               AutomationProperties.Name="Decrease input gain by 0.5 decibels" AutomationProperties.AcceleratorKey="Ctrl+Down">
+        <Path Style="{StaticResource draw}" Data="M1,6 H11"/>
+       </Button>
+       <Button x:Name="MiniExact" Grid.Column="1" Style="{StaticResource ghost}" Padding="0" Height="39" Click="MiniExact_Click"
+               IsEnabled="{Binding ElementName=GainEntry,Path=IsEnabled}" KeyboardNavigation.TabIndex="3"
+               AutomationProperties.Name="Edit exact input gain in Overview" AutomationProperties.AcceleratorKey="Ctrl+G"
+               AutomationProperties.HelpText="{Binding ElementName=MiniGain,Path=Text}">
+        <StackPanel>
+         <TextBlock x:Name="MiniGainTitle" Text="Input gain" FontSize="10.5" Foreground="{StaticResource Dim}" HorizontalAlignment="Center"/>
+         <TextBlock x:Name="MiniGain" Text="{Binding ElementName=GainEntry,Path=Text,StringFormat={}{0} dB}"
+                    FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+       </Button>
+       <Button x:Name="MiniMore" Grid.Column="2" Style="{StaticResource gainStep}" Click="MoreGain_Click" KeyboardNavigation.TabIndex="4"
+               IsEnabled="{Binding ElementName=MoreGain,Path=IsEnabled}" ToolTip="{Binding ElementName=MoreGain,Path=ToolTip}"
+               AutomationProperties.Name="Increase input gain by 0.5 decibels" AutomationProperties.AcceleratorKey="Ctrl+Up">
+        <Path Style="{StaticResource draw}" Data="M1,6 H11 M6,1 V11"/>
+       </Button>
+      </Grid>
+     </Border>
+    </Grid>
    </Grid>
   </Grid>
  </Border>

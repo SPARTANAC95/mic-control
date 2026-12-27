@@ -211,6 +211,7 @@ impl Drop for Module {
 struct Instance {
     effect: NonNull<Effect>,
     dispatch: Callback,
+    started: bool,
     _module: Module,
 }
 impl Instance {
@@ -235,15 +236,19 @@ impl Instance {
             let instance = Self {
                 effect,
                 dispatch,
+                started: false,
                 _module: module,
             };
             instance.call(0, 0, 0.0); // effOpen
             instance.call(10, 0, RATE as f32);
             instance.call(11, BLOCK as isize, 0.0);
-            instance.call(12, 1, 0.0); // mains on
-            instance.call(71, 0, 0.0); // start process
             Ok(instance)
         }
+    }
+    fn start(&mut self) {
+        self.call(12, 1, 0.0); // mains on
+        self.call(71, 0, 0.0); // start process
+        self.started = true;
     }
     fn call(&self, op: i32, value: isize, opt: f32) {
         // SAFETY: restricted to lifecycle opcodes that accept a null payload.
@@ -276,8 +281,10 @@ impl Instance {
 }
 impl Drop for Instance {
     fn drop(&mut self) {
-        self.call(72, 0, 0.0); // stop process
-        self.call(12, 0, 0.0); // mains off
+        if self.started {
+            self.call(72, 0, 0.0); // stop process
+            self.call(12, 0, 0.0); // mains off
+        }
         self.call(1, 0, 0.0); // effClose deletes the instance, then _module drops
     }
 }
@@ -329,7 +336,13 @@ impl Plugin {
         if params.len() > MAX_PARAMS || params.iter().any(|(_, v)| !(0.0..=1.0).contains(v)) {
             return Err("Invalid voice effect parameters".into());
         }
-        let instance = Instance::new(path)?;
+        let mut instance = Instance::new(path)?;
+        // SlickEQ latches its output stage on mains-on. Setting it later leaves
+        // Warmth dry. Keep the tested startup order for all other effects.
+        let defer_start = path.file_name().is_some_and(|s| s == "TDR SlickEQ.dll");
+        if !defer_start {
+            instance.start();
+        }
         // SAFETY: The instance is exclusively owned. Copy out the fields before
         // calling back into the DLL, which may modify the effect in place.
         let e = unsafe { instance.effect.as_ref() };
@@ -349,6 +362,9 @@ impl Plugin {
             unsafe {
                 set(instance.effect.as_ptr(), index as i32, *value);
             }
+        }
+        if defer_start {
+            instance.start();
         }
 
         // Some effects change latency when the quality parameter is set.
@@ -438,6 +454,66 @@ mod tests {
             assert!(Plugin::open(&dll, &[v]).is_err());
         }
         assert!(Plugin::open(&dll, &[0.; MAX_PARAMS + 1]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires installed local voice plugins"]
+    fn slick_eq_warmth_applies_drive_without_latency() {
+        let dll = bundled().join("TDR SlickEQ.dll");
+        // A failed setup must close the instance even before mains have started.
+        assert!(Plugin::open_indexed(&dll, &[(usize::MAX, 0.0)]).is_err());
+        // Warmth at +11 dB, Deep output stage, Auto Gain and Live quality.
+        let params = [
+            (0, 0.5),
+            (1, 0.297),
+            (3, 0.5),
+            (4, 0.69897),
+            (5, 0.5),
+            (6, 0.68364),
+            (8, 0.0),
+            (13, 0.5),
+            (2, 0.0),
+            (7, 0.0),
+            (9, 0.245),
+            (10, 0.0),
+            (11, 0.75),
+            (12, 0.61),
+            (19, 0.75),
+            (20, 0.875),
+        ];
+        let mut effect = Plugin::open_indexed(&dll, &params).unwrap();
+        assert_eq!(effect.latency(), 0);
+        const AMPLITUDE: f64 = 0.3;
+        const WARMUP: usize = 2;
+        const MEASURE: usize = 50;
+        let phase = |i: usize| 120.0 * std::f64::consts::TAU * i as f64 / RATE as f64;
+        let mut dry_power = 0.0;
+        let mut difference = 0.0;
+        let (mut third_sin, mut third_cos) = (0.0, 0.0);
+        for n in 0..WARMUP + MEASURE {
+            let dry = std::array::from_fn(|i| (AMPLITUDE * phase(n * BLOCK + i).sin()) as f32);
+            let mut wet = dry;
+            effect.process(&mut wet);
+            assert!(wet.iter().all(|x| x.is_finite()));
+            // Ignore the first 20 ms, then compare 60 complete cycles.
+            if n >= WARMUP {
+                for (i, (x, y)) in dry.into_iter().zip(wet).enumerate() {
+                    dry_power += f64::from(x).powi(2);
+                    difference += f64::from(y - x).powi(2);
+                    let (sin, cos) = (3.0 * phase(n * BLOCK + i)).sin_cos();
+                    third_sin += f64::from(y) * sin;
+                    third_cos += f64::from(y) * cos;
+                }
+            }
+        }
+        let change = (difference / dry_power).sqrt();
+        assert!(
+            (0.008..0.012).contains(&change),
+            "Warmth RMS change {change}"
+        );
+        // The bundled saturator adds a 360 Hz harmonic. A gain shift alone fails.
+        let third = third_sin.hypot(third_cos) * 2.0 / (MEASURE * BLOCK) as f64 / AMPLITUDE;
+        assert!((0.0025..0.0035).contains(&third), "Third harmonic {third}");
     }
 
     #[test]

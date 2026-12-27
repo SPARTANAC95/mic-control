@@ -63,47 +63,51 @@ impl Plan {
     // use the same forward transform with a conjugated spectrum.
     fn transform(out: &mut [C], src: &[C], stride: usize, w: &[C]) {
         let n = out.len();
-        if n == 1 {
-            out[0] = src[0];
-            return;
-        }
-        let radix = if n.is_multiple_of(2) {
-            2
-        } else if n == 15 {
-            3
-        } else {
-            5
-        };
-        let m = n / radix;
-        for (j, sub) in out.chunks_exact_mut(m).enumerate() {
-            Self::transform(sub, &src[j * stride..], stride * radix, w);
-        }
-        if radix == 2 {
-            for k in 0..m {
-                let a = out[k];
-                let mut b = C::default();
-                b.addmul(out[k + m], w[k * stride]);
-                out[k] = C {
-                    r: a.r + b.r,
-                    i: a.i + b.i,
-                };
-                out[k + m] = C {
-                    r: a.r - b.r,
-                    i: a.i - b.i,
-                };
+        if n == 15 {
+            // Fold the last 3 x 5 stages together. Each input stride is
+            // fixed by the 960-point plan. Keep the original tap order and
+            // root lookups, without descending to 960 one-sample calls.
+            const STEP: usize = N / 15;
+            const FIFTH: usize = N / 5;
+            debug_assert_eq!(stride, STEP);
+            for j in 0..3 {
+                for r in 0..5 {
+                    let mut y = C::default();
+                    for k in 0..5 {
+                        y.addmul(src[j * STEP + k * FIFTH], w[k * r % 5 * FIFTH]);
+                    }
+                    out[j * 5 + r] = y;
+                }
             }
-        } else {
-            for k in 0..m {
-                let mut y = [C::default(); 5];
-                for (r, v) in y.iter_mut().take(radix).enumerate() {
-                    for j in 0..radix {
-                        v.addmul(out[k + j * m], w[(j * (k + r * m) * stride) % N]);
+            for k in 0..5 {
+                let mut y = [C::default(); 3];
+                for (r, v) in y.iter_mut().enumerate() {
+                    for j in 0..3 {
+                        v.addmul(out[j * 5 + k], w[j * (k + r * 5) % 15 * STEP]);
                     }
                 }
-                for r in 0..radix {
-                    out[k + r * m] = y[r];
+                for r in 0..3 {
+                    out[k + r * 5] = y[r];
                 }
             }
+            return;
+        }
+        let m = n / 2;
+        for (j, sub) in out.chunks_exact_mut(m).enumerate() {
+            Self::transform(sub, &src[j * stride..], stride * 2, w);
+        }
+        for k in 0..m {
+            let a = out[k];
+            let mut b = C::default();
+            b.addmul(out[k + m], w[k * stride]);
+            out[k] = C {
+                r: a.r + b.r,
+                i: a.i + b.i,
+            };
+            out[k + m] = C {
+                r: a.r - b.r,
+                i: a.i - b.i,
+            };
         }
     }
     fn run(&mut self) {
@@ -141,6 +145,21 @@ unsafe fn linear_wide(out: &mut [f32], x: &[f32], w: &[f32]) {
 fn linear_default(out: &mut [f32], x: &[f32], w: &[f32]) {
     for (&v, row) in x.iter().zip(w.chunks_exact(out.len())) {
         add_scaled(out, v, row)
+    }
+}
+// The same square matrix projects every frequency bin in a layer. Fix
+// its width and select the instruction set once for the entire layer.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn mix_wide<const M: usize>(x: &[f32], out: &mut [f32], w: &[f32], bias: &[f32]) {
+    mix_default::<M>(x, out, w, bias)
+}
+#[inline(always)]
+fn mix_default<const M: usize>(x: &[f32], out: &mut [f32], w: &[f32], bias: &[f32]) {
+    for (a, d) in x.chunks_exact(M).zip(out.chunks_exact_mut(M)) {
+        d.copy_from_slice(bias);
+        linear_default(d, a, w);
+        relu(d);
     }
 }
 fn relu(a: &mut [f32]) {
@@ -190,37 +209,46 @@ impl Weights {
         relu(&mut y);
         y
     }
-    fn mix(&mut self, x: &[f32], out: &mut [f32], size: usize) {
-        let w = self.take(size * size);
-        let bias = self.take(size);
-        for (a, b) in x.chunks_exact(size).zip(out.chunks_exact_mut(size)) {
-            b.copy_from_slice(bias);
-            linear(b, a, w);
-            relu(b)
+    fn mix<const M: usize>(&mut self, x: &[f32], out: &mut [f32]) {
+        let w = self.take(M * M);
+        let bias = self.take(M);
+        #[cfg(target_arch = "x86_64")]
+        if M == 64 && std::is_x86_feature_detected!("avx") {
+            // SAFETY: the runtime probe checks both CPU and OS support.
+            return unsafe { mix_wide::<M>(x, out, w, bias) };
         }
+        mix_default::<M>(x, out, w, bias);
     }
     // First causal 3 x 3 convolution. Feature history is [time, complex, bin].
-    fn first(&mut self, x: &[f32], out: &mut [f32], bins: usize, nc: usize) {
+    fn first<const BINS: usize, const NC: usize>(&mut self, x: &[f32], out: &mut [f32]) {
         let w = self.take(64 * 9);
-        let bias = if nc == 1 { self.take(64) } else { &[0.; 64] };
-        for (i, row) in out.chunks_exact_mut(64).enumerate() {
+        let bias = if NC == 1 { self.take(64) } else { &[0.; 64] };
+        // Transpose the nine taps once per layer so every multiply can
+        // accumulate a contiguous group of independent output channels.
+        let mut taps = [[0.; CHANNELS]; 9];
+        for (c, h) in w.chunks_exact(9).enumerate() {
+            for i in 0..9 {
+                taps[i][c] = h[i];
+            }
+        }
+        let width = CHANNELS / NC;
+        for (i, row) in out.chunks_exact_mut(CHANNELS).enumerate() {
             row.copy_from_slice(bias);
-            for (c, a) in row.iter_mut().enumerate() {
-                let source = c / (64 / nc);
+            for (source, d) in row.chunks_exact_mut(width).enumerate() {
+                let channels = source * width..(source + 1) * width;
                 for j in 0..3 {
-                    let k = (j * nc + source) * bins + i;
-                    let p = c * 9 + j * 3;
+                    let k = (j * NC + source) * BINS + i;
                     if i != 0 {
-                        *a += x[k - 1] * w[p]
+                        add_scaled(d, x[k - 1], &taps[j * 3][channels.clone()]);
                     }
-                    *a += x[k] * w[p + 1];
-                    if i + 1 < bins {
-                        *a += x[k + 1] * w[p + 2]
+                    add_scaled(d, x[k], &taps[j * 3 + 1][channels.clone()]);
+                    if i + 1 < BINS {
+                        add_scaled(d, x[k + 1], &taps[j * 3 + 2][channels.clone()]);
                     }
                 }
             }
         }
-        if nc == 1 {
+        if NC == 1 {
             relu(out)
         }
     }
@@ -252,7 +280,7 @@ impl Weights {
                 };
             }
         }
-        self.mix(&tmp[..out.len()], out, 64);
+        self.mix::<64>(&tmp[..out.len()], out);
     }
     fn skip(&mut self, enc: &[f32], x: &mut [f32]) {
         let w = self.take(64);
@@ -300,6 +328,41 @@ impl Network {
             down: vec![0.; HISTORY / 2],
         }
     }
+    // Five frame histories feed two groups of five filters. Each group
+    // sees one half of the channels. Process four independent bins together
+    // to reuse each weight. Each sum still accumulates in frame/channel order.
+    fn history_filter(&self, filters: &[f32]) -> [f32; N] {
+        const LANES: usize = 4;
+        const WIDTH: usize = CHANNELS / 2;
+        const _: () = assert!(LOW.is_multiple_of(LANES) && LOW * 10 == N);
+        let mut result = [0.; N];
+        let (rows, _) = self.conv.as_chunks::<CHANNELS>();
+        let (weights, _) = filters.as_chunks::<{ WIDTH * 5 }>();
+        for (tile, dest) in result.chunks_exact_mut(LANES * 10).enumerate() {
+            for group in 0..2 {
+                let mut sums = [[0.; LANES]; 5];
+                let start = group * 5;
+                let taps = &weights[start..start + 5];
+                for (k, frame) in rows.chunks_exact(LOW).enumerate() {
+                    let bins = &frame[tile * LANES..(tile + 1) * LANES];
+                    for c in 0..WIDTH {
+                        for (acc, coefficients) in sums.iter_mut().zip(taps) {
+                            let weight = coefficients[c * 5 + k];
+                            for lane in 0..LANES {
+                                acc[lane] += bins[lane][group * WIDTH + c] * weight;
+                            }
+                        }
+                    }
+                }
+                for (j, acc) in sums.iter().enumerate() {
+                    for lane in 0..LANES {
+                        dest[lane * 10 + start + j] = acc[lane];
+                    }
+                }
+            }
+        }
+        result
+    }
     fn forward(&mut self, e: &[f32; 32], s: &[f32; 192]) -> ([f32; 32], [f32; N], f32) {
         let mut w = Weights(params());
         self.erb.copy_within(32.., 0);
@@ -310,14 +373,14 @@ impl Network {
         let mut e1 = [0.; 1024];
         let mut e2 = [0.; 512];
         let mut e3 = [0.; 512];
-        w.first(&self.erb, &mut e0, 32, 1);
+        w.first::<32, 1>(&self.erb, &mut e0);
         w.conv(&e0, &mut e1, &mut self.tmp);
         w.conv(&e1, &mut e2, &mut self.tmp);
         w.conv(&e2, &mut e3, &mut self.tmp);
         self.conv.copy_within(HISTORY.., 0);
-        w.first(&self.spec, &mut self.tmp, 96, 2);
+        w.first::<96, 2>(&self.spec, &mut self.tmp);
         let c0 = &mut self.conv[4 * HISTORY..];
-        w.mix(&self.tmp, c0, 64);
+        w.mix::<64>(&self.tmp, c0);
         w.conv(c0, &mut self.down, &mut self.tmp);
         let mut c = w.grouped::<512>(&self.down, 32);
         relu(&mut c);
@@ -353,20 +416,9 @@ impl Network {
         w.gru(&h, &mut self.hidden[4]);
         let mut res = w.grouped::<256>(&emb, 16);
         add_scaled(&mut res, 1., &self.hidden[4]);
-        let filters = w.take(10 * 32 * 5);
-        let mut t = [0.; N];
-        for (i, row) in t.chunks_exact_mut(10).enumerate() {
-            for (j, v) in row.iter_mut().enumerate() {
-                for k in 0..5 {
-                    let index = k * HISTORY + i * 64 + (j / 5) * 32;
-                    for c in 0..32 {
-                        *v += self.conv[index + c] * filters[(j * 32 + c) * 5 + k]
-                    }
-                }
-            }
-        }
+        let t = self.history_filter(w.take(10 * 32 * 5));
         let mut coef = [0.; N];
-        w.mix(&t, &mut coef, 10);
+        w.mix::<10>(&t, &mut coef);
         let logits = w.grouped::<N>(&res, 16);
         for (a, b) in coef.iter_mut().zip(logits) {
             *a += b.tanh()
@@ -389,17 +441,34 @@ pub struct Deep {
 }
 impl Deep {
     pub fn new() -> Self {
-        Self {
+        let mut state = Self {
             plan: Plan::new(),
             net: Network::new(),
             prev: [0.; H],
             overlap: [0.; H],
             spec: vec![C::default(); 5 * (H + 1)],
-            means: std::array::from_fn(|i| -60. - 30. * i as f32 / 31.),
-            unit: std::array::from_fn(|i| 0.001 - 0.0009 * i as f32 / 95.),
-            startup: 2,
-            snr_db: -15.,
-        }
+            means: [0.; 32],
+            unit: [0.; LOW],
+            startup: 0,
+            snr_db: 0.,
+        };
+        state.reset();
+        state
+    }
+    // Start a new stream without rebuilding the FFT plan or reallocating
+    // the network. Scratch buffers are fully overwritten before use.
+    pub fn reset(&mut self) {
+        self.prev.fill(0.);
+        self.overlap.fill(0.);
+        self.spec.fill(C::default());
+        self.net.erb.fill(0.);
+        self.net.spec.fill(0.);
+        self.net.conv.fill(0.);
+        self.net.hidden.fill([0.; 256]);
+        self.means = std::array::from_fn(|i| -60. - 30. * i as f32 / 31.);
+        self.unit = std::array::from_fn(|i| 0.001 - 0.0009 * i as f32 / 95.);
+        self.startup = 2;
+        self.snr_db = -15.;
     }
     pub fn process(&mut self, x: &mut [f32; H]) {
         let p = &mut self.plan;
@@ -484,6 +553,110 @@ impl Deep {
 
 #[cfg(test)]
 mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn folded_fft_leaf_matches_separate_radix_five_and_three_passes() {
+        let mut p = Plan::new();
+        for (i, v) in p.work.iter_mut().enumerate() {
+            (v.i, v.r) = (i as f32 * 0.031).sin_cos();
+        }
+        let stride = N / 15;
+        for base in 0..stride {
+            let mut actual = [C::default(); 15];
+            Plan::transform(&mut actual, &p.work[base..], stride, &p.roots);
+            for (bin, result) in actual.iter().enumerate() {
+                let mut expected = C::default();
+                for j in 0..3 {
+                    let mut inner = C::default();
+                    for k in 0..5 {
+                        let x = p.work[base + (j + 3 * k) * stride];
+                        inner.addmul(x, p.roots[k * bin * 3 * stride % N]);
+                    }
+                    expected.addmul(inner, p.roots[j * bin * stride % N]);
+                }
+                assert_eq!(result.r.to_bits(), expected.r.to_bits());
+                assert_eq!(result.i.to_bits(), expected.i.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_convolutions_preserve_scalar_tap_order() {
+        fn first<const B: usize, const NC: usize>() {
+            let input: Vec<_> = (0..3 * NC * B).map(|i| (i as f32 * 0.07).sin()).collect();
+            let mut out = vec![0.; B * CHANNELS];
+            let w = params();
+            Weights(w).first::<B, NC>(&input, &mut out);
+            for (i, row) in out.chunks_exact(CHANNELS).enumerate() {
+                for (c, value) in row.iter().enumerate() {
+                    let mut sum = if NC == 1 { w[CHANNELS * 9 + c] } else { 0. };
+                    for j in 0..3 {
+                        let source = c / (CHANNELS / NC);
+                        for k in 0..3 {
+                            if (1..=B).contains(&(i + k)) {
+                                let index = (j * NC + source) * B + i + k - 1;
+                                sum += input[index] * w[c * 9 + j * 3 + k];
+                            }
+                        }
+                    }
+                    if NC == 1 {
+                        sum = sum.max(0.);
+                    }
+                    assert_eq!(value.to_bits(), sum.to_bits());
+                }
+            }
+        }
+        first::<32, 1>();
+        first::<96, 2>();
+
+        let mut net = Network::new();
+        for (i, v) in net.conv.iter_mut().enumerate() {
+            *v = (i as f32 * 0.027).cos();
+        }
+        let taps = &params()[..10 * 32 * 5];
+        let out = net.history_filter(taps);
+        for (i, row) in out.chunks_exact(10).enumerate() {
+            for (j, value) in row.iter().enumerate() {
+                let mut sum = 0.;
+                for k in 0..5 {
+                    for c in 0..32 {
+                        let index = k * HISTORY + i * CHANNELS + (j / 5) * 32 + c;
+                        sum += net.conv[index] * taps[(j * 32 + c) * 5 + k];
+                    }
+                }
+                assert_eq!(value.to_bits(), sum.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn batched_projection_matches_individual_scalar_rows() {
+        fn check<const M: usize>() {
+            let input = &params()[45..45 + M * 7];
+            let mut actual = vec![0.; input.len()];
+            let mut fallback = actual.clone();
+            let mut expected = actual.clone();
+            let (w, rest) = params().split_at(M * M);
+            let bias = &rest[..M];
+            Weights(params()).mix::<M>(input, &mut actual);
+            mix_default::<M>(input, &mut fallback, w, bias);
+            for (src, dest) in input.chunks_exact(M).zip(expected.chunks_exact_mut(M)) {
+                for j in 0..M {
+                    let mut sum = bias[j];
+                    for i in 0..M {
+                        sum += src[i] * w[i * M + j];
+                    }
+                    dest[j] = sum.max(0.);
+                }
+            }
+            assert_eq!(actual, expected);
+            assert_eq!(fallback, expected);
+        }
+        check::<64>();
+        check::<10>();
+    }
+
     #[test]
     fn dense_layers_preserve_multiply_and_accumulate_order() {
         for width in [16, 32, 64, 768] {

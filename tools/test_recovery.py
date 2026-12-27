@@ -284,7 +284,8 @@ class DriverEvents(unittest.TestCase):
         events += event("<Data>audiodg.exe</Data><Data>1</Data><Data>2</Data><Data>ReaGate.dll</Data>")
         events += event('<Data Name="AppName">other.exe</Data><Data Name="ModuleName">audiodg.exe</Data>')
         xml = SimpleNamespace(stdout=events.encode("utf-16"), returncode=0)
-        with patch.object(server.subprocess, "run", return_value=xml):
+        with patch.object(server, "has_application_errors", return_value=True), \
+                patch.object(server.subprocess, "run", return_value=xml):
             self.assertEqual(server.audio_crashes(stamp - 1), [(stamp, "TDR Nova.dll"), (stamp, "ReaGate.dll")])
             self.assertEqual(server.audio_crashes(stamp + 1), [])
             xml.stdout = ('<?xml version="1.0"?><Events>' + events + '</Events>').encode("utf-8")

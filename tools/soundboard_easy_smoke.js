@@ -67,6 +67,21 @@ async page => {
   check(await page.locator('#sbName').inputValue()==='My air horn','Failed edit was not rolled back');
   check(await page.locator('#sbSaveState').textContent()==='Not saved','Save failure not visible');
   await page.unroute('**/api/soundboard/update');
+  // A retry must use the failed patch, even though the controls reflect the
+  // confirmed engine values. Reload saved must instead discard that patch.
+  check((await read()).clips.some(c=>c.name==='My air horn'),'Failed edit changed the saved clip');
+  await page.locator('#sbRetrySave').click();
+  await page.waitForFunction(()=>document.querySelector('#sbSaveState').textContent==='Saved');
+  check((await read()).clips.some(c=>c.name==='Unsaved name'),'Retry did not recover the failed edit');
+  await page.route('**/api/soundboard/update',route=>route.fulfill({status:200,json:{}}));
+  await page.locator('#sbName').fill('Discard this');await page.locator('#sbName').press('Tab');
+  await page.locator('#sbError').filter({hasText:'did not confirm'}).waitFor();
+  await page.unroute('**/api/soundboard/update');
+  await page.locator('#sbReloadSaved').click();
+  await page.waitForFunction(()=>document.querySelector('#sbSaveState').textContent==='Saved');
+  check(await page.locator('#sbName').inputValue()==='Unsaved name','Reload did not restore the last saved clip');
+  await page.locator('#sbName').fill('My air horn');await page.locator('#sbName').press('Tab');
+  await page.waitForFunction(()=>document.querySelector('#sbSaveState').textContent==='Saved');
   // One failed file must not prevent the next valid file from importing.
   await page.locator('#sbFile').setInputFiles([
     'output/soundboard-broken.wav',

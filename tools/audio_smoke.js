@@ -9,7 +9,8 @@ async page => {
       async enumerateDevices() {
         if (window.testAudioMode === 'enumeration-error') throw new Error('Device enumeration failed');
         if (window.testAudioMode === 'missing') return [];
-        return [{ kind: 'audioinput', deviceId: 'synthetic-mic', label: 'Analogue 1 + 2 (Focusrite USB Audio)' }];
+        return [{ kind: 'audioinput', deviceId: 'synthetic-mic', label: 'Analogue 1 + 2 (Focusrite USB Audio)' },
+                { kind: 'audiooutput', deviceId: 'default', label: 'Default - Headphones (Mock)' }];
       },
       async getUserMedia(constraints) {
         window.testAudioRequests.push(constraints);

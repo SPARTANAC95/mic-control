@@ -23,8 +23,16 @@ async page => {
   await page.mouse.move(area.x + area.width - 70, area.y + 100);
   check((await box.locator('.vh-tip').innerText()).includes('−52.5 dB'), 'Tooltip');
   await page.screenshot({path: 'output/voice-history.png'});
+  check(await box.locator('tbody tr').count() === 0, 'Hidden voice history table was eagerly built');
+  await box.locator('svg').focus();
+  await page.keyboard.press('Home');
+  check((await box.locator('.vh-tip').innerText()).includes('−42.2 dB'), 'Home skips the first reading');
+  await page.keyboard.press('End');
+  check((await box.locator('.vh-tip').innerText()).includes('−52.5 dB'), 'End skips the latest reading');
   await box.locator('summary').click();
   check(await box.locator('tbody tr').count() === 5, 'Table');
+  await box.locator('summary').click();await box.locator('summary').click();
+  check(await box.locator('tbody tr').count() === 5, 'Reopening duplicated readings');
   for (const width of [320, 390, 760]) {
     await page.setViewportSize({width, height: 760});
     await page.waitForTimeout(80);
@@ -40,6 +48,9 @@ async page => {
   await box.waitFor();
   check((await box.innerText()).includes('No readings yet') && !await box.locator('svg').count(), 'Empty state');
   await box.locator('[data-vh=close]').click();
+  answer = {points:[{...points[0],speech:-1e30}],events:[],limit:-46,summary};
+  await page.evaluate(() => VoiceHistory.open());
+  check(!await box.count(), 'Corrupt chart data was rendered');
   await page.unroute('**/api/voice-history');
   const real = await page.evaluate(() => api('/api/voice-history'));
   check(Array.isArray(real.points) && real.summary.title, 'Real endpoint');

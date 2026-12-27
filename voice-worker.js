@@ -85,7 +85,8 @@ function encodeWav(data, pcm24=false) {
   }
   return bytes;
 }
-self.onmessage=async ({data:{id,action,samples,settings,processed,versions,room}})=>{
+let matcher = null;
+self.onmessage=async ({data:{id,action,samples,settings,processed,versions,room,first}})=>{
   try {
     let result;
     switch(action) {
@@ -93,6 +94,11 @@ self.onmessage=async ({data:{id,action,samples,settings,processed,versions,room}
       case 'review': result=VoiceAnalysis.reviewSaved(samples,processed,rate,room); break;
       case 'quality': result=VoiceAnalysis.analyzeProcessed(samples,processed,settings,rate,room); break;
       case 'match': result=VoiceAnalysis.comparisonGains(versions,rate,room); break;
+      case 'track':
+        if(first)matcher=VoiceAnalysis.createMatcher(rate,room);
+        if(!matcher)throw Error('Reopen the take to match playback levels.');
+        result=matcher(samples);
+        break;
       case 'opus': result=await opus(samples); break;
       case 'wav': result=encodeWav(samples);break;
       case 'processedWav': result=encodeWav(samples,true);break;

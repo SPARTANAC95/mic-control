@@ -223,4 +223,41 @@ mod tests {
         assert_eq!(s.invalid, 1);
         assert!(s.clipped > 0);
     }
+
+    #[test]
+    fn finite_overflow_cannot_poison_eq_or_recurrent_filter() {
+        use crate::dsp::StageSpec;
+        let chain = || {
+            Spec {
+                gain: 16.,
+                stages: vec![
+                    StageSpec::Filter {
+                        design: "HPQ".into(),
+                        hz: 75.,
+                        q: 0.71,
+                        db: 0.,
+                    },
+                    StageSpec::DeepFilter,
+                ],
+            }
+            .build(Path::new("."), 1)
+            .unwrap()
+        };
+        let mut reference = Stream::new(chain(), Arc::default());
+        let mut faulty = Stream::new(chain(), Arc::default());
+        for hop in 0..24 {
+            let mut clean = std::array::from_fn::<_, BLOCK, _>(|i| {
+                0.011 * ((hop * BLOCK + i) as f32 * 0.021).sin()
+            });
+            let mut damaged = clean;
+            if hop == 6 {
+                clean[10..14].fill(0.);
+                damaged[10..14].copy_from_slice(&[f32::MAX, -f32::MAX, 1e24, f32::NAN]);
+            }
+            let mut expected = [0.; BLOCK];
+            reference.process(&clean, |x| expected = *x);
+            faulty.process(&damaged, |x| assert!(x == &expected, "Fault at hop {hop}"));
+        }
+        assert_eq!(faulty.invalid, 4);
+    }
 }

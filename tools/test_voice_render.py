@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import chain
+import live_engine
 import voice_render as vr
 
 
@@ -23,6 +24,65 @@ def flat(**overrides):
 
 def rms(x):
     return math.sqrt(sum(v * v for v in x) / len(x))
+
+
+class GainPrecisionTests(unittest.TestCase):
+    def check_gain_steps(self, render):
+        # At its center frequency the peaking EQ contributes exactly its
+        # configured gain. Measure complete cycles after the filter settles.
+        x = tone(.02, hz=4000)
+        start = len(x) // 2
+        reference = rms(x[start:])
+        for gain, band in [(4.25, 0), (4.26, 0), (0, -2.04), (19.01, .03)]:
+            with self.subTest(preamp=gain, presence=band):
+                settings = flat(gain=gain, presence={"freq": 4000, "gain": band})
+                pcm, warnings = render(x.tobytes(), settings, [])
+                self.assertEqual(warnings, [])
+                self.assertEqual(len(pcm), len(x) * x.itemsize)
+                ratio = rms(array.array("f", pcm)[start:]) / reference
+                self.assertAlmostEqual(20 * math.log10(ratio), gain + band, delta=.001)
+
+    def test_voice_preview_preserves_gain_hundredths(self):
+        self.check_gain_steps(vr.render)
+
+    @unittest.skipUnless(sys.platform == "win32" and live_engine.EXE.is_file(), "Needs the offline Rust renderer")
+    def test_rust_live_preserves_gain_hundredths(self):
+        self.check_gain_steps(live_engine.preview)
+
+
+@unittest.skipUnless(sys.platform == "win32" and chain.Library().usable("slickeq"),
+                     "Needs the bundled Windows SlickEQ effect")
+class WarmthTests(unittest.TestCase):
+    def check_deep_stage(self, render):
+        # A misconfigured Live stage still advertises Deep and zero latency
+        # but passes a sine through unchanged. Measure the third harmonic in
+        # the settled half of a whole-second signal, away from the startup fade.
+        hz = 120
+        samples = tone(10 ** (-9 / 20), hz=hz, n=vr.RATE)
+        pcm, warnings = render(samples.tobytes(), flat(warmth={"on": True, "drive": 11}), [])
+        self.assertFalse(warnings)
+        output = array.array("f", pcm)
+        self.assertEqual(len(samples), len(output))
+        steady = output[vr.RATE // 2:]
+
+        def amplitude(harmonic):
+            step = math.tau * hz * harmonic / vr.RATE
+            x = math.fsum(v * math.cos(step * i) for i, v in enumerate(steady))
+            y = math.fsum(v * math.sin(step * i) for i, v in enumerate(steady))
+            return 2 * math.hypot(x, y) / len(steady)
+
+        fundamental = amplitude(1)
+        self.assertAlmostEqual(fundamental, 10 ** (-9 / 20), delta=.025)
+        ratio = amplitude(3) / fundamental
+        self.assertGreater(ratio, .002, "Warmth did not add the Deep stage's harmonics")
+        self.assertLess(ratio, .01)
+
+    def test_direct_preview_warmth(self):
+        self.check_deep_stage(vr.render)
+
+    @unittest.skipUnless(live_engine.EXE.is_file(), "Needs the offline Rust renderer")
+    def test_rust_preview_warmth(self):
+        self.check_deep_stage(live_engine.preview)
 
 
 class VoiceRenderTests(unittest.TestCase):

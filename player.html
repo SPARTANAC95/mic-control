@@ -272,8 +272,9 @@ async function api(path, body, timeout = 12000) {
   if (body !== undefined) { opts.method = 'POST'; opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   if (timeout) opts.signal = AbortSignal.timeout(timeout);
   const res = await fetch(path, opts);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || res.statusText);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Mic Control did not confirm the request.');
   return data;
 }
 
@@ -380,6 +381,7 @@ async function loadClip(c) {
       while (todo.length) {
         const version = todo.shift();
         const b = await decode(c, version, signal);
+        if (task !== loading) return;
         checkAlignment(b, Object.values(got)[0]);
         got[version] = b;
       }
@@ -473,7 +475,7 @@ function skip(delta) {
   seek(loop.start + ((position() + delta - loop.start) % length + length) % length);
 }
 async function select(v) {
-  if (loading || !duration() || !S.versions.includes(v)) return;
+  if (loading || !duration() || !S.versions.includes(v) || switching?.v === v) return;
   cancelSwitch();
   if (v === active) { render(); return; }
   if (!buffers[v]) {
@@ -522,14 +524,19 @@ function regain(at = ctx.currentTime) {
 const session = crypto.randomUUID();
 let pendingListen = Promise.resolve(), liveSeq = 0, away = false, holdOutstanding = false;
 function listen(on) {
+  const seq = playSeq;
   const request = pendingListen.then(async () => {
-    if (away) return;
+    // Rapid start/cancel clicks may arrive while a hold is in flight. Skip
+    // superseded changes so they cannot keep rewriting the live output.
+    if (away || seq !== playSeq || (!on && !holdOutstanding)) return;
     ++liveSeq;
     if (on) holdOutstanding = true;
     const state = await api('/api/player/listen', { on, session }, 4500);
     ++liveSeq; // Invalidate heartbeats which began during this mutation.
+    if (typeof state.held !== 'boolean' || (on && !state.held))
+      throw Error('Could not confirm that live sound mode paused. Try again.');
     if (!on) holdOutstanding = false;
-    if (!away) updateLive(state);
+    if (!away && seq === playSeq) updateLive(state);
   });
   pendingListen = request.catch(() => {});
   return request;
@@ -559,13 +566,21 @@ window.addEventListener('pageshow', () => {
 });
 
 // ------------------------------------------------------------------ drawing
+let plotBounds;
+function movePlayhead(t, len) {
+  const width = Math.max(0, (plotBounds?.width || 0) - 58);
+  $('#playhead').style.transform = 'translateX(' + ((len ? width * t / len : 0) - 1) + 'px)';
+}
 function draw() {
-  const cv = $('#cv'), r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
-  if (!r.width) return;
+  // ResizeObserver supplies the canvas box. Avoid forcing a layout on
+  // every switch and animate the thin playhead without moving the plot.
+  const cv = $('#cv'), r = plotBounds, dpr = devicePixelRatio || 1;
+  if (!r?.width) return;
   if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height);
   const curves = clip?.curve?.values || {};
   const step = clip?.curve?.step || 0.5, len = duration() || clip?.length || 1;
+  movePlayhead(position(), len);
   const series = [['original', curves.original || [], 0]];
   if (active !== 'original' && (!blind || revealed) && Array.isArray(curves[active]))
     series.push([active, curves[active], 20 * Math.log10(levelGain(active))]);
@@ -700,10 +715,10 @@ function updateTime() {
     $('#graph').setAttribute('aria-valuenow', Math.floor(t));
     $('#graph').setAttribute('aria-valuetext', label);
   }
-  $('#playhead').style.left = (end ? 100 * t / end : 0) + '%';
+  movePlayhead(t, end);
   if (playing) animation = requestAnimationFrame(updateTime);
 }
-new ResizeObserver(draw).observe($('#graph'));
+new ResizeObserver(([entry]) => { plotBounds = entry.contentRect; draw(); }).observe($('#graph'));
 
 // ------------------------------------------------------------------ rendering the page
 const label = (v) => blind && !revealed ? `Version ${String.fromCharCode(65 + order.indexOf(v))}` : S.names[v];
@@ -736,6 +751,7 @@ function setList(container, html) {
     }
   }
 }
+let libraryRows, librarySelection;
 function renderClips() {
   if (!S) return;
   const jobs = Object.entries(S.jobs || {});
@@ -754,6 +770,11 @@ function renderClips() {
     rows[i].querySelector('span').textContent = `${j.step} \u00b7 ${progress}%`;
     rows[i].querySelector('i').style.width = progress + '%';
   });
+  // Full library snapshots replace the array. Progress ticks and A/B
+  // changes leave it intact, even with hundreds of imported clips.
+  if (libraryRows === S.clips && librarySelection === clip?.id) return;
+  libraryRows = S.clips;
+  librarySelection = clip?.id;
   setList($('#library'), S.clips.map((c) => `<div class="clip-row">
     <button class="clip" data-clip="${c.id}" aria-current="${clip?.id === c.id}" title="${esc(c.name)}"><b>${esc(c.name)}</b><span>${esc(c.source)} · ${fmt(c.start)} · ${Math.round(c.length)} s</span></button>
     <button class="x" data-del="${c.id}" title="Delete this clip" aria-label="Delete ${esc(c.name)}">✕</button></div>`).join(''));
@@ -943,12 +964,17 @@ $('#goBtn').addEventListener('click', async () => {
 
 // keep the list fresh while clips render; keep the engine alive
 let pollTimer = null, stateSeq = 0;
+function libraryState(data) {
+  if (!Array.isArray(data?.clips) || !Array.isArray(data.versions) || !data.names || !data.effects || !data.jobs)
+    throw Error('The clip library could not be read. Try again.');
+  return data;
+}
 function acceptState(state) {
   if (!state.clips && S.libraryVersion && S.libraryVersion === state.libraryVersion) {
     if (JSON.stringify(S.jobs) !== JSON.stringify(state.jobs)) { S.jobs = state.jobs; renderClips(); }
     return;
   }
-  S = state;
+  S = libraryState(state);
   const valid = new Set(S.clips.flatMap(c => S.versions.map(v => audioKey(c, v))));
   for (const key of cache.keys()) if (!valid.has(key)) evict(key);
   const next = S.clips.find((c) => c.id === clip?.id) || S.clips[0] || null;
@@ -1006,7 +1032,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 (async function init() {
-  for (let i = 0; i < 30 && !S; i++) { try { S = await api('/api/player/state'); } catch { await new Promise((r) => setTimeout(r, 500)); } }
+  for (let i = 0; i < 30 && !S; i++) { try { S = libraryState(await api('/api/player/state')); } catch { await new Promise((r) => setTimeout(r, 500)); } }
   if (!S) { document.body.innerHTML = '<p style="padding:40px;color:#aaa">Mic Control isn\'t running. Open it, then the player again.</p>'; return; }
   heartbeat();
   const last = S.clips.find((c) => c.id === store.get('clip', '')) || S.clips[0];

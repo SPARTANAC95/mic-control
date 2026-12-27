@@ -137,6 +137,13 @@ async page => {
   await page.waitForFunction(()=>!recorder && !stream && synth.tracks.every(t=>t.readyState==='ended'));
   await page.waitForFunction(()=>player.paused);
   // Complete the whole measurement wizard with quiet room and speech at distinct levels.
+  const guitarMuted = await page.evaluate(()=>cur.guitar.mute);
+  if (!guitarMuted) {
+    const requests = await page.evaluate(()=>synth.requests);
+    await page.click('#autoLevelBtn');
+    check(await page.evaluate(n=>synth.requests===n && !document.querySelector('.wiz'),requests),'Mixed guitar entered voice calibration');
+    await page.evaluate(()=>mixer({guitarMute:true}));
+  }
   await page.click('#autoLevelBtn'); await page.click('[data-w=start]');
   await page.locator('.wiz-meter').waitFor();
   await page.evaluate(()=>{synth.gain.value=.0004;});
@@ -145,4 +152,5 @@ async page => {
   await page.locator('.wiz-result').waitFor();
   await page.keyboard.press('Escape'); await idle();
   check(await page.evaluate(()=>!bypass && !stream && synth.tracks.every(t=>t.readyState==='ended')),'Auto level failed to restore the audio state');
+  if (!guitarMuted) await page.evaluate(()=>mixer({guitarMute:false}));
 }

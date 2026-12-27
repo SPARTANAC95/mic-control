@@ -163,7 +163,9 @@ class EngineTests(unittest.TestCase):
         server.STATE_FILE.write_text('{broken', encoding='utf-8')
         engine = self.make_engine()
         self.assertEqual(len(list(self.root.glob('settings.broken-*.json'))), 1)
-        self.assertEqual(engine.current, chain.DEFAULTS)
+        expected = copy.deepcopy(chain.DEFAULTS)
+        expected['mute'] = expected['guitar']['mute'] = True
+        self.assertEqual(engine.current, expected)
 
     def test_apply_failure_keeps_previous_saved_state(self):
         engine = self.make_engine()
@@ -884,6 +886,7 @@ class HardeningTests(unittest.TestCase):
         starts, clock = [], [1000.0]
         dead = SimpleNamespace(poll=lambda: 1)
         with patch.object(server, 'TRAY_EXE', Path(sys.executable)), patch.object(server.time, 'monotonic', lambda: clock[0]), \
+                patch.object(server.ctypes.windll.user32, 'GetSystemMetrics', return_value=0), \
                 patch.object(server.subprocess, 'Popen', side_effect=lambda *a, **k: starts.append(1) or dead):
             icon = server.TrayIcon()
             self.assertIsNone(icon.problem())
@@ -893,6 +896,7 @@ class HardeningTests(unittest.TestCase):
                 icon.keep()
                 clock[0] += 100
             self.assertTrue(icon.gave_up)
+            self.assertFalse(icon.keep())
             self.assertEqual(len(starts), server.TrayIcon.GIVE_UP_AFTER)  # e.g. no .NET runtime: one dialog each, then stop
             self.assertIn('.NET', icon.problem())
             healthy = server.TrayIcon()                                     # one that runs for a while and then exits is fine
@@ -901,19 +905,114 @@ class HardeningTests(unittest.TestCase):
                 clock[0] += 3600
             self.assertFalse(healthy.gave_up)
 
+    def test_tray_recovers_even_after_a_long_shell_stall(self):
+        clock, exits, starts = [1000.0], [None], []
+
+        def start(*args, **kwargs):
+            starts.append(clock[0])
+            exits[0] = None
+            return SimpleNamespace(poll=lambda: exits[0])
+
+        with patch.object(server, 'TRAY_EXE', Path(sys.executable)), \
+                patch.object(server.ctypes.windll.user32, 'GetSystemMetrics', return_value=0), \
+                patch.object(server.time, 'monotonic', lambda: clock[0]), \
+                patch.object(server.subprocess, 'Popen', side_effect=start):
+            icon = server.TrayIcon()
+            icon.keep()
+            for i, wait in enumerate((0, 4, 8, 16, 32, 60, 60, 60)):
+                clock[0] += 14
+                exits[0] = (86, 87)[i % 2]
+                icon.keep()
+                self.assertFalse(icon.gave_up)
+                self.assertEqual(icon.failures, 0)
+                self.assertIsNone(icon.problem())
+                if wait:
+                    clock[0] += wait - .1
+                    icon.keep()
+                    self.assertEqual(len(starts), i + 1)
+                    clock[0] += .1
+                    icon.keep()
+                self.assertEqual(len(starts), i + 2)
+                self.assertTrue(icon.alive())
+            clock[0] += 90
+            exits[0] = 86
+            icon.keep()
+            self.assertTrue(icon.alive())  # promptly recover again after a healthy run
+            clock[0] += 1
+            exits[0] = 1
+            icon.keep()
+            self.assertEqual((icon.failures, icon.stalls), (1, 0))
+
+    def test_watchdog_keeps_closed_mixer_alive_through_repeated_tray_stalls(self):
+        engine = self.make_engine()
+        now, starts = 1000, []
+        engine.last_ping, engine.closing_at = now - 1, now
+        # Keep the real window-close policy, but skip device, file and crash scans.
+        engine.monitor = SimpleNamespace(source='preview')
+        engine.lock = SimpleNamespace(acquire=lambda timeout: False)
+        engine.code_watch = SimpleNamespace(poll=lambda _: engine.engine_version)
+        engine.find_crashes = lambda: []
+
+        def start(*args, **kwargs):
+            started = now
+            code = (86, 87, 86, None)[len(starts)]
+            starts.append(started)
+            return SimpleNamespace(poll=lambda: code if now - started >= 14 else None)
+
+        def tick(seconds):
+            nonlocal now
+            now += seconds
+            self.assertLessEqual(now, 1055)
+            engine.quit_requested = now == 1055
+
+        with (patch.object(server, 'app', engine), patch.object(server, 'server') as http,
+              patch.object(server, 'tray', server.TrayIcon()), patch.object(server, 'use_tray', True),
+              patch.object(server, 'players', None), patch.object(server, 'signal_desktop') as notify,
+              patch.object(server, 'TRAY_EXE', Path(sys.executable)),
+              patch.object(server.ctypes.windll.user32, 'GetSystemMetrics', return_value=0),
+              patch.object(server.time, 'sleep', tick), patch.object(server.time, 'monotonic', lambda: now),
+              patch.object(server.subprocess, 'Popen', side_effect=start)):
+            server.tray.keep()
+            server.watchdog()
+            self.assertEqual(starts, [1000, 1014, 1032, 1054])  # immediate, then 4 s and 8 s delays
+            notify.assert_called_once_with('Quit')
+            http.shutdown.assert_called_once()
+            self.assertNotIn('watchdog problem', server.LOG_FILE.read_text(encoding='utf-8'))
+
+    def test_tray_start_failure_keeps_the_controller_until_retry(self):
+        icon, now = server.TrayIcon(), 1000
+        running = SimpleNamespace(poll=lambda: None)
+        with (patch.object(server, 'TRAY_EXE', Path(sys.executable)),
+              patch.object(server.ctypes.windll.user32, 'GetSystemMetrics', return_value=0),
+              patch.object(server.time, 'monotonic', lambda: now),
+              patch.object(server.subprocess, 'Popen', side_effect=[OSError('busy'), running]) as start):
+            self.assertTrue(icon.keep())
+            now += 59
+            with patch.object(server, 'TRAY_EXE', self.root / 'missing.exe'):
+                self.assertFalse(icon.keep())  # a missing helper must not hold an invisible app open
+            self.assertTrue(icon.keep())
+            start.assert_called_once()
+            now += 1
+            self.assertTrue(icon.keep())
+            self.assertTrue(icon.alive())
+            self.assertEqual(start.call_count, 2)
+
     def test_tray_does_not_relaunch_during_sign_out(self):
         icon = server.TrayIcon()
         icon.proc = SimpleNamespace(poll=lambda: 0)
         with patch.object(server, 'TRAY_EXE', Path(sys.executable)), \
                 patch.object(server.ctypes.windll.user32, 'GetSystemMetrics', return_value=1) as ending, \
                 patch.object(server.subprocess, 'Popen') as start:
-            icon.keep()
+            self.assertFalse(icon.keep())
             self.assertEqual(icon.failures, 0)
             self.assertFalse(start.called)
             ending.return_value = 0  # sign-out cancelled
-            icon.keep()
+            self.assertTrue(icon.keep())
             self.assertEqual(icon.failures, 1)
             self.assertIn('exit code 0', server.LOG_FILE.read_text())
+            ending.return_value = 1
+            self.assertFalse(icon.keep())  # even a scheduled retry must yield to sign-out
+            self.assertFalse(start.called)
 
     def test_autostart_entry_is_repaired_only_when_it_points_elsewhere(self):
         for value, repaired in (('"old\\pythonw.exe" "D:\\old\\server.py" --no-window', True), (None, False), (server.autostart_command(), False)):
@@ -1090,8 +1189,9 @@ class HardeningTests(unittest.TestCase):
 
     def test_board_disable_stops_helper_but_protects_recording(self):
         engine = self.make_engine({'features': {'soundboard': True}})
-        helper = SimpleNamespace(lock=threading.RLock(), record_id='record', route_input='mic', close=lambda: None)
-        with patch.object(server, 'board', helper), patch.object(helper, 'close') as close:
+        helper = server.soundboard.Soundboard(self.root, self.root)
+        helper.record_id, helper.route_input = 'record', 'mic'
+        with patch.object(server, 'board', helper), patch.object(helper, 'close', wraps=helper.close) as close:
             with self.assertRaisesRegex(ValueError, 'recording'):
                 engine.handle('/api/feature', {'feature': 'soundboard', 'on': False})
             close.assert_not_called()

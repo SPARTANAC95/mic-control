@@ -92,12 +92,16 @@ async page => {
   });
   await click('#stMute');
   check((await page.innerText('#stMute')).includes('Mute requested'), 'Unconfirmed mute presented as applied');
+  check(await page.isDisabled('#stMute'), 'Unconfirmed mute allowed unmute');
   await page.evaluate(()=>{
     Object.assign(liveSim.live,{pending:false,mutePending:false});
     liveSim.live.status.muted=true;
   });
-  await page.waitForFunction(()=>document.querySelector('#stMute').innerText.includes('Cable muted'));
-  check((await page.innerText('#stMute')).includes('Cable muted'), 'Unclear mute scope');
+  await page.waitForFunction(()=>!state.live.mutePending && state.live.status?.muted);
+  check(await page.isDisabled('#stMute'), 'Conflicting cable pulse allowed unmute');
+  await page.evaluate(async()=>{liveSim.live.pulse.link='muted';await ping();});
+  await page.waitForFunction(()=>document.querySelector('#stMute').innerText.includes('Unmute cable'));
+  check(await page.isEnabled('#stMute'), 'Confirmed cable never allowed unmute');
   await page.click('#liveTelemetry summary');
   await page.evaluate(() => {
     cur.enabled = !cur.enabled;

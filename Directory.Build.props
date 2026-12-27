@@ -4,7 +4,7 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <RollForward>Major</RollForward>
-    <Version>2026.12.21</Version>
+    <Version>2026.12.27</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>
